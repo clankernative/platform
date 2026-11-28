@@ -2731,9 +2731,110 @@ mod tests {
             && arguments[0].to_token_stream().to_string() == expected.to_token_stream().to_string()
     }
 
+    // Normalize only optional call/struct trailing punctuation and a single
+    // literal anyhow constructor's closure block. Keep tuples, operators,
+    // borrowing, statement order, messages and every other block untouched.
+    fn retained_normalize_expression(expression: &mut syn::Expr) {
+        match expression {
+            syn::Expr::Call(call) => {
+                call.args.pop_punct();
+                retained_normalize_expression(&mut call.func);
+                for argument in &mut call.args { retained_normalize_expression(argument); }
+            }
+            syn::Expr::MethodCall(call) => {
+                call.args.pop_punct();
+                retained_normalize_expression(&mut call.receiver);
+                for argument in &mut call.args { retained_normalize_expression(argument); }
+            }
+            syn::Expr::Struct(value) => {
+                value.fields.pop_punct();
+                for field in &mut value.fields { retained_normalize_expression(&mut field.expr); }
+                if let Some(rest) = &mut value.rest { retained_normalize_expression(rest); }
+            }
+            syn::Expr::Closure(closure) => {
+                retained_normalize_expression(&mut closure.body);
+                if let syn::Expr::Block(body) = &*closure.body
+                    && body.attrs.is_empty() && body.label.is_none() && body.block.stmts.len() == 1
+                    && let syn::Stmt::Expr(syn::Expr::Macro(error), None) = &body.block.stmts[0]
+                    && error.attrs.is_empty()
+                    && error.mac.path.segments.iter().map(|part| part.ident.to_string()).collect::<Vec<_>>() == ["anyhow", "anyhow"]
+                    && syn::parse2::<syn::LitStr>(error.mac.tokens.clone()).is_ok()
+                {
+                    closure.body = Box::new(syn::Expr::Macro(error.clone()));
+                }
+            }
+            syn::Expr::Block(body) => retained_normalize_block(&mut body.block),
+            syn::Expr::If(branch) => {
+                retained_normalize_expression(&mut branch.cond);
+                retained_normalize_block(&mut branch.then_branch);
+                if let Some((_, otherwise)) = &mut branch.else_branch { retained_normalize_expression(otherwise); }
+            }
+            syn::Expr::Try(value) => retained_normalize_expression(&mut value.expr),
+            syn::Expr::Paren(value) => retained_normalize_expression(&mut value.expr),
+            syn::Expr::Field(value) => retained_normalize_expression(&mut value.base),
+            syn::Expr::Unary(value) => retained_normalize_expression(&mut value.expr),
+            syn::Expr::Binary(value) => {
+                retained_normalize_expression(&mut value.left);
+                retained_normalize_expression(&mut value.right);
+            }
+            syn::Expr::Assign(value) => {
+                retained_normalize_expression(&mut value.left);
+                retained_normalize_expression(&mut value.right);
+            }
+            syn::Expr::Let(value) => retained_normalize_expression(&mut value.expr),
+            syn::Expr::Reference(value) => retained_normalize_expression(&mut value.expr),
+            _ => {}
+        }
+    }
+
+    fn retained_normalize_statement(statement: &mut syn::Stmt) {
+        match statement {
+            syn::Stmt::Local(local) => {
+                if let Some(initial) = &mut local.init {
+                    retained_normalize_expression(&mut initial.expr);
+                    if let Some((_, diverge)) = &mut initial.diverge { retained_normalize_expression(diverge); }
+                }
+            }
+            syn::Stmt::Expr(expression, _) => retained_normalize_expression(expression),
+            _ => {}
+        }
+    }
+
+    fn retained_normalize_block(block: &mut syn::Block) {
+        for statement in &mut block.stmts { retained_normalize_statement(statement); }
+    }
+
+    fn retained_block_tokens(block: &syn::Block) -> String {
+        use quote::ToTokens;
+        let mut block = block.clone();
+        retained_normalize_block(&mut block);
+        block.to_token_stream().to_string()
+    }
+
     fn retained_same_statement(actual: &syn::Stmt, expected: syn::Stmt) -> bool {
         use quote::ToTokens;
+        let mut actual = actual.clone();
+        let mut expected = expected;
+        retained_normalize_statement(&mut actual);
+        retained_normalize_statement(&mut expected);
         actual.to_token_stream().to_string() == expected.to_token_stream().to_string()
+    }
+
+    #[test]
+    fn retained_ast_layout_normalization_keeps_authority_and_side_effect_differences() {
+        assert!(retained_same_statement(&syn::parse_quote!(send(owner,);), syn::parse_quote!(send(owner);)));
+        assert!(retained_same_statement(&syn::parse_quote!(let owner = Owner { held, };), syn::parse_quote!(let owner = Owner { held };)));
+        assert!(retained_same_statement(&syn::parse_quote!(let error = || { anyhow::anyhow!("missing") };), syn::parse_quote!(let error = || anyhow::anyhow!("missing");)));
+        for (left, right) in [
+            (syn::parse_quote!(take((owner,));), syn::parse_quote!(take((owner));)),
+            (syn::parse_quote!(check(&mut owner);), syn::parse_quote!(check(&owner);)),
+            (syn::parse_quote!(owner.check(actual);), syn::parse_quote!(owner.check(other);)),
+            (syn::parse_quote!(let error = || { send(); anyhow::anyhow!("missing") };), syn::parse_quote!(let error = || anyhow::anyhow!("missing");)),
+            (syn::parse_quote!(let error = || { anyhow::anyhow!("other") };), syn::parse_quote!(let error = || anyhow::anyhow!("missing");)),
+            (syn::parse_quote!(let grant = || { accept() };), syn::parse_quote!(let grant = || accept();)),
+        ] {
+            assert!(!retained_same_statement(&left, right));
+        }
     }
 
     fn retained_assembly_shape(source: &str) -> bool {
@@ -2996,7 +3097,7 @@ mod tests {
             }
             requested
         });
-        if post.to_token_stream().to_string() != expected.to_token_stream().to_string() {
+        if retained_block_tokens(&post) != retained_block_tokens(&expected) {
             return false;
         }
         let Some(refusal) = retained_method(source, "CurrentVolumePhase", "refuse") else {
@@ -3008,7 +3109,7 @@ mod tests {
             self.reader.acquisition.refuse();
             self.reader.profile_file.valid.set(false);
         });
-        if refusal.to_token_stream().to_string() != expected.to_token_stream().to_string() {
+        if retained_block_tokens(&refusal) != retained_block_tokens(&expected) {
             return false;
         }
         let Some(cold) = retained_method(source, "NativeVolumeContinuity", "finish_begin") else {
@@ -3097,9 +3198,8 @@ mod tests {
                 .ok_or_else(|| anyhow::anyhow!("storage_native_input_stage_missing"))?
                 .check_selection(policy, store, NativeRole::EpochController)
         });
-        use quote::ToTokens;
         if provider.stmts.len() != 7
-            || selection.to_token_stream().to_string() != expected.to_token_stream().to_string()
+            || retained_block_tokens(selection) != retained_block_tokens(&expected)
             || retained_local(&provider.stmts[0], "requested").is_none()
             || retained_local(&provider.stmts[1], "selected").is_none()
             || !retained_same_statement(
@@ -3138,7 +3238,7 @@ mod tests {
                     }
                 }
             });
-        if owner_post.to_token_stream().to_string() != expected_post.to_token_stream().to_string() {
+        if retained_block_tokens(&owner_post) != retained_block_tokens(&expected_post) {
             return false;
         }
         let Some(volume) = retained_method(source, "PendingCurrentVolume", "prepare") else {
