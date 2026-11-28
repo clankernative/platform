@@ -27,6 +27,8 @@ mod outer_request;
 const PATH: &str = "/run/day2-native-enrollment/scheduled-backup/request.sock";
 const MAX_SUBMIT: usize = crate::security_epoch::scheduled_backup::requester::MAX_SUBMIT_BYTES;
 
+mod client;
+
 /// Owns the actual fixed dentry and directory across listener and connections.
 /// Sharing these resource checks cannot construct a role, original or grant.
 struct ScheduledBackupSocketName {

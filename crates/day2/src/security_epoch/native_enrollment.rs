@@ -54,6 +54,11 @@ pub(crate) use restored::install_restored_app_host;
 pub(crate) use restored::{RestoredArtifactAdmission, RestoredKeeperBirth, RestoredRuntimeBirth};
 #[cfg(test)]
 mod backup_observation_source_tests;
+#[path = "channel/scheduled_backup/client_result.rs"]
+mod scheduled_backup_client_result;
+#[cfg(test)]
+#[path = "channel/scheduled_backup/client_source_tests.rs"]
+mod scheduled_backup_client_source_tests;
 mod root_kms;
 #[cfg(target_os = "linux")]
 mod runtime;
