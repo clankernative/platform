@@ -281,4 +281,11 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
     assert_eq!(drop.block.to_token_stream().to_string(),syn::parse_str::<syn::Block>("{ self.refuse(); }").unwrap().to_token_stream().to_string());
     let parent=syn::parse_file(include_str!("../scheduled_backup.rs")).unwrap();
     assert_eq!(parent.items.iter().filter(|i|matches!(i,syn::Item::Mod(m) if m.ident=="client" && m.content.is_none() && m.attrs.is_empty() && matches!(m.vis,syn::Visibility::Inherited))).count(),1);
+    let root=syn::parse_file(include_str!("../../../native_enrollment.rs")).unwrap();
+    for (name,path) in [("scheduled_backup_client_result","native_enrollment/channel/scheduled_backup/client_result.rs"),("scheduled_backup_client_source_tests","native_enrollment/channel/scheduled_backup/client_source_tests.rs")] {
+        let modules=root.items.iter().filter_map(|i|match i {syn::Item::Mod(m) if m.ident==name=>Some(m),_=>None}).collect::<Vec<_>>();
+        let [module]=modules.as_slice() else{panic!("actual compiled client module missing or duplicated");};
+        assert!(module.content.is_none() && matches!(module.vis,syn::Visibility::Inherited));
+        assert_eq!(module.attrs.iter().filter(|a|matches!(&a.meta,syn::Meta::NameValue(meta) if meta.path.is_ident("path") && matches!(&meta.value,syn::Expr::Lit(lit) if matches!(&lit.lit,syn::Lit::Str(value) if value.value()==path)))).count(),1);
+    }
 }
