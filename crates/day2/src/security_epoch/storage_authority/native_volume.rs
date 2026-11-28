@@ -13,7 +13,7 @@ use crate::security_epoch::{
     },
     credential_material::CredentialMaterial,
     identity_protocol,
-    native_clock::{NativeAcquisition, NativeOriginalRefusal},
+    native_clock::{NativeAcquisition, NativeOriginalRefusal, PendingNativeNarrow},
     native_enrollment::{EnrolledRoleStage, NativeRole, SameEnrolledOwner, StagePurpose},
     transport::{NativeHttp, Route},
 };
@@ -54,6 +54,178 @@ struct ProviderReader<'role> {
     bootstrap: BootstrapTiming,
 }
 
+/// Partial resource custody, never a stage getter or native permission. The
+/// future volume root retains this SAME object until its outer posts settle.
+struct PendingProviderRequest<'role> {
+    stage: Option<EnrolledRoleStage<'role>>,
+    narrow: PendingNativeNarrow,
+    acquisition: Option<NativeAcquisition>,
+    profile: PendingProfileBorrow,
+    reader: Option<ProviderReader<'role>>,
+    state: ProviderRequestState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProviderRequestState {
+    Fresh,
+    Entered,
+    Assembled,
+    Checked,
+    Transferred,
+    Refused,
+}
+
+impl<'role> PendingProviderRequest<'role> {
+    fn new(stage: EnrolledRoleStage<'role>) -> Self {
+        Self {
+            stage: Some(stage),
+            narrow: PendingNativeNarrow::empty(),
+            acquisition: None,
+            profile: PendingProfileBorrow::empty(),
+            reader: None,
+            state: ProviderRequestState::Fresh,
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        policy: &InitialBootstrapPolicy,
+        store: &EpochStore,
+        profile: &PersistentDiskSelection,
+        admitted_profile: &mut ProfileFile,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.state == ProviderRequestState::Fresh
+                    && self.stage.is_some()
+                    && self.acquisition.is_none()
+                    && self.reader.is_none(),
+                "storage_native_provider_request_spent"
+            );
+            self.state = ProviderRequestState::Entered;
+            let stage = self.stage.as_mut().expect("retained actual input stage");
+            stage.require_purpose(StagePurpose::CurrentRole)?;
+            stage.check_selection(policy, store, NativeRole::EpochController)?;
+            self.acquisition = Some(
+                stage.narrow_io_acquisition_retained(store.max_lease_seconds, &mut self.narrow)?,
+            );
+            admitted_profile.borrow_descriptor_retained(
+                self.acquisition
+                    .as_mut()
+                    .expect("installed actual narrowed child"),
+                &mut self.profile,
+            )
+        }));
+        // The original second selection remains before copies/assembly and is
+        // independently attempted on profile failure or unwind as well.
+        let selected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.stage
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("storage_native_input_stage_missing"))?
+                .check_selection(policy, store, NativeRole::EpochController)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&selected, Ok(Ok(()))) {
+            self.refuse();
+        }
+        settle_retained_posts(requested, selected)?;
+        let assembled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // All slot validation and allocating copies precede the FIRST take.
+            ensure!(
+                self.state == ProviderRequestState::Entered
+                    && self.stage.is_some()
+                    && self.acquisition.is_some()
+                    && self.reader.is_none(),
+                "storage_native_provider_assembly_inputs_missing"
+            );
+            self.profile.require_checked()?;
+            let policy = policy.clone();
+            let store = store.clone();
+            let profile = profile.clone();
+            let timings = Timings::disabled();
+            let bootstrap = BootstrapTiming::disabled();
+            // Fixed infallible move tail: no Result, copy, callback, I/O or wait
+            // between the FIRST actual child take and whole-reader install.
+            let profile_file = self.profile.move_checked();
+            let stage = self.stage.take().expect("prevalidated actual input stage");
+            let acquisition = self
+                .acquisition
+                .take()
+                .expect("prevalidated narrowed child");
+            self.reader = Some(ProviderReader {
+                stage,
+                policy,
+                store,
+                profile,
+                profile_file,
+                authentication: ProviderAuthentication::ConnectionRequest,
+                acquisition,
+                timings,
+                bootstrap,
+            });
+            self.state = ProviderRequestState::Assembled;
+            self.reader
+                .as_mut()
+                .expect("installed whole actual reader")
+                .check()?;
+            self.state = ProviderRequestState::Checked;
+            Ok(())
+        }));
+        if !matches!(&assembled, Ok(Ok(()))) {
+            self.refuse();
+        }
+        match assembled {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    fn require_checked(&mut self) -> Result<()> {
+        if self.state != ProviderRequestState::Checked || self.reader.is_none() {
+            self.refuse();
+            anyhow::bail!("storage_native_provider_reader_not_checked");
+        }
+        Ok(())
+    }
+
+    fn move_checked(&mut self) -> ProviderReader<'role> {
+        if self.state != ProviderRequestState::Checked || self.reader.is_none() {
+            self.refuse();
+            panic!("prevalidated actual reader required");
+        }
+        let reader = self
+            .reader
+            .take()
+            .expect("prevalidated whole actual reader");
+        self.state = ProviderRequestState::Transferred;
+        reader
+    }
+
+    fn refuse(&mut self) {
+        self.state = ProviderRequestState::Refused;
+        self.narrow.refuse();
+        self.profile.refuse();
+        if let Some(stage) = &mut self.stage {
+            stage.refuse();
+        }
+        if let Some(acquisition) = &mut self.acquisition {
+            acquisition.refuse();
+        }
+        if let Some(reader) = &mut self.reader {
+            reader.stage.refuse();
+            reader.acquisition.refuse();
+            reader.profile_file.valid.set(false);
+        }
+    }
+}
+
+impl Drop for PendingProviderRequest<'_> {
+    fn drop(&mut self) {
+        if self.state != ProviderRequestState::Transferred {
+            self.refuse();
+        }
+    }
+}
+
 enum ProviderAuthentication {
     // No provider-call authority: a warm request only borrows the admitted
     // physical owners. Fresh counter transport is owned separately.
@@ -90,6 +262,129 @@ pub(super) struct NativeVolumeContinuity {
 pub(super) struct CurrentVolumePhase<'volume, 'role> {
     resources: &'volume mut NativeVolumeResources,
     reader: ProviderReader<'role>,
+}
+
+/// Actual external volume borrows and the SAME input stage, installed before
+/// the first admission/owner check. No field reborrows another field of self.
+pub(super) struct PendingCurrentVolume<'volume, 'role> {
+    resources: Option<&'volume mut NativeVolumeResources>,
+    owner: &'volume mut SameEnrolledOwner,
+    policy: &'volume InitialBootstrapPolicy,
+    store: &'volume EpochStore,
+    profile: &'volume PersistentDiskSelection,
+    admitted_profile: &'volume mut ProfileFile,
+    request: PendingProviderRequest<'role>,
+    phase: Option<CurrentVolumePhase<'volume, 'role>>,
+    state: ProviderRequestState,
+}
+
+impl<'volume, 'role> PendingCurrentVolume<'volume, 'role> {
+    fn prepare(&mut self) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.state == ProviderRequestState::Fresh
+                    && self.resources.is_some()
+                    && self.phase.is_none(),
+                "storage_native_current_volume_spent"
+            );
+            self.state = ProviderRequestState::Entered;
+            ensure!(
+                self.resources
+                    .as_ref()
+                    .expect("actual external resources")
+                    .admission
+                    == VolumeAdmission::Admitted,
+                "storage_native_admission_incomplete"
+            );
+            self.owner.check(
+                self.request
+                    .stage
+                    .as_mut()
+                    .expect("actual retained input stage"),
+            )?;
+            self.request
+                .prepare(self.policy, self.store, self.profile, self.admitted_profile)?;
+            // Validate ALL inputs before the FIRST whole-reader take. Move the
+            // external mutable reference itself, never a reborrow through self.
+            self.request.require_checked()?;
+            ensure!(
+                self.resources.is_some() && self.phase.is_none(),
+                "storage_native_current_volume_assembly_inputs_missing"
+            );
+            let reader = self.request.move_checked();
+            let resources = self
+                .resources
+                .take()
+                .expect("prevalidated external resource borrow");
+            self.phase = Some(CurrentVolumePhase { resources, reader });
+            self.state = ProviderRequestState::Assembled;
+            let phase = self
+                .phase
+                .as_mut()
+                .expect("installed whole actual volume phase");
+            phase.resources.check_current(&mut phase.reader)
+        }));
+        // The final SAME owner/stage post is attempted after actual resource
+        // refusal or unwind too, with every acquired child still rooted here.
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_owner()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posted, Ok(Ok(()))) {
+            self.refuse();
+        }
+        settle_retained_posts(requested, posted)?;
+        self.state = ProviderRequestState::Checked;
+        Ok(())
+    }
+
+    fn post_owner(&mut self) -> Result<()> {
+        if let Some(phase) = &mut self.phase {
+            self.owner.check(&mut phase.reader.stage)
+        } else if let Some(reader) = &mut self.request.reader {
+            self.owner.check(&mut reader.stage)
+        } else {
+            self.owner.check(
+                self.request
+                    .stage
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("storage_native_retained_stage_missing"))?,
+            )
+        }
+    }
+
+    fn move_checked(&mut self) -> CurrentVolumePhase<'volume, 'role> {
+        if self.state != ProviderRequestState::Checked || self.phase.is_none() {
+            self.refuse();
+            panic!("prevalidated actual current-volume phase required");
+        }
+        let phase = self
+            .phase
+            .take()
+            .expect("checked whole actual volume phase");
+        self.state = ProviderRequestState::Transferred;
+        phase
+    }
+
+    fn refuse(&mut self) {
+        self.state = ProviderRequestState::Refused;
+        self.request.refuse();
+        self.admitted_profile.valid.set(false);
+        if let Some(resources) = self.resources.as_deref_mut() {
+            resources.admission = VolumeAdmission::Refused;
+        }
+        if let Some(phase) = &mut self.phase {
+            phase.resources.admission = VolumeAdmission::Refused;
+            phase.reader.stage.refuse();
+            phase.reader.acquisition.refuse();
+            phase.reader.profile_file.valid.set(false);
+        }
+    }
+}
+
+impl Drop for PendingCurrentVolume<'_, '_> {
+    fn drop(&mut self) {
+        if self.state != ProviderRequestState::Transferred {
+            self.refuse();
+        }
+    }
 }
 
 struct NativeVolumeResources {
@@ -273,16 +568,26 @@ impl PendingProfileBorrow {
         requested
     }
 
-    fn take_checked(&mut self) -> Result<ProfileFile> {
+    fn require_checked(&self) -> Result<()> {
         if self.state.get() != ProfileBorrowState::Checked || self.borrowed.is_none() {
             self.refuse();
             anyhow::bail!("storage_native_profile_borrow_not_checked");
         }
-        self.state.set(ProfileBorrowState::Transferred);
-        Ok(self
+        Ok(())
+    }
+
+    fn move_checked(&mut self) -> ProfileFile {
+        // This defensive assertion precedes whole-reader assembly's FIRST take.
+        if self.state.get() != ProfileBorrowState::Checked || self.borrowed.is_none() {
+            self.refuse();
+            panic!("prevalidated actual profile required");
+        }
+        let borrowed = self
             .borrowed
             .take()
-            .expect("checked actual profile duplicate"))
+            .expect("checked actual profile duplicate");
+        self.state.set(ProfileBorrowState::Transferred);
+        borrowed
     }
 
     fn refuse(&self) {
@@ -320,7 +625,7 @@ impl Drop for ProfileBorrowFailure {
 // Only already evaluated results, no callback or native authority. The actual
 // original-profile post is attempted even when duplication/child checking
 // refuses or unwinds; its result cannot replace the earlier primary.
-fn settle_profile_checks(
+fn settle_retained_posts(
     requested: std::thread::Result<Result<()>>,
     original_post: std::thread::Result<Result<()>>,
 ) -> Result<()> {
@@ -436,12 +741,6 @@ impl ProfileFile {
         result
     }
 
-    fn borrow_descriptor(&mut self, acquisition: &mut NativeAcquisition) -> Result<Self> {
-        let mut pending = PendingProfileBorrow::empty();
-        self.borrow_descriptor_retained(acquisition, &mut pending)?;
-        pending.take_checked()
-    }
-
     fn borrow_descriptor_retained(
         &mut self,
         acquisition: &mut NativeAcquisition,
@@ -459,7 +758,7 @@ impl ProfileFile {
         }));
         let original_post =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(acquisition)));
-        settle_profile_checks(requested, original_post)?;
+        settle_retained_posts(requested, original_post)?;
         // Only after BOTH original checks and the actual child check. The local
         // failure guard may retire, but the root's pending owner still refuses
         // on Drop until the whole same descriptor is transferred.
@@ -504,33 +803,6 @@ fn profile_file_identity(file: &File) -> Result<ProfileFileIdentity> {
 }
 
 impl<'role> ProviderReader<'role> {
-    fn request(
-        mut stage: EnrolledRoleStage<'role>,
-        policy: &InitialBootstrapPolicy,
-        store: &EpochStore,
-        profile: &PersistentDiskSelection,
-        admitted_profile: &mut ProfileFile,
-    ) -> Result<Self> {
-        stage.require_purpose(StagePurpose::CurrentRole)?;
-        stage.check_selection(policy, store, NativeRole::EpochController)?;
-        let mut acquisition = stage.narrow_io_acquisition(store.max_lease_seconds)?;
-        let profile_file = admitted_profile.borrow_descriptor(&mut acquisition)?;
-        stage.check_selection(policy, store, NativeRole::EpochController)?;
-        let mut reader = Self {
-            stage,
-            policy: policy.clone(),
-            store: store.clone(),
-            profile: profile.clone(),
-            profile_file,
-            authentication: ProviderAuthentication::ConnectionRequest,
-            acquisition,
-            timings: Timings::disabled(),
-            bootstrap: BootstrapTiming::disabled(),
-        };
-        reader.check()?;
-        Ok(reader)
-    }
-
     fn acquire(
         mut stage: EnrolledRoleStage<'role>,
         policy: &InitialBootstrapPolicy,
@@ -1408,36 +1680,37 @@ impl NativeVolumeContinuity {
 
     pub(super) fn begin_current<'volume, 'role>(
         &'volume mut self,
-        mut stage: EnrolledRoleStage<'role>,
+        stage: EnrolledRoleStage<'role>,
     ) -> Result<CurrentVolumePhase<'volume, 'role>> {
-        // Only the real retained connection reaches this constructor. No path,
-        // selection DATA or previous attachment reply can construct the owner.
-        let result = (|| {
-            ensure!(
-                self.resources.admission == VolumeAdmission::Admitted,
-                "storage_native_admission_incomplete"
-            );
-            self.owner.check(&mut stage)?;
-            let mut reader = ProviderReader::request(
-                stage,
-                &self.policy,
-                &self.store,
-                &self.profile,
-                &mut self.profile_file,
-            )?;
-            self.resources.check_current(&mut reader)?;
-            self.owner.check(&mut reader.stage)?;
-            Ok(reader)
-        })();
-        match result {
-            Ok(reader) => Ok(CurrentVolumePhase {
-                resources: &mut self.resources,
-                reader,
-            }),
-            Err(error) => {
-                self.resources.admission = VolumeAdmission::Refused;
-                Err(error)
-            }
+        let mut pending = self.retain_current(stage);
+        pending.prepare()?;
+        Ok(pending.move_checked())
+    }
+
+    pub(super) fn retain_current<'volume, 'role>(
+        &'volume mut self,
+        stage: EnrolledRoleStage<'role>,
+    ) -> PendingCurrentVolume<'volume, 'role> {
+        // Split the ACTUAL external owner, never parts supplied by a caller.
+        // Stage is installed before any fallible admission/purpose/owner work.
+        let Self {
+            resources,
+            owner,
+            policy,
+            store,
+            profile,
+            profile_file,
+        } = self;
+        PendingCurrentVolume {
+            resources: Some(resources),
+            owner,
+            policy,
+            store,
+            profile,
+            admitted_profile: profile_file,
+            request: PendingProviderRequest::new(stage),
+            phase: None,
+            state: ProviderRequestState::Fresh,
         }
     }
 
@@ -2177,6 +2450,703 @@ mod tests {
         Ok(())
     }
 
+    fn retained_method(source: &str, owner: &str, method: &str) -> Option<syn::Block> {
+        let file = syn::parse_file(source).ok()?;
+        file.items.into_iter().find_map(|item| {
+            let syn::Item::Impl(implementation) = item else {
+                return None;
+            };
+            if !matches!(&*implementation.self_ty, syn::Type::Path(path)
+                if path.path.segments.last().is_some_and(|part| part.ident == owner))
+            {
+                return None;
+            }
+            implementation
+                .items
+                .into_iter()
+                .find_map(|item| match item {
+                    syn::ImplItem::Fn(function) if function.sig.ident == method => {
+                        Some(function.block)
+                    }
+                    _ => None,
+                })
+        })
+    }
+
+    fn retained_local<'a>(statement: &'a syn::Stmt, name: &str) -> Option<&'a syn::Expr> {
+        let syn::Stmt::Local(local) = statement else {
+            return None;
+        };
+        if !matches!(&local.pat, syn::Pat::Ident(binding) if binding.ident == name) {
+            return None;
+        }
+        Some(&local.init.as_ref()?.expr)
+    }
+
+    fn retained_capture<'a>(method: &'a syn::Block, name: &str) -> Option<&'a syn::Block> {
+        let expression = method
+            .stmts
+            .iter()
+            .find_map(|statement| retained_local(statement, name))?;
+        let syn::Expr::Call(catch) = expression else {
+            return None;
+        };
+        if !matches!(&*catch.func, syn::Expr::Path(path) if path.path.segments.iter()
+            .map(|part| part.ident.to_string()).collect::<Vec<_>>() == ["std", "panic", "catch_unwind"])
+            || catch.args.len() != 1
+        {
+            return None;
+        }
+        let syn::Expr::Call(wrapper) = &catch.args[0] else {
+            return None;
+        };
+        if !matches!(&*wrapper.func, syn::Expr::Path(path) if path.path.segments.iter()
+            .map(|part| part.ident.to_string()).collect::<Vec<_>>() == ["std", "panic", "AssertUnwindSafe"])
+            || wrapper.args.len() != 1
+        {
+            return None;
+        }
+        let syn::Expr::Closure(closure) = &wrapper.args[0] else {
+            return None;
+        };
+        let syn::Expr::Block(block) = &*closure.body else {
+            return None;
+        };
+        Some(&block.block)
+    }
+
+    fn retained_mutated_method(
+        source: &str,
+        owner: &str,
+        method: &str,
+        update: impl FnOnce(&mut syn::Block),
+    ) -> String {
+        use quote::ToTokens;
+        let mut file = syn::parse_file(source).unwrap();
+        let mut update = Some(update);
+        let mut count = 0;
+        for item in &mut file.items {
+            let syn::Item::Impl(implementation) = item else {
+                continue;
+            };
+            if !matches!(&*implementation.self_ty, syn::Type::Path(path)
+                if path.path.segments.last().is_some_and(|part| part.ident == owner))
+            {
+                continue;
+            }
+            for item in &mut implementation.items {
+                let syn::ImplItem::Fn(function) = item else {
+                    continue;
+                };
+                if function.sig.ident == method {
+                    update.take().expect("one selected actual method")(&mut function.block);
+                    count += 1;
+                }
+            }
+        }
+        assert_eq!(count, 1);
+        file.to_token_stream().to_string()
+    }
+
+    fn retained_mutated_capture(
+        source: &str,
+        owner: &str,
+        name: &str,
+        update: impl FnOnce(&mut syn::Block),
+    ) -> String {
+        retained_mutated_method(source, owner, "prepare", |method| {
+            let mut update = Some(update);
+            let mut count = 0;
+            for statement in &mut method.stmts {
+                let syn::Stmt::Local(local) = statement else {
+                    continue;
+                };
+                if !matches!(&local.pat, syn::Pat::Ident(binding) if binding.ident == name) {
+                    continue;
+                }
+                let syn::Expr::Call(catch) = &mut *local.init.as_mut().unwrap().expr else {
+                    panic!();
+                };
+                let syn::Expr::Call(wrapper) = &mut catch.args[0] else {
+                    panic!();
+                };
+                let syn::Expr::Closure(closure) = &mut wrapper.args[0] else {
+                    panic!();
+                };
+                let syn::Expr::Block(block) = &mut *closure.body else {
+                    panic!();
+                };
+                update.take().expect("one actual captured block")(&mut block.block);
+                count += 1;
+            }
+            assert_eq!(count, 1);
+        })
+    }
+
+    fn retained_field(expression: &syn::Expr, name: &str) -> bool {
+        matches!(expression, syn::Expr::Field(field) if matches!(&*field.base,
+            syn::Expr::Path(path) if path.path.is_ident("self"))
+            && matches!(&field.member, syn::Member::Named(member) if member == name))
+    }
+
+    fn retained_move(expression: &syn::Expr, field: &str) -> bool {
+        matches!(expression, syn::Expr::MethodCall(call) if call.method == "move_checked"
+            && call.args.is_empty() && retained_field(&call.receiver, field))
+    }
+
+    fn retained_take(expression: &syn::Expr, field: &str) -> bool {
+        matches!(expression, syn::Expr::MethodCall(expect) if expect.method == "expect"
+            && expect.args.len() == 1 && matches!(&expect.args[0], syn::Expr::Lit(literal)
+                if matches!(literal.lit, syn::Lit::Str(_)))
+            && matches!(&*expect.receiver, syn::Expr::MethodCall(take)
+                if take.method == "take" && take.args.is_empty() && retained_field(&take.receiver, field)))
+    }
+
+    fn retained_install(statement: &syn::Stmt, slot: &str, owner: &str, fields: &[&str]) -> bool {
+        let syn::Stmt::Expr(syn::Expr::Assign(assignment), Some(_)) = statement else {
+            return false;
+        };
+        if !retained_field(&assignment.left, slot) {
+            return false;
+        }
+        let syn::Expr::Call(some) = &*assignment.right else {
+            return false;
+        };
+        if !matches!(&*some.func, syn::Expr::Path(path) if path.path.is_ident("Some"))
+            || some.args.len() != 1
+        {
+            return false;
+        }
+        let syn::Expr::Struct(value) = &some.args[0] else {
+            return false;
+        };
+        if !value.path.is_ident(owner) || value.rest.is_some() || value.fields.len() != fields.len()
+        {
+            return false;
+        }
+        let mut actual = std::collections::BTreeSet::new();
+        for field in &value.fields {
+            let syn::Member::Named(name) = &field.member else {
+                return false;
+            };
+            if !actual.insert(name.to_string()) {
+                return false;
+            }
+            let expected_value = if name == "authentication" {
+                matches!(&field.expr, syn::Expr::Path(path) if path.path.segments.iter()
+                    .map(|part| part.ident.to_string()).collect::<Vec<_>>() ==
+                    ["ProviderAuthentication", "ConnectionRequest"])
+            } else {
+                matches!(&field.expr, syn::Expr::Path(path) if path.path.is_ident(name))
+            };
+            if !expected_value {
+                return false;
+            }
+        }
+        actual == fields.iter().map(|field| (*field).to_owned()).collect()
+    }
+
+    fn retained_ensure(statement: &syn::Stmt, expected: &syn::Expr) -> bool {
+        use quote::ToTokens;
+        use syn::parse::Parser;
+        let definition = match statement {
+            syn::Stmt::Macro(statement) => &statement.mac,
+            syn::Stmt::Expr(syn::Expr::Macro(expression), _) => &expression.mac,
+            _ => return false,
+        };
+        let Ok(arguments) =
+            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+                .parse2(definition.tokens.clone())
+        else {
+            return false;
+        };
+        definition.path.is_ident("ensure")
+            && arguments.len() == 2
+            && matches!(&arguments[1], syn::Expr::Lit(literal) if matches!(literal.lit, syn::Lit::Str(_)))
+            && arguments[0].to_token_stream().to_string() == expected.to_token_stream().to_string()
+    }
+
+    fn retained_same_statement(actual: &syn::Stmt, expected: syn::Stmt) -> bool {
+        use quote::ToTokens;
+        actual.to_token_stream().to_string() == expected.to_token_stream().to_string()
+    }
+
+    fn retained_assembly_shape(source: &str) -> bool {
+        let Some(provider) = retained_method(source, "PendingProviderRequest", "prepare") else {
+            return false;
+        };
+        let Some(body) = retained_capture(&provider, "assembled") else {
+            return false;
+        };
+        let Some(first) = body
+            .stmts
+            .iter()
+            .position(|statement| retained_local(statement, "profile_file").is_some())
+        else {
+            return false;
+        };
+        let inputs: syn::Expr = syn::parse_quote!(
+            self.state == ProviderRequestState::Entered
+                && self.stage.is_some()
+                && self.acquisition.is_some()
+                && self.reader.is_none()
+        );
+        if first != 7 || body.stmts.len() != first + 8 || !retained_ensure(&body.stmts[0], &inputs)
+        {
+            return false;
+        }
+        let fields = [
+            "stage",
+            "policy",
+            "store",
+            "profile",
+            "profile_file",
+            "authentication",
+            "acquisition",
+            "timings",
+            "bootstrap",
+        ];
+        if !retained_local(&body.stmts[first], "profile_file")
+            .is_some_and(|expression| retained_move(expression, "profile"))
+            || !retained_local(&body.stmts[first + 1], "stage")
+                .is_some_and(|expression| retained_take(expression, "stage"))
+            || !retained_local(&body.stmts[first + 2], "acquisition")
+                .is_some_and(|expression| retained_take(expression, "acquisition"))
+            || !retained_install(&body.stmts[first + 3], "reader", "ProviderReader", &fields)
+        {
+            return false;
+        }
+        let fixed: [(usize, syn::Stmt); 10] = [
+            (1, syn::parse_quote!(self.profile.require_checked()?;)),
+            (2, syn::parse_quote!(let policy = policy.clone();)),
+            (3, syn::parse_quote!(let store = store.clone();)),
+            (4, syn::parse_quote!(let profile = profile.clone();)),
+            (5, syn::parse_quote!(let timings = Timings::disabled();)),
+            (
+                6,
+                syn::parse_quote!(let bootstrap = BootstrapTiming::disabled();),
+            ),
+            (
+                11,
+                syn::parse_quote!(self.state = ProviderRequestState::Assembled;),
+            ),
+            (
+                12,
+                syn::parse_quote!(self.reader.as_mut().expect("installed whole actual reader").check()?;),
+            ),
+            (
+                13,
+                syn::parse_quote!(self.state = ProviderRequestState::Checked;),
+            ),
+            (14, syn::Stmt::Expr(syn::parse_quote!(Ok(())), None)),
+        ];
+        if fixed
+            .into_iter()
+            .any(|(index, expected)| !retained_same_statement(&body.stmts[index], expected))
+        {
+            return false;
+        }
+        let Some(volume) = retained_method(source, "PendingCurrentVolume", "prepare") else {
+            return false;
+        };
+        let Some(body) = retained_capture(&volume, "requested") else {
+            return false;
+        };
+        let Some(first) = body
+            .stmts
+            .iter()
+            .position(|statement| retained_local(statement, "reader").is_some())
+        else {
+            return false;
+        };
+        let inputs: syn::Expr = syn::parse_quote!(self.resources.is_some() && self.phase.is_none());
+        first == 7
+            && body.stmts.len() == first + 6
+            && retained_ensure(&body.stmts[first - 1], &inputs)
+            && retained_same_statement(
+                &body.stmts[5],
+                syn::parse_quote!(self.request.require_checked()?;),
+            )
+            && retained_same_statement(
+                &body.stmts[10],
+                syn::parse_quote!(self.state = ProviderRequestState::Assembled;),
+            )
+            && retained_same_statement(
+                &body.stmts[11],
+                syn::parse_quote!(let phase = self.phase.as_mut().expect("installed whole actual volume phase");),
+            )
+            && retained_same_statement(
+                &body.stmts[12],
+                syn::Stmt::Expr(
+                    syn::parse_quote!(phase.resources.check_current(&mut phase.reader)),
+                    None,
+                ),
+            )
+            && retained_local(&body.stmts[first], "reader")
+                .is_some_and(|expression| retained_move(expression, "request"))
+            && retained_local(&body.stmts[first + 1], "resources")
+                .is_some_and(|expression| retained_take(expression, "resources"))
+            && retained_install(
+                &body.stmts[first + 2],
+                "phase",
+                "CurrentVolumePhase",
+                &["resources", "reader"],
+            )
+    }
+
+    #[test]
+    fn retained_actual_assemblies_prevalidate_all_slots_and_install_whole_owners_without_a_late_effect()
+     {
+        use quote::ToTokens;
+        let source = include_str!("native_volume.rs");
+        assert!(retained_assembly_shape(source));
+        for mutation in 0..9 {
+            let (owner, capture, first_name) = if mutation < 3 || mutation == 5 || mutation == 7 {
+                ("PendingProviderRequest", "assembled", "profile_file")
+            } else {
+                ("PendingCurrentVolume", "requested", "reader")
+            };
+            let mut file = syn::parse_file(source).unwrap();
+            let mut changed = 0;
+            for item in &mut file.items {
+                let syn::Item::Impl(implementation) = item else {
+                    continue;
+                };
+                if !matches!(&*implementation.self_ty, syn::Type::Path(path)
+                    if path.path.segments.last().is_some_and(|part| part.ident == owner))
+                {
+                    continue;
+                }
+                for item in &mut implementation.items {
+                    let syn::ImplItem::Fn(function) = item else {
+                        continue;
+                    };
+                    if function.sig.ident != "prepare" {
+                        continue;
+                    }
+                    for statement in &mut function.block.stmts {
+                        let syn::Stmt::Local(local) = statement else {
+                            continue;
+                        };
+                        if !matches!(&local.pat, syn::Pat::Ident(binding) if binding.ident == capture)
+                        {
+                            continue;
+                        }
+                        let syn::Expr::Call(catch) = &mut *local.init.as_mut().unwrap().expr else {
+                            panic!();
+                        };
+                        let syn::Expr::Call(wrapper) = &mut catch.args[0] else {
+                            panic!();
+                        };
+                        let syn::Expr::Closure(closure) = &mut wrapper.args[0] else {
+                            panic!();
+                        };
+                        let syn::Expr::Block(body) = &mut *closure.body else {
+                            panic!();
+                        };
+                        let first = body
+                            .block
+                            .stmts
+                            .iter()
+                            .position(|statement| retained_local(statement, first_name).is_some())
+                            .unwrap();
+                        match mutation {
+                            0 => {
+                                body.block.stmts[0] = syn::parse_quote!(ensure!(self.state == ProviderRequestState::Entered && self.stage.is_some() && self.reader.is_none(), "missing_later_field" );)
+                            }
+                            1 => body
+                                .block
+                                .stmts
+                                .insert(first + 1, syn::parse_quote!(self.stage = None;)),
+                            2 => {
+                                body.block.stmts[first + 1] = syn::parse_quote!(let stage = self.stage.take().ok_or_else(|| anyhow::anyhow!("late"))?;)
+                            }
+                            3 => body
+                                .block
+                                .stmts
+                                .insert(first + 1, syn::parse_quote!(self.resources = None;)),
+                            4 => {
+                                body.block.stmts[first + 1] = syn::parse_quote!(let resources = self.resources.as_deref_mut().unwrap();)
+                            }
+                            5 => {
+                                let copy = body.block.stmts.remove(2);
+                                let moved_first = body
+                                    .block
+                                    .stmts
+                                    .iter()
+                                    .position(|statement| {
+                                        retained_local(statement, first_name).is_some()
+                                    })
+                                    .unwrap();
+                                body.block.stmts.insert(moved_first + 1, copy);
+                            }
+                            6 => {
+                                let installation = body.block.stmts.remove(first + 2);
+                                body.block.stmts.push(installation);
+                            }
+                            7 => {
+                                body.block.stmts[1] =
+                                    syn::parse_quote!(Ok::<_, anyhow::Error>(())?;)
+                            }
+                            _ => {
+                                body.block.stmts[5] =
+                                    syn::parse_quote!(Ok::<_, anyhow::Error>(())?;)
+                            }
+                        }
+                        changed += 1;
+                    }
+                }
+            }
+            assert_eq!(changed, 1);
+            assert!(
+                !retained_assembly_shape(&file.to_token_stream().to_string()),
+                "late/partial/reborrowed ownership tail admitted"
+            );
+        }
+    }
+
+    fn retained_posts_shape(source: &str) -> bool {
+        let Some(provider) = retained_method(source, "PendingProviderRequest", "prepare") else {
+            return false;
+        };
+        let Some(selection) = retained_capture(&provider, "selected") else {
+            return false;
+        };
+        let expected: syn::Block = syn::parse_quote!({
+            self.stage
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("storage_native_input_stage_missing"))?
+                .check_selection(policy, store, NativeRole::EpochController)
+        });
+        use quote::ToTokens;
+        if provider.stmts.len() != 7
+            || selection.to_token_stream().to_string() != expected.to_token_stream().to_string()
+            || retained_local(&provider.stmts[0], "requested").is_none()
+            || retained_local(&provider.stmts[1], "selected").is_none()
+            || !retained_same_statement(
+                &provider.stmts[2],
+                syn::parse_quote!(if !matches!(&requested, Ok(Ok(())))
+                    || !matches!(&selected, Ok(Ok(())))
+                {
+                    self.refuse();
+                }),
+            )
+            || !retained_same_statement(
+                &provider.stmts[3],
+                syn::parse_quote!(settle_retained_posts(requested, selected)?;),
+            )
+        {
+            return false;
+        }
+        let Some(owner_post) = retained_method(source, "PendingCurrentVolume", "post_owner") else {
+            return false;
+        };
+        let expected_post: syn::Block = syn::parse_quote!({
+            if let Some(phase) = &mut self.phase {
+                self.owner.check(&mut phase.reader.stage)
+            } else if let Some(reader) = &mut self.request.reader {
+                self.owner.check(&mut reader.stage)
+            } else {
+                self.owner.check(
+                    self.request
+                        .stage
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("storage_native_retained_stage_missing"))?,
+                )
+            }
+        });
+        if owner_post.to_token_stream().to_string() != expected_post.to_token_stream().to_string() {
+            return false;
+        }
+        let Some(volume) = retained_method(source, "PendingCurrentVolume", "prepare") else {
+            return false;
+        };
+        volume.stmts.len() == 6
+            && retained_local(&volume.stmts[0], "requested").is_some()
+            && retained_same_statement(
+                &volume.stmts[1],
+                syn::parse_quote!(
+                    let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_owner()));
+                ),
+            )
+            && retained_same_statement(
+                &volume.stmts[2],
+                syn::parse_quote!(if !matches!(&requested, Ok(Ok(())))
+                    || !matches!(&posted, Ok(Ok(())))
+                {
+                    self.refuse();
+                }),
+            )
+            && retained_same_statement(
+                &volume.stmts[3],
+                syn::parse_quote!(settle_retained_posts(requested, posted)?;),
+            )
+    }
+
+    #[test]
+    fn retained_provider_and_volume_posts_are_unconditional_before_first_primary_settlement() {
+        use quote::ToTokens;
+        let source = include_str!("native_volume.rs");
+        assert!(retained_posts_shape(source));
+        let bypass =
+            retained_mutated_method(source, "PendingCurrentVolume", "post_owner", |body| {
+                let original = body.clone();
+                *body = syn::parse_quote!({ if false { let _ = (|| #original)(); } Ok(()) });
+            });
+        assert!(!retained_posts_shape(&bypass));
+        for mutation in 0..6 {
+            let owner = if mutation < 3 {
+                "PendingProviderRequest"
+            } else {
+                "PendingCurrentVolume"
+            };
+            let mut file = syn::parse_file(source).unwrap();
+            let mut changed = 0;
+            for item in &mut file.items {
+                let syn::Item::Impl(implementation) = item else {
+                    continue;
+                };
+                if !matches!(&*implementation.self_ty, syn::Type::Path(path)
+                    if path.path.segments.last().is_some_and(|part| part.ident == owner))
+                {
+                    continue;
+                }
+                for item in &mut implementation.items {
+                    let syn::ImplItem::Fn(function) = item else {
+                        continue;
+                    };
+                    if function.sig.ident != "prepare" {
+                        continue;
+                    }
+                    match mutation % 3 {
+                        0 => function
+                            .block
+                            .stmts
+                            .insert(1, syn::parse_quote!(requested?;)),
+                        1 => {
+                            function.block.stmts[2] = syn::parse_quote!(if false {
+                                self.refuse();
+                            })
+                        }
+                        _ => {
+                            function.block.stmts[3] =
+                                syn::parse_quote!(Ok::<_, anyhow::Error>(())?;)
+                        }
+                    }
+                    changed += 1;
+                }
+            }
+            assert_eq!(changed, 1);
+            assert!(!retained_posts_shape(&file.to_token_stream().to_string()));
+        }
+    }
+
+    #[test]
+    fn retained_empty_provider_prevalidation_and_repeated_moves_never_regrant() {
+        // A missing-resource custody model only, never an enrolled stage,
+        // ProviderReader, volume phase or Source. There is no successful path.
+        let mut pending = PendingProviderRequest {
+            stage: None,
+            narrow: PendingNativeNarrow::empty(),
+            acquisition: None,
+            profile: PendingProfileBorrow::empty(),
+            reader: None,
+            state: ProviderRequestState::Fresh,
+        };
+        assert!(pending.require_checked().is_err());
+        assert!(pending.state == ProviderRequestState::Refused);
+        assert!(pending.require_checked().is_err());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pending.move_checked()))
+                .is_err()
+        );
+        assert!(pending.state == ProviderRequestState::Refused);
+        assert!(
+            pending.stage.is_none() && pending.acquisition.is_none() && pending.reader.is_none()
+        );
+    }
+
+    fn retained_stage_refusal_shape(source: &str) -> bool {
+        use quote::ToTokens;
+        let file = syn::parse_file(source).unwrap();
+        let found = file
+            .items
+            .iter()
+            .filter_map(|item| {
+                let syn::Item::Impl(implementation) = item else {
+                    return None;
+                };
+                if !matches!(&*implementation.self_ty, syn::Type::Path(path)
+                if path.path.segments.last().is_some_and(|part| part.ident == "EnrolledRoleStage"))
+                {
+                    return None;
+                }
+                implementation.items.iter().find_map(|item| match item {
+                    syn::ImplItem::Fn(function) if function.sig.ident == "refuse" => Some(function),
+                    _ => None,
+                })
+            })
+            .collect::<Vec<_>>();
+        let expected: syn::ImplItemFn = syn::parse_quote!(
+            pub(in crate::security_epoch) fn refuse(&mut self) {
+                self.owner.refused = true;
+                self.acquisition.refuse();
+            }
+        );
+        found.len() == 1
+            && found[0]
+                .attrs
+                .iter()
+                .all(|attribute| attribute.path().is_ident("doc"))
+            && found[0].vis.to_token_stream().to_string()
+                == expected.vis.to_token_stream().to_string()
+            && found[0].sig.to_token_stream().to_string()
+                == expected.sig.to_token_stream().to_string()
+            && found[0].block.to_token_stream().to_string()
+                == expected.block.to_token_stream().to_string()
+    }
+
+    #[test]
+    fn retained_stage_negative_disposition_cannot_sample_check_dispose_or_return_authority() {
+        let source = include_str!("../native_enrollment/owner.rs");
+        assert!(retained_stage_refusal_shape(source));
+        for (before, after) in [
+            ("self.owner.refused = true;", "self.owner.refused = false;"),
+            ("self.acquisition.refuse();", ""),
+        ] {
+            // Mutate the actual selected method rather than another owner's
+            // repeated refusal statements or this test's fixture strings.
+            use quote::ToTokens;
+            let mut file = syn::parse_file(source).unwrap();
+            let mut changed = 0;
+            for item in &mut file.items {
+                if let syn::Item::Impl(implementation) = item
+                    && matches!(&*implementation.self_ty, syn::Type::Path(path)
+                        if path.path.segments.last().is_some_and(|part| part.ident == "EnrolledRoleStage"))
+                {
+                    for item in &mut implementation.items {
+                        if let syn::ImplItem::Fn(function) = item
+                            && function.sig.ident == "refuse"
+                        {
+                            let expected: syn::Block =
+                                syn::parse_str(&format!("{{ {before} }}")).unwrap();
+                            let original = expected.stmts[0].to_token_stream().to_string();
+                            let body = function.block.to_token_stream().to_string();
+                            assert_eq!(body.matches(&original).count(), 1);
+                            function.block =
+                                syn::parse_str(&body.replacen(&original, after, 1)).unwrap();
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(changed, 1);
+            assert!(!retained_stage_refusal_shape(
+                &file.to_token_stream().to_string()
+            ));
+        }
+    }
+
     fn retained_profile_shape(source: &str) -> bool {
         use quote::ToTokens;
         let file = syn::parse_file(source).unwrap();
@@ -2211,14 +3181,21 @@ mod tests {
             }));
             let original_post =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(acquisition)));
-            settle_profile_checks(requested, original_post)?;
+            settle_retained_posts(requested, original_post)?;
             pending.state.set(ProfileBorrowState::Checked);
             Ok(())
         });
-        let wrapper: syn::Block = syn::parse_quote!({
-            let mut pending = PendingProfileBorrow::empty();
-            self.borrow_descriptor_retained(acquisition, &mut pending)?;
-            pending.take_checked()
+        let transfer: syn::Block = syn::parse_quote!({
+            if self.state.get() != ProfileBorrowState::Checked || self.borrowed.is_none() {
+                self.refuse();
+                panic!("prevalidated actual profile required");
+            }
+            let borrowed = self
+                .borrowed
+                .take()
+                .expect("checked actual profile duplicate");
+            self.state.set(ProfileBorrowState::Transferred);
+            borrowed
         });
         let duplicate = body("PendingProfileBorrow", "install_duplicate");
         let duplicate_order = duplicate.as_ref().is_some_and(|body| {
@@ -2236,8 +3213,8 @@ mod tests {
         });
         body("ProfileFile", "borrow_descriptor_retained")
             == Some(retained.to_token_stream().to_string())
-            && body("ProfileFile", "borrow_descriptor")
-                == Some(wrapper.to_token_stream().to_string())
+            && body("PendingProfileBorrow", "move_checked")
+                == Some(transfer.to_token_stream().to_string())
             && duplicate_order
     }
 
@@ -2388,7 +3365,7 @@ mod tests {
                 assert!(!borrowed.valid.get());
                 assert!(acquisition.remaining().is_err());
             }
-            assert!(pending.take_checked().is_err());
+            assert!(pending.require_checked().is_err());
             assert_eq!(
                 pending
                     .borrowed
@@ -2414,7 +3391,8 @@ mod tests {
         pending.state.set(ProfileBorrowState::Checked);
         drop(failure);
         assert!(profile.valid.get());
-        let borrowed = pending.take_checked().unwrap();
+        pending.require_checked().unwrap();
+        let borrowed = pending.move_checked();
         drop(pending);
         acquisition.remaining().unwrap();
         assert!(profile.valid.get() && borrowed.valid.get());
@@ -2445,7 +3423,7 @@ mod tests {
         let mut pending = PendingProfileBorrow::empty();
         let _failure = pending.enter(&profile, &mut acquisition).unwrap();
         pending.install_duplicate(&profile).unwrap();
-        assert!(pending.take_checked().is_err());
+        assert!(pending.require_checked().is_err());
         assert!(!profile.valid.get());
         assert!(acquisition.remaining().is_err());
         assert!(pending.borrowed.is_some());
@@ -2485,7 +3463,7 @@ mod tests {
                 results[1] = Err(Box::new(29_u8));
             }
             let [requested, posted] = results;
-            let error = settle_profile_checks(requested, posted).unwrap_err();
+            let error = settle_retained_posts(requested, posted).unwrap_err();
             assert_eq!(
                 std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()),
                 pointer
@@ -2499,7 +3477,7 @@ mod tests {
             }
             let [requested, posted] = results;
             let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                settle_profile_checks(requested, posted)
+                settle_retained_posts(requested, posted)
             }))
             .unwrap_err();
             assert_eq!(
@@ -2507,7 +3485,7 @@ mod tests {
                 pointer
             );
         }
-        settle_profile_checks(Ok(Ok(())), Ok(Ok(()))).unwrap();
+        settle_retained_posts(Ok(Ok(())), Ok(Ok(()))).unwrap();
     }
 
     fn method_calls(source: &str, owner: &str, method: &str) -> Vec<String> {
@@ -2612,53 +3590,71 @@ mod tests {
 
     fn storage_request_shape(source: &str) -> bool {
         let current = method_calls(source, "NativeVolumeContinuity", "begin_current");
-        let request = method_calls(source, "ProviderReader", "request");
+        let retained = method_calls(source, "NativeVolumeContinuity", "retain_current");
+        let request = method_calls(source, "PendingCurrentVolume", "prepare");
+        let owner_post = method_calls(source, "PendingCurrentVolume", "post_owner");
         let check = method_calls(source, "ProviderReader", "check");
         let initial = method_calls(source, "NativeVolumeContinuity", "begin_initial");
         let admitted = method_calls(source, "NativeVolumeContinuity", "finish_begin");
         let profile = method_calls(source, "ProfileFile", "admit");
         let profile_check = method_calls(source, "ProfileFile", "check");
-        let profile_borrow = method_calls(source, "ProfileFile", "borrow_descriptor");
+        let pending_request = method_calls(source, "PendingProviderRequest", "prepare");
         let retained_borrow = method_calls(source, "ProfileFile", "borrow_descriptor_retained");
         let profile_duplicate = method_calls(source, "PendingProfileBorrow", "install_duplicate");
         let count = |calls: &[String], name: &str| {
             calls.iter().filter(|call| call.as_str() == name).count()
         };
-        count(&current, "ProviderReader::request") == 1
-            && count(&current, "completed_admission_required") == 1
-            && count(&current, "check") == 2
-            && count(&current, "check_current") == 1
-            && !current.iter().any(|call| {
-                matches!(
-                    call.as_str(),
-                    "begin_phase"
-                        | "observe_provider"
-                        | "ProviderReader::acquire"
-                        | "ProviderReader::acquire_authenticated"
-                )
-            })
-            && count(&request, "borrow_descriptor") == 1
-            && count(&request, "narrow_io_acquisition") == 1
+        count(&current, "retain_current") == 1
+            && count(&current, "prepare") == 1
+            && count(&current, "move_checked") == 1
+            && count(&retained, "PendingProviderRequest::new") == 1
+            && count(&request, "check") == 1
+            && count(&request, "prepare") == 1
+            && count(&request, "check_current") == 1
+            && count(&request, "post_owner") == 1
+            && count(&owner_post, "check") == 3
+            && retained_assembly_shape(source)
+            && retained_method(source, "PendingCurrentVolume", "prepare")
+                .and_then(|body| retained_capture(&body, "requested").cloned())
+                .is_some_and(|body| {
+                    retained_ensure(
+                        &body.stmts[2],
+                        &syn::parse_quote!(
+                            self.resources
+                                .as_ref()
+                                .expect("actual external resources")
+                                .admission
+                                == VolumeAdmission::Admitted
+                        ),
+                    )
+                })
+            && !current
+                .iter()
+                .chain(&request)
+                .chain(&pending_request)
+                .any(|call| {
+                    matches!(
+                        call.as_str(),
+                        "begin_phase"
+                            | "observe_provider"
+                            | "ProviderReader::acquire"
+                            | "ProviderReader::acquire_authenticated"
+                            | "ProfileFile::admit"
+                            | "profile"
+                            | "read_fixed"
+                            | "cluster_ca"
+                    )
+                })
+            && count(&pending_request, "borrow_descriptor_retained") == 1
+            && count(&pending_request, "narrow_io_acquisition_retained") == 1
             && count(&check, "profile") == 1
             && count(&check, "admission_only_profile_read") == 1
             && count(&check, "retained_profile_handle") == 1
-            && !request.iter().any(|call| {
-                matches!(
-                    call.as_str(),
-                    "ProfileFile::admit"
-                        | "observe_provider"
-                        | "profile"
-                        | "read_fixed"
-                        | "cluster_ca"
-                )
-            })
             && count(&initial, "begin_phase") == 1
             && count(&admitted, "retained_profile_handle") == 1
             && count(&profile, "require_operator_file") == 1
             && count(&profile, "typed_profile_descriptor") == 1
             && count(&profile_check, "require_operator_file") == 1
-            && count(&profile_borrow, "borrow_descriptor_retained") == 1
-            && count(&profile_borrow, "take_checked") == 1
             && count(&retained_borrow, "install_duplicate") == 1
             && count(&profile_duplicate, "File::try_clone") == 1
     }
@@ -2689,22 +3685,48 @@ mod tests {
             &admission_only.replacen("!matches!", "matches!", 1),
             1
         )));
+        let incomplete = retained_mutated_capture(
+            source,
+            "PendingCurrentVolume",
+            "requested",
+            |body| {
+                let expected = syn::parse_quote!(
+                    self.resources
+                        .as_ref()
+                        .expect("actual external resources")
+                        .admission
+                        == VolumeAdmission::Admitted
+                );
+                assert!(retained_ensure(&body.stmts[2], &expected));
+                body.stmts[2] = syn::parse_quote!(ensure!(self.resources.as_ref().expect("actual external resources").admission != VolumeAdmission::Refused, "storage_native_admission_incomplete"););
+            },
+        );
+        assert!(!storage_request_shape(&incomplete));
         assert!(!storage_request_shape(&source.replacen(
-            "self.resources.admission == VolumeAdmission::Admitted",
-            "self.resources.admission != VolumeAdmission::Refused",
+            "self.retain_current(stage)",
+            "self.begin_phase(stage, StagePurpose::CurrentRole)",
             1
         )));
         assert!(!storage_request_shape(&source.replacen(
-            "ProviderReader::request(",
-            "ProviderReader::acquire(",
-            1
-        )));
-        assert!(!storage_request_shape(&source.replacen(
-            "admitted_profile.borrow_descriptor(",
+            "admitted_profile.borrow_descriptor_retained(",
             "ProfileFile::admit(",
             1
         )));
-        assert!(!storage_request_shape(&source.replacen("self.resources.check_current(&mut reader)?;\n            self.owner.check", "reader.observe_provider()?;\n            self.resources.check_current(&mut reader)?;\n            self.owner.check", 1)));
+        let extra_provider =
+            retained_mutated_capture(source, "PendingCurrentVolume", "requested", |body| {
+                assert!(retained_same_statement(
+                    &body.stmts[12],
+                    syn::Stmt::Expr(
+                        syn::parse_quote!(phase.resources.check_current(&mut phase.reader)),
+                        None
+                    )
+                ));
+                body.stmts[12] = syn::parse_quote!({
+                    phase.reader.observe_provider()?;
+                    phase.resources.check_current(&mut phase.reader)
+                });
+            });
+        assert!(!storage_request_shape(&extra_provider));
 
         let continuity = include_str!("preparation/continuity.rs");
         let pending = method_calls(continuity, "PendingPhysicalFilePhase", "acquire");
