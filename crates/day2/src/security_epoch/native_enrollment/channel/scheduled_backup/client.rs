@@ -192,7 +192,7 @@ impl Drop for UnadmittedScheduledBackupClient {
 }
 
 const _: () = {
-    macro_rules! closed {
+    macro_rules! assert_not_impl {
         ($bound:path) => {{
             trait Ambiguous<T> {
                 fn check() {}
@@ -202,15 +202,15 @@ const _: () = {
             let _ = <UnadmittedScheduledBackupClient as Ambiguous<_>>::check;
         }};
     }
-    closed!(Clone);
-    closed!(Copy);
-    closed!(Default);
-    closed!(std::fmt::Debug);
-    closed!(Send);
-    closed!(Sync);
-    closed!(serde::Serialize);
-    closed!(serde::Deserialize<'static>);
-    closed!(rustix::fd::AsFd);
-    closed!(std::os::fd::AsRawFd);
-    closed!(std::ops::Deref);
+    assert_not_impl!(Clone);
+    assert_not_impl!(Copy);
+    assert_not_impl!(Default);
+    assert_not_impl!(std::fmt::Debug);
+    assert_not_impl!(Send);
+    assert_not_impl!(Sync);
+    assert_not_impl!(serde::Serialize);
+    assert_not_impl!(serde::Deserialize<'static>);
+    assert_not_impl!(rustix::fd::AsFd);
+    assert_not_impl!(std::os::fd::AsRawFd);
+    assert_not_impl!(std::ops::Deref);
 };
