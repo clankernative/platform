@@ -32,6 +32,7 @@ struct Events {
     functions: Vec<String>,
     methods: Vec<String>,
     macros: Vec<String>,
+    assignments: Vec<String>,
     tries: usize,
     returns: usize,
     byte_bindings: usize,
@@ -51,6 +52,7 @@ impl<'ast> Visit<'ast> for Events {
     }
     fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
         self.ordered.push(node.to_token_stream().to_string());
+        self.assignments.push(node.to_token_stream().to_string());
         syn::visit::visit_expr_assign(self, node);
     }
     fn visit_expr_try(&mut self, node: &'ast syn::ExprTry) {
@@ -98,8 +100,14 @@ fn fixed_hello(source: &str) -> bool {
     let e = events(&function);
     let allowed_functions = ["net :: socket_with", "Some", "File :: from", "configure", "require_idle_socket_profile", "net :: connect", "net :: SocketAddrUnix :: new", "protocol :: nonce", "requester :: encode_hello_data", "net :: send", "wait", "Err"];
     let allowed_methods = ["check_window", "is_none", "as_ref", "ok_or_else", "check_socket", "clone", "len", "into"];
+    let assignments=["self.socket=Some(File::from(socket))", "self.progress=Progress::SocketHeld", "self.progress=Progress::Connected", "self.progress=Progress::HelloAttempted", "self.requester_nonce=Some(protocol::nonce(\"scheduled-backup-client-hello\")?)", "self.progress=Progress::HelloSent"].map(expr);
     !e.bad_macro
         && e.byte_bindings==1
+        && e.assignments==assignments
+        && e.functions.iter().filter(|f| *f=="net :: send").count()==1
+        && e.functions.iter().filter(|f| *f=="net :: socket_with").count()==1
+        && e.functions.iter().filter(|f| *f=="protocol :: nonce").count()==1
+        && e.functions.iter().filter(|f| *f=="requester :: encode_hello_data").count()==1
         && e.functions.iter().all(|f| allowed_functions.contains(&f.as_str()))
         && e.methods.iter().all(|m| allowed_methods.contains(&m.as_str()))
         && e.macros.iter().all(|m| ["ensure", "anyhow :: anyhow"].contains(&m.as_str()))
@@ -131,6 +139,10 @@ fn retained_factory(source: &str) -> bool {
     }
     function.sig.inputs.is_empty()
         && e.tries==2 && e.returns==0
+        && e.assignments.is_empty()
+        && e.functions.iter().all(|f| ["NativeAcquisition :: begin", "std :: process :: id", "std :: thread :: current", "std :: panic :: catch_unwind", "std :: panic :: AssertUnwindSafe", "settle", "Ok"].contains(&f.as_str()))
+        && e.methods.iter().all(|m|["id", "connect_and_send_hello", "check_socket", "remaining", "map", "refuse"].contains(&m.as_str()))
+        && e.macros.iter().all(|m|m=="matches")
         && !e.methods.iter().any(|m|["take","replace","clear"].contains(&m.as_str()))
         && e.functions.iter().filter(|f| *f=="NativeAcquisition :: begin").count()==1
         && e.functions.iter().filter(|f| *f=="std :: panic :: catch_unwind").count()==3
@@ -215,6 +227,12 @@ fn actual_unadmitted_client_installs_one_fixed_socket_and_spends_hello_before_se
     assert!(!fixed_hello(&moved));
     let reset=SOURCE.replacen("loop {","loop { let bytes = vec![0]; self.original = NativeAcquisition::begin(5)?;",1);
     assert!(!fixed_hello(&reset));
+    // A differently flagged duplicate must not hide behind the original exact
+    // send. Bind the count of ALL real net::send calls, not just one spelling.
+    let duplicate=SOURCE.replacen("                    break;", "net::send(socket, &bytes, SendFlags::DONTWAIT)?; break;",1);
+    assert!(!fixed_hello(&duplicate));
+    let changed=SOURCE.replacen("        loop {", "bytes[0]=0; loop {",1);
+    assert!(!fixed_hello(&changed));
 }
 
 #[test]
@@ -234,6 +252,9 @@ fn actual_unadmitted_factory_runs_both_retained_posts_before_primary_settlement(
     assert!(!retained_factory(&early));
     let dropped=SOURCE.replacen("let socket_post =", "drop(client.socket.take()); let socket_post =",1);
     assert!(!retained_factory(&dropped));
+    for replacement in ["client.socket=None; let socket_post =", "let alias=&mut client; alias.socket=None; let socket_post =", "std::mem::replace(&mut client.socket,None); let socket_post ="] {
+        assert!(!retained_factory(&SOURCE.replacen("let socket_post =",replacement,1)));
+    }
 }
 
 #[test]
