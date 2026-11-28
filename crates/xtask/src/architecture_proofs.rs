@@ -4078,7 +4078,8 @@ mod tests {
 
     fn method_catalog(count: usize) -> (Proof, String) {
         let mut reviewed = proof(Kind::Consuming);
-        let mut source = "pub struct Permit { claim: u8 } impl Permit { pub fn send(self) {}".to_owned();
+        let mut source =
+            "pub struct Permit { claim: u8 } impl Permit { pub fn send(self) {}".to_owned();
         for index in 1..count {
             let signature = format!("fn unit_{index:03}(&self)");
             source.push_str(&format!(" {signature} {{}}"));
@@ -4094,18 +4095,37 @@ mod tests {
             let (reviewed, source) = method_catalog(count);
             inspect(&reviewed, &syn::parse_file(&source)?.items)?;
             validate_policy(&Policy {
-                version: 1, proofs: vec![reviewed], trait_checks: vec![], buffer_destructors: vec![],
+                version: 1,
+                proofs: vec![reviewed],
+                trait_checks: vec![],
+                buffer_destructors: vec![],
             })?;
         }
         let (reviewed, _) = method_catalog(36);
-        ensure!(validate_policy(&Policy {
-            version: 1, proofs: vec![reviewed], trait_checks: vec![], buffer_destructors: vec![],
-        }).unwrap_err().to_string() == "proof API budget");
+        ensure!(
+            validate_policy(&Policy {
+                version: 1,
+                proofs: vec![reviewed],
+                trait_checks: vec![],
+                buffer_destructors: vec![],
+            })
+            .unwrap_err()
+            .to_string()
+                == "proof API budget"
+        );
         let (mut duplicate, _) = method_catalog(35);
         duplicate.methods[34] = duplicate.methods[33].clone();
-        ensure!(validate_policy(&Policy {
-            version: 1, proofs: vec![duplicate], trait_checks: vec![], buffer_destructors: vec![],
-        }).unwrap_err().to_string() == "duplicate reviewed proof method");
+        ensure!(
+            validate_policy(&Policy {
+                version: 1,
+                proofs: vec![duplicate],
+                trait_checks: vec![],
+                buffer_destructors: vec![],
+            })
+            .unwrap_err()
+            .to_string()
+                == "duplicate reviewed proof method"
+        );
         Ok(())
     }
 
@@ -4120,8 +4140,10 @@ mod tests {
             source.replace(last, ""),
             source.replace(last, &format!("{last} {last}")),
         ] {
-            ensure!(inspect(&reviewed, &syn::parse_file(&changed)?.items).is_err(),
-                "method drift/missing/duplicate admitted beyond index32");
+            ensure!(
+                inspect(&reviewed, &syn::parse_file(&changed)?.items).is_err(),
+                "method drift/missing/duplicate admitted beyond index32"
+            );
         }
         let mut missing = reviewed;
         missing.methods.pop();
@@ -4144,7 +4166,10 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(&path, &source)?;
         check(&root)?;
-        fs::write(&path, source.replace("fn unit_034(&self)", "pub fn unit_034(&self)"))?;
+        fs::write(
+            &path,
+            source.replace("fn unit_034(&self)", "pub fn unit_034(&self)"),
+        )?;
         ensure!(format!("{:#}", check(&root).unwrap_err()).contains("unreviewed proof method"));
         Ok(())
     }
