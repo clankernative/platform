@@ -20,7 +20,7 @@ use crate::security_epoch::{
 use anyhow::{Context, Result, ensure};
 use day2_capabilities::security_epoch::{EpochStore, bootstrap::InitialBootstrapPolicy};
 use serde_json::Value;
-use std::{fs::File, io::Read};
+use std::{cell::Cell, fs::File, io::Read, rc::Rc};
 
 mod scheduled_backup;
 pub(in crate::security_epoch) use scheduled_backup::PendingBackupRoot;
@@ -173,7 +173,150 @@ fn profile(acquisition: &mut NativeAcquisition) -> Result<PersistentDiskSelectio
 struct ProfileFile {
     file: File,
     identity: ProfileFileIdentity,
-    valid: bool,
+    // Shared negative disposition only. A duplicate grants no new admission,
+    // and neither descriptor can survive a refusal of the same profile loan.
+    valid: Rc<Cell<bool>>,
+}
+
+/// Caller-owned custody for the actual newly duplicated profile descriptor.
+/// Empty/spent/checked state is not a stage, source or native admission.
+struct PendingProfileBorrow {
+    borrowed: Option<ProfileFile>,
+    parent: Option<*const ProfileFile>,
+    state: Rc<Cell<ProfileBorrowState>>,
+    valid: Option<Rc<Cell<bool>>>,
+    original: Option<NativeOriginalRefusal>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileBorrowState {
+    Fresh,
+    Entered,
+    Checked,
+    Transferred,
+    Refused,
+}
+
+struct ProfileBorrowFailure {
+    state: Rc<Cell<ProfileBorrowState>>,
+    valid: Rc<Cell<bool>>,
+    original: NativeOriginalRefusal,
+}
+
+impl PendingProfileBorrow {
+    fn empty() -> Self {
+        Self {
+            borrowed: None,
+            parent: None,
+            state: Rc::new(Cell::new(ProfileBorrowState::Fresh)),
+            valid: None,
+            original: None,
+        }
+    }
+
+    fn enter(
+        &mut self,
+        profile: &ProfileFile,
+        acquisition: &mut NativeAcquisition,
+    ) -> Result<ProfileBorrowFailure> {
+        let fresh = self.state.replace(ProfileBorrowState::Entered) == ProfileBorrowState::Fresh;
+        if !fresh || self.borrowed.is_some() || self.parent.is_some() || self.valid.is_some() || self.original.is_some() {
+            self.refuse();
+            profile.valid.set(false);
+            acquisition.refuse();
+            anyhow::bail!("storage_native_profile_borrow_spent");
+        }
+        // Comparison only; never dereferenced. The fixed synchronous body keeps
+        // this actual profile unmoved until both original posts have finished.
+        self.parent = Some(std::ptr::from_ref(profile));
+        self.valid = Some(Rc::clone(&profile.valid));
+        self.original = Some(acquisition.retained_refusal());
+        Ok(ProfileBorrowFailure {
+            state: Rc::clone(&self.state),
+            valid: Rc::clone(&profile.valid),
+            original: acquisition.retained_refusal(),
+        })
+    }
+
+    fn install_duplicate(&mut self, profile: &ProfileFile) -> Result<()> {
+        let requested = (|| {
+            ensure!(
+                self.state.get() == ProfileBorrowState::Entered
+                    && self.borrowed.is_none()
+                    && self.parent == Some(std::ptr::from_ref(profile))
+                    && self.valid.as_ref().is_some_and(|valid| Rc::ptr_eq(valid, &profile.valid)),
+                "storage_native_profile_borrow_parent_changed"
+            );
+            // Prepare all comparison copies before acquiring the unique child.
+            // Only infallible field moves follow File::try_clone's return.
+            let identity = profile.identity.clone();
+            let valid = Rc::clone(&profile.valid);
+            self.borrowed = Some(ProfileFile {
+                file: File::try_clone(&profile.file)?,
+                identity,
+                valid,
+            });
+            Ok(())
+        })();
+        if requested.is_err() {
+            self.refuse();
+            profile.valid.set(false);
+        }
+        requested
+    }
+
+    fn take_checked(&mut self) -> Result<ProfileFile> {
+        if self.state.get() != ProfileBorrowState::Checked || self.borrowed.is_none() {
+            self.refuse();
+            anyhow::bail!("storage_native_profile_borrow_not_checked");
+        }
+        self.state.set(ProfileBorrowState::Transferred);
+        Ok(self.borrowed.take().expect("checked actual profile duplicate"))
+    }
+
+    fn refuse(&self) {
+        self.state.set(ProfileBorrowState::Refused);
+        if let Some(valid) = &self.valid {
+            valid.set(false);
+        }
+        if let Some(original) = &self.original {
+            original.refuse();
+        }
+    }
+}
+
+impl Drop for PendingProfileBorrow {
+    fn drop(&mut self) {
+        if self.state.get() != ProfileBorrowState::Transferred {
+            self.refuse();
+        }
+    }
+}
+
+impl Drop for ProfileBorrowFailure {
+    fn drop(&mut self) {
+        if !matches!(self.state.get(), ProfileBorrowState::Checked | ProfileBorrowState::Transferred) {
+            self.state.set(ProfileBorrowState::Refused);
+            self.valid.set(false);
+            self.original.refuse();
+        }
+    }
+}
+
+// Only already evaluated results, no callback or native authority. The actual
+// original-profile post is attempted even when duplication/child checking
+// refuses or unwinds; its result cannot replace the earlier primary.
+fn settle_profile_checks(
+    requested: std::thread::Result<Result<()>>,
+    original_post: std::thread::Result<Result<()>>,
+) -> Result<()> {
+    for result in [requested, original_post] {
+        match result {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result?,
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -237,7 +380,7 @@ impl ProfileFile {
         let mut retained = Self {
             file,
             identity,
-            valid: true,
+            valid: Rc::new(Cell::new(true)),
         };
         retained.check(acquisition)?;
         Ok((selected, retained))
@@ -245,7 +388,7 @@ impl ProfileFile {
 
     fn check(&mut self, acquisition: &mut NativeAcquisition) -> Result<()> {
         let result = (|| {
-            ensure!(self.valid, "storage_native_profile_refused");
+            ensure!(self.valid.get(), "storage_native_profile_refused");
             self.identity.require_operator_file()?;
             acquisition.remaining()?;
             let named = Self::open_named(acquisition)?;
@@ -254,7 +397,7 @@ impl ProfileFile {
             Ok(())
         })();
         if result.is_err() {
-            self.valid = false;
+            self.valid.set(false);
             acquisition.refuse();
         }
         result
@@ -262,7 +405,7 @@ impl ProfileFile {
 
     fn check_named(&mut self, named: &File) -> Result<()> {
         let result = (|| {
-            ensure!(self.valid, "storage_native_profile_refused");
+            ensure!(self.valid.get(), "storage_native_profile_refused");
             ensure!(
                 profile_file_identity(&self.file)? == self.identity,
                 "storage_native_profile_handle_changed"
@@ -274,28 +417,37 @@ impl ProfileFile {
             Ok(())
         })();
         if result.is_err() {
-            self.valid = false;
+            self.valid.set(false);
         }
         result
     }
 
     fn borrow_descriptor(&mut self, acquisition: &mut NativeAcquisition) -> Result<Self> {
-        self.check(acquisition)?;
-        let result = (|| {
-            let mut borrowed = Self {
-                file: File::try_clone(&self.file)?,
-                identity: self.identity.clone(),
-                valid: true,
-            };
-            borrowed.check(acquisition)?;
+        let mut pending = PendingProfileBorrow::empty();
+        self.borrow_descriptor_retained(acquisition, &mut pending)?;
+        pending.take_checked()
+    }
+
+    fn borrow_descriptor_retained(
+        &mut self,
+        acquisition: &mut NativeAcquisition,
+        pending: &mut PendingProfileBorrow,
+    ) -> Result<()> {
+        let _failure = pending.enter(self, acquisition)?;
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check(acquisition)?;
-            Ok(borrowed)
-        })();
-        if result.is_err() {
-            self.valid = false;
-            acquisition.refuse();
-        }
-        result
+            pending.install_duplicate(self)?;
+            pending.borrowed.as_mut().expect("installed actual profile duplicate").check(acquisition)
+        }));
+        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(acquisition)
+        }));
+        settle_profile_checks(requested, original_post)?;
+        // Only after BOTH original checks and the actual child check. The local
+        // failure guard may retire, but the root's pending owner still refuses
+        // on Drop until the whole same descriptor is transferred.
+        pending.state.set(ProfileBorrowState::Checked);
+        Ok(())
     }
 }
 
@@ -1802,6 +1954,9 @@ const _: () = {
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <RestoreRootCurrentAttempt<'static, 'static, 'static> as Ambiguous<_>>::check;
+            let _ = <ProfileFile as Ambiguous<_>>::check;
+            let _ = <PendingProfileBorrow as Ambiguous<_>>::check;
+            let _ = <ProfileBorrowFailure as Ambiguous<_>>::check;
         }};
     }
     assert_not_impl!(Clone);
@@ -1937,7 +2092,7 @@ mod tests {
             ProfileFile {
                 file,
                 identity,
-                valid: true,
+                valid: Rc::new(Cell::new(true)),
             },
         ))
     }
@@ -2003,6 +2158,271 @@ mod tests {
         // delegates ongoing integrity to admitted services, but visible drift
         // still refuses even when the same inode and length remain.
         Ok(())
+    }
+
+    fn retained_profile_shape(source: &str) -> bool {
+        use quote::ToTokens;
+        let file = syn::parse_file(source).unwrap();
+        let body = |owner: &str, method: &str| {
+            file.items.iter().find_map(|item| {
+                let syn::Item::Impl(item) = item else { return None; };
+                if !matches!(&*item.self_ty, syn::Type::Path(path)
+                    if path.path.is_ident(owner)) { return None; }
+                item.items.iter().find_map(|item| match item {
+                    syn::ImplItem::Fn(function) if function.sig.ident == method =>
+                        Some(function.block.to_token_stream().to_string()),
+                    _ => None,
+                })
+            })
+        };
+        let retained: syn::Block = syn::parse_quote!({
+            let _failure = pending.enter(self, acquisition)?;
+            let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.check(acquisition)?;
+                pending.install_duplicate(self)?;
+                pending.borrowed.as_mut().expect("installed actual profile duplicate").check(acquisition)
+            }));
+            let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.check(acquisition)
+            }));
+            settle_profile_checks(requested, original_post)?;
+            pending.state.set(ProfileBorrowState::Checked);
+            Ok(())
+        });
+        let wrapper: syn::Block = syn::parse_quote!({
+            let mut pending = PendingProfileBorrow::empty();
+            self.borrow_descriptor_retained(acquisition, &mut pending)?;
+            pending.take_checked()
+        });
+        let duplicate = body("PendingProfileBorrow", "install_duplicate");
+        let duplicate_order = duplicate.as_ref().is_some_and(|body| {
+            let identity = body.find("let identity = profile . identity . clone ()");
+            let validity = body.find("let valid = Rc :: clone (& profile . valid)");
+            let install = body.find("self . borrowed = Some (ProfileFile");
+            let duplicate = body.find("File :: try_clone (& profile . file)");
+            matches!((identity, validity, install, duplicate), (Some(a),Some(b),Some(c),Some(d))
+                if a < b && b < c && c < d)
+                && body.matches("File :: try_clone").count() == 1
+                && body.matches("self . borrowed =").count() == 1
+                && body.contains("self . parent == Some (std :: ptr :: from_ref (profile))")
+                && body.contains("Rc :: ptr_eq (valid , & profile . valid)")
+                && !body.contains("Cell :: new")
+        });
+        body("ProfileFile", "borrow_descriptor_retained") == Some(retained.to_token_stream().to_string())
+            && body("ProfileFile", "borrow_descriptor") == Some(wrapper.to_token_stream().to_string())
+            && duplicate_order
+    }
+
+    #[test]
+    fn retained_profile_actual_body_keeps_child_before_posts_and_never_clears_on_error() {
+        let source = include_str!("native_volume.rs");
+        assert!(retained_profile_shape(source));
+        use quote::ToTokens;
+        for mutation in 0..4 {
+            let mut file = syn::parse_file(source).unwrap();
+            let mut changed = 0;
+            for item in &mut file.items {
+                if let syn::Item::Impl(implementation) = item
+                    && matches!(&*implementation.self_ty, syn::Type::Path(path)
+                        if path.path.is_ident("ProfileFile"))
+                {
+                    for item in &mut implementation.items {
+                        if let syn::ImplItem::Fn(function) = item
+                            && function.sig.ident == "borrow_descriptor_retained"
+                        {
+                            match mutation {
+                                0 => { function.block.stmts.remove(0); }
+                                1 => function.block.stmts.swap(1, 2),
+                                2 => { function.block.stmts.remove(2); }
+                                _ => { function.block.stmts[1] = syn::parse_quote!(let requested = Ok(Ok(()));); }
+                            }
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(changed, 1);
+            assert!(!retained_profile_shape(&file.to_token_stream().to_string()));
+        }
+        for (before, after) in [
+            ("let identity = profile.identity.clone();", "let identity = unrelated();"),
+            ("self.parent == Some(std::ptr::from_ref(profile))", "true"),
+            ("Rc::ptr_eq(valid, &profile.valid)", "true"),
+            ("if requested.is_err() {\n            self.refuse();",
+                "if requested.is_err() {\n            self.borrowed = None;\n            self.refuse();"),
+        ] {
+            let changed = source.replacen(before, after, 1);
+            assert_ne!(source, changed, "mutation target missing");
+            assert!(!retained_profile_shape(&changed), "resource-retention mutant admitted");
+        }
+    }
+
+    fn profile_resource_fixture() -> (tempfile::NamedTempFile, ProfileFile, NativeAcquisition) {
+        // Resource/clock model only. Synthetic metadata cannot pass real
+        // profile admission; no enrolled stage, native file phase or Source.
+        let named = tempfile::NamedTempFile::new().unwrap();
+        let profile = ProfileFile {
+            file: named.reopen().unwrap(),
+            identity: ProfileFileIdentity {
+                device_major: 0, device_minor: 0, inode: 0, mount: 0,
+                mode: 0o100600, uid: 10001, gid: 10001, size: 0,
+                modified: (0, 0), changed: (0, 0),
+            },
+            valid: Rc::new(Cell::new(true)),
+        };
+        let origin = std::time::Duration::from_secs(100);
+        let mut acquisition = NativeAcquisition::fixture(
+            day2_capabilities::Digest::new(b"profile-resource-only"), std::process::id(),
+            origin, std::time::Duration::from_secs(5),
+        );
+        crate::security_epoch::native_clock::fixture_observe_at(
+            &mut acquisition, origin + std::time::Duration::from_secs(1),
+        );
+        (named, profile, acquisition)
+    }
+
+    #[test]
+    fn retained_profile_duplicate_survives_primary_error_unwind_and_every_model_post() {
+        #[derive(Debug)]
+        struct Primary;
+        impl std::fmt::Display for Primary {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("foreign primary must not be formatted")
+            }
+        }
+        impl std::error::Error for Primary {}
+        for unwind in [false, true] {
+            let (_named, profile, mut acquisition) = profile_resource_fixture();
+            let mut pending = PendingProfileBorrow::empty();
+            let error = anyhow::Error::new(Primary);
+            let error_pointer = std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap());
+            let marker = Box::new(19_u8);
+            let panic_pointer = std::ptr::from_ref(&*marker);
+            let mut held = None;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+                let _failure = pending.enter(&profile, &mut acquisition)?;
+                pending.install_duplicate(&profile)?;
+                held = pending.borrowed.as_ref().map(|profile| std::ptr::from_ref(&profile.file));
+                if unwind { std::panic::resume_unwind(marker); }
+                Err(error)
+            }));
+            if unwind {
+                let marker = result.unwrap_err();
+                assert_eq!(std::ptr::from_ref(marker.downcast_ref::<u8>().unwrap()), panic_pointer);
+            } else {
+                let error = result.unwrap().unwrap_err();
+                assert_eq!(std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()), error_pointer);
+            }
+            assert!(!profile.valid.get());
+            assert!(pending.state.get() == ProfileBorrowState::Refused);
+            assert!(held.is_some());
+            for _post in ["counter", "requester", "root", "original"] {
+                let borrowed = pending.borrowed.as_ref().unwrap();
+                assert_eq!(Some(std::ptr::from_ref(&borrowed.file)), held);
+                borrowed.file.metadata().unwrap();
+                assert!(!borrowed.valid.get());
+                assert!(acquisition.remaining().is_err());
+            }
+            assert!(pending.take_checked().is_err());
+            assert_eq!(pending.borrowed.as_ref().map(|profile| std::ptr::from_ref(&profile.file)), held);
+        }
+    }
+
+    #[test]
+    fn retained_profile_checks_transfer_custody_and_share_only_negative_disposition() {
+        let (_named, profile, mut acquisition) = profile_resource_fixture();
+        let mut pending = PendingProfileBorrow::empty();
+        let failure = pending.enter(&profile, &mut acquisition).unwrap();
+        pending.install_duplicate(&profile).unwrap();
+        assert!(Rc::ptr_eq(&profile.valid, &pending.borrowed.as_ref().unwrap().valid));
+        // MODEL state only: actual native check order is pinned separately.
+        // This fixture cannot pass the operator/profile-path checks.
+        pending.state.set(ProfileBorrowState::Checked);
+        drop(failure);
+        assert!(profile.valid.get());
+        let borrowed = pending.take_checked().unwrap();
+        drop(pending);
+        acquisition.remaining().unwrap();
+        assert!(profile.valid.get() && borrowed.valid.get());
+        borrowed.valid.set(false);
+        assert!(!profile.valid.get());
+    }
+
+    #[test]
+    fn retained_profile_foreign_parent_spent_and_unchecked_take_are_terminal() {
+        for same_cell in [false, true] {
+            let (_named, profile, mut acquisition) = profile_resource_fixture();
+            let (_other, mut foreign, mut second) = profile_resource_fixture();
+            let mut pending = PendingProfileBorrow::empty();
+            let failure = pending.enter(&profile, &mut acquisition).unwrap();
+            if same_cell {
+                // Equal refusal cells cannot replace the ACTUAL parent either.
+                foreign.valid = Rc::clone(&profile.valid);
+            }
+            assert!(pending.install_duplicate(&foreign).is_err());
+            drop(failure);
+            assert!(!profile.valid.get() && !foreign.valid.get());
+            assert!(acquisition.remaining().is_err());
+            assert!(pending.enter(&foreign, &mut second).is_err());
+            assert!(second.remaining().is_err());
+            assert!(pending.borrowed.is_none());
+        }
+        let (_named, profile, mut acquisition) = profile_resource_fixture();
+        let mut pending = PendingProfileBorrow::empty();
+        let _failure = pending.enter(&profile, &mut acquisition).unwrap();
+        pending.install_duplicate(&profile).unwrap();
+        assert!(pending.take_checked().is_err());
+        assert!(!profile.valid.get());
+        assert!(acquisition.remaining().is_err());
+        assert!(pending.borrowed.is_some());
+    }
+
+    #[test]
+    fn retained_profile_checked_but_not_transferred_drop_still_refuses_the_parent() {
+        let (_named, profile, mut acquisition) = profile_resource_fixture();
+        let mut pending = PendingProfileBorrow::empty();
+        let failure = pending.enter(&profile, &mut acquisition).unwrap();
+        pending.install_duplicate(&profile).unwrap();
+        // Model only: no real profile checks are claimed by setting this state.
+        pending.state.set(ProfileBorrowState::Checked);
+        drop(failure);
+        assert!(profile.valid.get());
+        drop(pending);
+        assert!(!profile.valid.get());
+        assert!(acquisition.remaining().is_err());
+    }
+
+    #[test]
+    fn retained_profile_result_settlement_keeps_first_typed_error_and_unwind() {
+        #[derive(Debug)]
+        struct Primary;
+        impl std::fmt::Display for Primary {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("foreign error must not be formatted")
+            }
+        }
+        impl std::error::Error for Primary {}
+        for failed in 0..2 {
+            let primary = anyhow::Error::new(Primary);
+            let pointer = std::ptr::from_ref(primary.downcast_ref::<Primary>().unwrap());
+            let mut results = [Ok(Ok(())), Ok(Ok(()))];
+            results[failed] = Ok(Err(primary));
+            if failed == 0 { results[1] = Err(Box::new(29_u8)); }
+            let [requested, posted] = results;
+            let error = settle_profile_checks(requested, posted).unwrap_err();
+            assert_eq!(std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()), pointer);
+            let marker = Box::new(failed);
+            let pointer = std::ptr::from_ref(&*marker);
+            let mut results = [Ok(Ok(())), Ok(Ok(()))];
+            results[failed] = Err(marker as Box<dyn std::any::Any + Send>);
+            if failed == 0 { results[1] = Ok(Err(anyhow::anyhow!("later_profile_post"))); }
+            let [requested, posted] = results;
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                settle_profile_checks(requested, posted)
+            })).unwrap_err();
+            assert_eq!(std::ptr::from_ref(panic.downcast_ref::<usize>().unwrap()), pointer);
+        }
+        settle_profile_checks(Ok(Ok(())), Ok(Ok(()))).unwrap();
     }
 
     fn method_calls(source: &str, owner: &str, method: &str) -> Vec<String> {
@@ -2114,6 +2534,8 @@ mod tests {
         let profile = method_calls(source, "ProfileFile", "admit");
         let profile_check = method_calls(source, "ProfileFile", "check");
         let profile_borrow = method_calls(source, "ProfileFile", "borrow_descriptor");
+        let retained_borrow = method_calls(source, "ProfileFile", "borrow_descriptor_retained");
+        let profile_duplicate = method_calls(source, "PendingProfileBorrow", "install_duplicate");
         let count = |calls: &[String], name: &str| {
             calls.iter().filter(|call| call.as_str() == name).count()
         };
@@ -2150,7 +2572,10 @@ mod tests {
             && count(&profile, "require_operator_file") == 1
             && count(&profile, "typed_profile_descriptor") == 1
             && count(&profile_check, "require_operator_file") == 1
-            && count(&profile_borrow, "File::try_clone") == 1
+            && count(&profile_borrow, "borrow_descriptor_retained") == 1
+            && count(&profile_borrow, "take_checked") == 1
+            && count(&retained_borrow, "install_duplicate") == 1
+            && count(&profile_duplicate, "File::try_clone") == 1
     }
 
     #[test]
@@ -2163,8 +2588,8 @@ mod tests {
             1
         )));
         assert!(!storage_request_shape(&source.replacen(
-            "File::try_clone(&self.file)",
-            "self.file.try_clone()",
+            "File::try_clone(&profile.file)",
+            "profile.file.try_clone()",
             1
         )));
         assert!(!storage_request_shape(&source.replacen(
