@@ -3296,7 +3296,7 @@ mod retained_narrow_tests {
     fn parent(label: &[u8]) -> NativeAcquisition {
         let origin = Duration::from_secs(100);
         let mut parent = NativeAcquisition::fixture(
-            Digest::new(label), 7, origin, Duration::from_secs(5),
+            Digest::new(label), std::process::id(), origin, Duration::from_secs(5),
         );
         fixture_observe_at(&mut parent, origin + Duration::from_secs(1));
         parent
@@ -3465,8 +3465,8 @@ mod retained_narrow_source_tests {
             let syn::Item::Impl(item) = item else { continue; };
             if item.trait_.is_some() || item.self_ty.to_token_stream().to_string() != owner { continue; }
             for member in item.items {
-                if let syn::ImplItem::Fn(member) = member {
-                    if member.sig.ident == name { selected.push(member); }
+                if let syn::ImplItem::Fn(member) = member && member.sig.ident == name {
+                    selected.push(member);
                 }
             }
         }
