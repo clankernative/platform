@@ -112,6 +112,7 @@ fn fixed_hello(source: &str) -> bool {
         && e.methods.iter().all(|m| allowed_methods.contains(&m.as_str()))
         && e.macros.iter().all(|m| ["ensure", "anyhow :: anyhow"].contains(&m.as_str()))
         && function.sig.inputs.len()==1
+        && closed_send_loop(&function)
         && ordered(&e.ordered, &[
             "net::socket_with(AddressFamily::UNIX,SocketType::SEQPACKET,SocketFlags::CLOEXEC|SocketFlags::NONBLOCK,None)",
             "self.socket = Some(File::from(socket))",
@@ -125,6 +126,51 @@ fn fixed_hello(source: &str) -> bool {
         ])
         && function.block.to_token_stream().to_string().contains(&syn::parse_str::<syn::Stmt>("ensure!(count == bytes.len(), \"backup_client_partial_hello\");").unwrap().to_token_stream().to_string())
         && e.ordered.iter().filter(|s| **s==expr("wait(socket, PollFlags::OUT, &mut self.original)")).count()==1
+}
+
+fn closed_send_loop(function: &syn::ImplItemFn) -> bool {
+    let loops=function.block.stmts.iter().filter_map(|s|match s {syn::Stmt::Expr(syn::Expr::Loop(l),None)=>Some(l),_=>None}).collect::<Vec<_>>();
+    let [loop_]=loops.as_slice() else{return false;};
+    if !loop_.attrs.is_empty() || loop_.label.is_some() || loop_.body.stmts.len()!=3 {return false;}
+    let first:syn::Stmt=syn::parse_quote!(self.check_window()?;);
+    let socket:syn::Stmt=syn::parse_quote!(let socket=self.socket.as_ref().ok_or_else(||anyhow::anyhow!("backup_client_socket_missing"))?;);
+    if loop_.body.stmts[0].to_token_stream().to_string()!=first.to_token_stream().to_string() || loop_.body.stmts[1].to_token_stream().to_string()!=socket.to_token_stream().to_string(){return false;}
+    let syn::Stmt::Expr(syn::Expr::Match(m),None)=&loop_.body.stmts[2] else{return false;};
+    let syn::Expr::Call(send)=&*m.expr else{return false;};
+    if !m.attrs.is_empty() || m.arms.len()!=3 || call_text(send)!=expr("net::send(socket,&bytes,SendFlags::DONTWAIT|SendFlags::NOSIGNAL)"){return false;}
+    let patterns=["Ok(count)","Err(rustix::io::Errno::AGAIN|rustix::io::Errno::INTR)","Err(error)"];
+    for (arm,pattern) in m.arms.iter().zip(patterns) {
+        if !arm.attrs.is_empty() || arm.guard.is_some() || arm.pat.to_token_stream().to_string()!=syn::Pat::parse_single.parse_str(pattern).unwrap().to_token_stream().to_string(){return false;}
+    }
+    let success:syn::Block=syn::parse_quote!({ensure!(count==bytes.len(),"backup_client_partial_hello");break;});
+    if m.arms[0].body.to_token_stream().to_string()!=success.to_token_stream().to_string(){return false;}
+    let wait=match &*m.arms[1].body {
+        syn::Expr::Block(b) if b.attrs.is_empty() && b.label.is_none() && b.block.stmts.len()==1=>match &b.block.stmts[0]{syn::Stmt::Expr(e,_)=>e,_=>return false},
+        body=>body,
+    };
+    wait.to_token_stream().to_string()==expr("wait(socket,PollFlags::OUT,&mut self.original)?")
+        && m.arms[2].body.to_token_stream().to_string()==expr("return Err(error.into())")
+}
+
+fn change_send_arm(source:&str,index:usize,pattern:&str,body:&str,remove_terminal:bool)->String {
+    let mut file=syn::parse_file(source).unwrap();let mut changed=0;
+    for item in &mut file.items {
+        let syn::Item::Impl(i)=item else{continue;};
+        if i.trait_.is_some()||i.self_ty.to_token_stream().to_string()!="UnadmittedScheduledBackupClient"{continue;}
+        for item in &mut i.items {
+            let syn::ImplItem::Fn(f)=item else{continue;};
+            if f.sig.ident!="connect_and_send_hello"{continue;}
+            for statement in &mut f.block.stmts {
+                let syn::Stmt::Expr(syn::Expr::Loop(l),None)=statement else{continue;};
+                let syn::Stmt::Expr(syn::Expr::Match(m),None)=&mut l.body.stmts[2] else{panic!("actual send match missing");};
+                m.arms[index].pat=syn::Pat::parse_single.parse_str(pattern).unwrap();
+                m.arms[index].body=Box::new(syn::parse_str(body).unwrap());
+                if remove_terminal {assert_eq!(m.arms.len(),3);m.arms.pop();}
+                changed+=1;
+            }
+        }
+    }
+    assert_eq!(changed,1,"actual send arm target");file.to_token_stream().to_string()
 }
 
 fn retained_factory(source: &str) -> bool {
@@ -233,6 +279,9 @@ fn actual_unadmitted_client_installs_one_fixed_socket_and_spends_hello_before_se
     assert!(!fixed_hello(&duplicate));
     let changed=SOURCE.replacen("        loop {", "bytes[0]=0; loop {",1);
     assert!(!fixed_hello(&changed));
+    assert!(!fixed_hello(&change_send_arm(SOURCE,1,"Err(_)","{wait(socket,PollFlags::OUT,&mut self.original)?;}",true)));
+    assert!(!fixed_hello(&change_send_arm(SOURCE,2,"Err(_)","continue",false)));
+    assert!(!fixed_hello(&change_send_arm(SOURCE,0,"Ok(count)","{if count!=bytes.len(){continue;}ensure!(count==bytes.len(),\"backup_client_partial_hello\");break;}",false)));
 }
 
 #[test]
