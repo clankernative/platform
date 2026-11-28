@@ -67,6 +67,139 @@ pub(crate) struct NativeAcquisition {
     fixture_time: Option<Duration>,
 }
 
+/// Caller-owned custody for one actual narrowed child. Empty/spent state is
+/// not a clock, stage, current observation or permission. A Source root must
+/// retain this SAME attempt through its independent posts on Err or unwind.
+pub(super) struct PendingNativeNarrow {
+    child: Option<NativeAcquisition>,
+    parent: Option<NativeNarrowParent>,
+    state: Rc<Cell<NativeNarrowState>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeNarrowState {
+    Fresh,
+    Entered,
+    Sampled,
+    Refused,
+    Transferred,
+}
+
+struct NativeNarrowParent {
+    // Comparison only, never dereferenced. These actual objects cannot move
+    // during the fixed synchronous stage body that captures and checks them.
+    parent: *const NativeAcquisition,
+    stage: Option<*const ()>,
+    refusal: NativeOriginalRefusal,
+}
+
+/// Negative unwind disposition, never a ready/take capability. The root's
+/// actual child remains in its slot when this local guard refuses it.
+pub(super) struct NativeNarrowFailure {
+    state: Rc<Cell<NativeNarrowState>>,
+    refusal: NativeOriginalRefusal,
+}
+
+impl PendingNativeNarrow {
+    pub(super) fn empty() -> Self {
+        Self {
+            child: None,
+            parent: None,
+            state: Rc::new(Cell::new(NativeNarrowState::Fresh)),
+        }
+    }
+
+    pub(super) fn enter(
+        &mut self,
+        parent: &mut NativeAcquisition,
+        stage: Option<*const ()>,
+    ) -> Result<NativeNarrowFailure> {
+        let fresh = self.state.replace(NativeNarrowState::Entered) == NativeNarrowState::Fresh;
+        if !fresh || self.child.is_some() || self.parent.is_some() {
+            self.refuse();
+            parent.refuse();
+            anyhow::bail!("epoch_native_narrow_attempt_spent");
+        }
+        // Spend before purpose, clock or native checks. A failed empty attempt
+        // cannot be re-entered with this or any other parent/stage.
+        self.parent = Some(NativeNarrowParent {
+            parent: std::ptr::from_ref(parent),
+            stage,
+            refusal: parent.retained_refusal(),
+        });
+        Ok(NativeNarrowFailure {
+            state: Rc::clone(&self.state),
+            refusal: parent.retained_refusal(),
+        })
+    }
+
+    pub(super) fn require_context(
+        &self,
+        parent: &NativeAcquisition,
+        stage: Option<*const ()>,
+    ) -> Result<()> {
+        let checked = (|| {
+            let held = self.parent.as_ref().ok_or_else(|| anyhow::anyhow!("epoch_native_narrow_parent_missing"))?;
+            ensure!(
+                matches!(self.state.get(), NativeNarrowState::Entered | NativeNarrowState::Sampled)
+                    && held.parent == std::ptr::from_ref(parent)
+                    && held.stage == stage,
+                "epoch_native_narrow_parent_or_stage_changed"
+            );
+            held.refusal.require_same(&parent.retained_refusal())
+        })();
+        if checked.is_err() {
+            self.refuse();
+            parent.retained_refusal().refuse();
+        }
+        checked
+    }
+
+    pub(super) fn narrow_io(
+        &mut self,
+        stage: &mut super::native_enrollment::EnrolledRoleStage<'_>,
+        max_lease_seconds: u32,
+    ) -> Result<NativeAcquisition> {
+        let _failure = stage.enter_pending_narrow(self)?;
+        // Concrete owning-stage body only. It preserves purpose/check,
+        // construction+sample, ONE final same-stage check, in that order.
+        stage.construct_pending_narrow(self, max_lease_seconds)?;
+        // No callback, I/O, wait, profile/reader work or renewed observation can
+        // occur between that final stage post and moving this SAME child.
+        self.take_sampled()
+    }
+
+    // No sibling can take a sampled child or bypass the concrete stage post.
+    // Clock-only narrow also uses this private move after the SAME constructor.
+    fn take_sampled(&mut self) -> Result<NativeAcquisition> {
+        ensure!(self.state.get() == NativeNarrowState::Sampled && self.child.is_some(), "epoch_native_narrow_child_not_sampled");
+        self.state.set(NativeNarrowState::Transferred);
+        Ok(self.child.take().expect("checked held native child"))
+    }
+
+    pub(super) fn refuse(&self) {
+        self.state.set(NativeNarrowState::Refused);
+        if let Some(parent) = &self.parent { parent.refusal.refuse(); }
+    }
+}
+
+impl Drop for PendingNativeNarrow {
+    fn drop(&mut self) {
+        if self.state.get() != NativeNarrowState::Transferred {
+            self.refuse();
+        }
+    }
+}
+
+impl Drop for NativeNarrowFailure {
+    fn drop(&mut self) {
+        if self.state.get() != NativeNarrowState::Transferred {
+            self.state.set(NativeNarrowState::Refused);
+            self.refusal.refuse();
+        }
+    }
+}
+
 /// Negative capability for an actual retained original and its connection join.
 /// It can only refuse; there is no sample, clock, deadline or permission output.
 /// This is safe to invoke during unwind while a resource RefCell is borrowed.
@@ -150,6 +283,8 @@ const _: () = {
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <NativeConnectionClock as Ambiguous<_>>::check;
             let _ = <NativeOriginalRefusal as Ambiguous<_>>::check;
+            let _ = <PendingNativeNarrow as Ambiguous<_>>::check;
+            let _ = <NativeNarrowFailure as Ambiguous<_>>::check;
         }};
     }
     assert_not_impl!(Clone);
@@ -807,7 +942,24 @@ impl NativeAcquisition {
     /// DATA. The original domain/origin and spent time are preserved. This
     /// grants no role or provider authority and cannot extend either deadline.
     pub(super) fn narrow(&mut self, max_lease_seconds: u32, ceiling: Duration) -> Result<Self> {
+        let mut pending = PendingNativeNarrow::empty();
+        let _failure = pending.enter(self, None)?;
+        self.construct_pending_narrow(max_lease_seconds, ceiling, &mut pending, None)?;
+        pending.take_sampled()
+    }
+
+    /// One shared construction body for clock-only and actual stage-owned I/O
+    /// callers. The caller's attempt owns the child BEFORE its first sample.
+    pub(super) fn construct_pending_narrow(
+        &mut self,
+        max_lease_seconds: u32,
+        ceiling: Duration,
+        pending: &mut PendingNativeNarrow,
+        stage: Option<*const ()>,
+    ) -> Result<()> {
         let result = (|| {
+            pending.require_context(self, stage)?;
+            ensure!(pending.state.get() == NativeNarrowState::Entered && pending.child.is_none(), "epoch_native_narrow_child_already_constructed");
             let sample = self.sample()?;
             ensure!(
                 (1..=60).contains(&max_lease_seconds),
@@ -823,7 +975,7 @@ impl NativeAcquisition {
                 sample.elapsed < deadline,
                 "epoch_native_narrowed_acquisition_expired"
             );
-            let mut child = Self {
+            pending.child = Some(Self {
                 scope: self.scope,
                 domain: self.domain.clone(),
                 identity_domain: self.identity_domain.clone(),
@@ -836,11 +988,13 @@ impl NativeAcquisition {
                 local: PhantomData,
                 #[cfg(test)]
                 fixture_time: self.fixture_time,
-            };
-            child.sample()?;
-            Ok(child)
+            });
+            pending.child.as_mut().expect("actual installed native child").sample()?;
+            pending.state.set(NativeNarrowState::Sampled);
+            Ok(())
         })();
         if result.is_err() {
+            pending.refuse();
             self.refuse();
         }
         result
@@ -3132,5 +3286,284 @@ mod tests {
         first.fixture_time = Some(Duration::from_secs(101));
         second.fixture_time = Some(Duration::from_secs(101));
         assert!(first.remaining().is_err() && second.remaining().is_err());
+    }
+}
+
+#[cfg(test)]
+mod retained_narrow_tests {
+    use super::*;
+
+    fn parent(label: &[u8]) -> NativeAcquisition {
+        let origin = Duration::from_secs(100);
+        let mut parent = NativeAcquisition::fixture(
+            Digest::new(label), 7, origin, Duration::from_secs(5),
+        );
+        fixture_observe_at(&mut parent, origin + Duration::from_secs(1));
+        parent
+    }
+
+    #[test]
+    fn actual_pending_narrow_keeps_the_derived_child_and_transfer_drop_is_inert() {
+        let mut original = parent(b"retained-narrow-success");
+        let mut pending = PendingNativeNarrow::empty();
+        let guard = pending.enter(&mut original, None).unwrap();
+        original.construct_pending_narrow(3, Duration::from_secs(104), &mut pending, None).unwrap();
+        let child = pending.child.as_ref().unwrap();
+        assert!(child.scope == original.scope);
+        assert_eq!(child.domain, original.domain);
+        assert_eq!(child.identity_domain, original.identity_domain);
+        assert_eq!(child.origin, Duration::from_secs(100));
+        assert_eq!(child.deadline, Duration::from_secs(103));
+        assert_eq!(child.process, original.process);
+        assert!(Rc::ptr_eq(&child.observation, &original.observation));
+        let mut child = pending.take_sampled().unwrap();
+        assert!(pending.child.is_none());
+        drop(guard);
+        drop(pending);
+        child.sample().unwrap();
+        original.sample().unwrap();
+    }
+
+    #[derive(Debug)]
+    struct Primary;
+    impl std::fmt::Display for Primary {
+        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            panic!("foreign primary must not be formatted")
+        }
+    }
+    impl std::error::Error for Primary {}
+
+    #[test]
+    fn actual_pending_narrow_keeps_the_child_through_error_unwind_and_outer_posts() {
+        // Clock-model-only post fault. No enrolled owner/stage is fabricated.
+        for unwind in [false, true] {
+            let mut original = parent(b"retained-narrow-failure");
+            let mut pending = PendingNativeNarrow::empty();
+            let primary = anyhow::Error::new(Primary);
+            let primary_pointer = std::ptr::from_ref(primary.downcast_ref::<Primary>().unwrap());
+            let panic_marker = Box::new(17_u8);
+            let panic_pointer = std::ptr::from_ref(&*panic_marker);
+            let mut acquired = None;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+                let _guard = pending.enter(&mut original, None)?;
+                original.construct_pending_narrow(4, Duration::from_secs(105), &mut pending, None)?;
+                acquired = pending.child.as_ref().map(std::ptr::from_ref);
+                if unwind { std::panic::resume_unwind(panic_marker); }
+                Err(primary)
+            }));
+            if unwind {
+                let panic = result.unwrap_err();
+                assert_eq!(std::ptr::from_ref(panic.downcast_ref::<u8>().unwrap()), panic_pointer);
+            } else {
+                let error = result.unwrap().unwrap_err();
+                assert_eq!(std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()), primary_pointer);
+            }
+            assert!(pending.state.get() == NativeNarrowState::Refused);
+            assert!(acquired.is_some());
+            // Every independent outer post observes that SAME actual child
+            // still owned by the caller, even after a prior post refuses.
+            let mut posts = Vec::new();
+            for post in ["counter", "requester", "root", "original"] {
+                assert_eq!(pending.child.as_ref().map(std::ptr::from_ref), acquired);
+                assert!(original.sample().is_err());
+                posts.push(post);
+            }
+            assert_eq!(posts, ["counter", "requester", "root", "original"]);
+            assert!(pending.take_sampled().is_err());
+            assert_eq!(pending.child.as_ref().map(std::ptr::from_ref), acquired);
+        }
+    }
+
+    #[test]
+    fn actual_pending_narrow_spends_an_empty_failure_and_refuses_a_second_parent() {
+        let mut first = parent(b"narrow-first-empty-failure");
+        let mut second = parent(b"narrow-second-after-spent");
+        let mut pending = PendingNativeNarrow::empty();
+        {
+            let _guard = pending.enter(&mut first, None).unwrap();
+            assert!(first.construct_pending_narrow(0, Duration::from_secs(105), &mut pending, None).is_err());
+        }
+        assert!(pending.child.is_none());
+        assert!(first.sample().is_err());
+        assert!(pending.enter(&mut second, None).is_err());
+        assert!(second.sample().is_err());
+        assert!(pending.child.is_none());
+    }
+
+    #[test]
+    fn actual_pending_narrow_rejects_other_actual_parent_and_cannot_reenter_after_transfer() {
+        let mut first = parent(b"narrow-parent-identity");
+        // This sibling shares the real observation/domain, so matching clock
+        // DATA alone cannot distinguish it from the actual captured parent.
+        let mut sibling = first.narrow(5, Duration::from_secs(105)).unwrap();
+        let mut pending = PendingNativeNarrow::empty();
+        let guard = pending.enter(&mut first, None).unwrap();
+        first.construct_pending_narrow(4, Duration::from_secs(105), &mut pending, None).unwrap();
+        let held = pending.child.as_ref().map(std::ptr::from_ref);
+        assert!(pending.require_context(&sibling, None).is_err());
+        assert!(first.sample().is_err());
+        assert!(sibling.sample().is_err());
+        assert_eq!(pending.child.as_ref().map(std::ptr::from_ref), held);
+        drop(guard);
+
+        let mut first = parent(b"narrow-success-one-transfer");
+        let mut pending = PendingNativeNarrow::empty();
+        let guard = pending.enter(&mut first, None).unwrap();
+        first.construct_pending_narrow(5, Duration::from_secs(105), &mut pending, None).unwrap();
+        let mut child = pending.take_sampled().unwrap();
+        drop(guard);
+        assert!(pending.take_sampled().is_err());
+        let mut other = parent(b"narrow-reentry-after-transfer");
+        assert!(pending.enter(&mut other, None).is_err());
+        assert!(child.sample().is_err());
+        assert!(other.sample().is_err());
+    }
+}
+
+#[cfg(test)]
+mod retained_narrow_source_tests {
+    use quote::ToTokens;
+
+    const CLOCK: &str = include_str!("native_clock.rs");
+    const OWNER: &str = include_str!("native_enrollment/owner.rs");
+
+    fn method(source: &str, owner: &str, name: &str) -> syn::ImplItemFn {
+        let mut selected = Vec::new();
+        for item in syn::parse_file(source).unwrap().items {
+            let syn::Item::Impl(item) = item else { continue; };
+            if item.trait_.is_some() || item.self_ty.to_token_stream().to_string() != owner { continue; }
+            for member in item.items {
+                if let syn::ImplItem::Fn(member) = member {
+                    if member.sig.ident == name { selected.push(member); }
+                }
+            }
+        }
+        assert_eq!(selected.len(),1,"actual method selector");
+        selected.remove(0)
+    }
+
+    fn mutate(source: &str, owner: &str, name: &str, old: &str, new: &str) -> String {
+        let mut file = syn::parse_file(source).unwrap();
+        let mut count = 0;
+        for item in &mut file.items {
+            let syn::Item::Impl(item) = item else { continue; };
+            if item.trait_.is_some() || item.self_ty.to_token_stream().to_string() != owner { continue; }
+            for member in &mut item.items {
+                let syn::ImplItem::Fn(member) = member else { continue; };
+                if member.sig.ident != name { continue; }
+                let body=member.block.to_token_stream().to_string();
+                let old=syn::parse_str::<syn::Expr>(old).unwrap().to_token_stream().to_string();
+                let new=syn::parse_str::<syn::Expr>(new).unwrap().to_token_stream().to_string();
+                assert_eq!(body.matches(&old).count(),1,"actual mutation target");
+                member.block=syn::parse_str(&body.replacen(&old,&new,1)).unwrap();count+=1;
+            }
+        }
+        assert_eq!(count,1);file.to_token_stream().to_string()
+    }
+
+    fn fixed_clock_path(source: &str) -> bool {
+        let wrapper=method(source,"NativeAcquisition","narrow");
+        let expected:syn::Block=syn::parse_quote!({
+            let mut pending = PendingNativeNarrow::empty();
+            let _failure = pending.enter(self, None)?;
+            self.construct_pending_narrow(max_lease_seconds, ceiling, &mut pending, None)?;
+            pending.take_sampled()
+        });
+        let constructor=method(source,"NativeAcquisition","construct_pending_narrow");
+        let body=constructor.block.to_token_stream().to_string();
+        let ordered=[
+            "pending.require_context(self,stage)?",
+            "self.sample()?",
+            "pending.child=Some(Self{scope:self.scope,domain:self.domain.clone(),identity_domain:self.identity_domain.clone(),process:self.process,origin:self.origin,observation:Rc::clone(&self.observation),connection_observation:self.connection_observation.as_ref().map(Rc::clone),deadline,valid:true,local:PhantomData,#[cfg(test)]fixture_time:self.fixture_time,})",
+            "pending.child.as_mut().expect(\"actual installed native child\").sample()?",
+            "pending.state.set(NativeNarrowState::Sampled)",
+        ];
+        let mut last=None;
+        for step in ordered {
+            let step=syn::parse_str::<syn::Expr>(step).unwrap().to_token_stream().to_string();
+            let hits=body.match_indices(&step).map(|(i,_)|i).collect::<Vec<_>>();
+            let [at]=hits.as_slice() else {return false;};
+            if last.is_some_and(|last|last>=*at) {return false;}
+            last=Some(*at);
+        }
+        let take=method(source,"PendingNativeNarrow","take_sampled");
+        wrapper.block.to_token_stream().to_string()==expected.to_token_stream().to_string()
+            && matches!(take.vis,syn::Visibility::Inherited)
+            && constructor.sig.inputs.len()==5
+            && !body.contains(". take (")
+            && !body.contains("NativeAcquisition :: begin")
+    }
+
+    fn fixed_stage_path(clock: &str, owner: &str) -> bool {
+        let driver=method(clock,"PendingNativeNarrow","narrow_io");
+        let expected:syn::Block=syn::parse_quote!({
+            let _failure=stage.enter_pending_narrow(self)?;
+            stage.construct_pending_narrow(self,max_lease_seconds)?;
+            self.take_sampled()
+        });
+        let stage=method(owner,"EnrolledRoleStage < '_ >","construct_pending_narrow");
+        let body:syn::Block=syn::parse_quote!({
+            let requested=(|| {
+                let stage=std::ptr::from_ref(self).cast::<()>();
+                self.require_purpose(StagePurpose::CurrentRole)?;
+                self.check()?;
+                self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,Some(stage))?;
+                self.check()?;
+                Ok(())
+            })();
+            if requested.is_err() {
+                pending.refuse();
+                self.owner.refused=true;
+                self.acquisition.refuse();
+            }
+            requested
+        });
+        driver.block.to_token_stream().to_string()==expected.to_token_stream().to_string()
+            && stage.block.to_token_stream().to_string()==body.to_token_stream().to_string()
+    }
+
+    #[test]
+    fn actual_retained_narrow_installs_before_sampling_and_has_no_sibling_take() {
+        assert!(fixed_clock_path(CLOCK));
+        for (old,new) in [
+            ("pending.child.as_mut().expect(\"actual installed native child\").sample()?","Ok(())?"),
+            ("pending.state.set(NativeNarrowState::Sampled)","pending.state.set(NativeNarrowState::Transferred)"),
+            ("pending.require_context(self,stage)?","Ok(())?"),
+        ] {
+            assert!(!fixed_clock_path(&mutate(CLOCK,"NativeAcquisition","construct_pending_narrow",old,new)));
+        }
+        assert!(!fixed_clock_path(&mutate(CLOCK,"NativeAcquisition","narrow","self.construct_pending_narrow(max_lease_seconds,ceiling,&mut pending,None)?","Ok(())?")));
+    }
+
+    #[test]
+    fn actual_retained_narrow_keeps_exact_stage_post_before_immediate_transfer() {
+        assert!(fixed_stage_path(CLOCK,OWNER));
+        assert!(!fixed_stage_path(&mutate(CLOCK,"PendingNativeNarrow","narrow_io","stage.construct_pending_narrow(self,max_lease_seconds)?","Ok(())?"),OWNER));
+        assert!(!fixed_stage_path(CLOCK,&mutate(OWNER,"EnrolledRoleStage < '_ >","construct_pending_narrow","self.require_purpose(StagePurpose::CurrentRole)?","Ok(())?")));
+        assert!(!fixed_stage_path(CLOCK,&mutate(OWNER,"EnrolledRoleStage < '_ >","construct_pending_narrow","self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,Some(stage))?","self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,None)?")));
+        let mut source=OWNER.to_owned();
+        let function=method(OWNER,"EnrolledRoleStage < '_ >","construct_pending_narrow");
+        let actual=function.to_token_stream().to_string();
+        let check:syn::Expr=syn::parse_quote!(self.check()?);
+        let check=check.to_token_stream().to_string();
+        assert_eq!(actual.matches(&check).count(),2);
+        // Each actual stage check is separately indispensable; no second
+        // check may be moved after extraction or inserted as a replacement.
+        for remove in [0,1] {
+            let mut file=syn::parse_file(OWNER).unwrap();
+            for item in &mut file.items {
+                let syn::Item::Impl(item)=item else {continue;};
+                if item.trait_.is_some() || item.self_ty.to_token_stream().to_string()!="EnrolledRoleStage < '_ >" {continue;}
+                for member in &mut item.items {
+                    let syn::ImplItem::Fn(member)=member else {continue;};
+                    if member.sig.ident!="construct_pending_narrow" {continue;}
+                    let body=member.block.to_token_stream().to_string();
+                    let at=body.match_indices(&check).nth(remove).unwrap().0;
+                    member.block=syn::parse_str(&format!("{}Ok(())?{}",&body[..at],&body[at+check.len()..])).unwrap();
+                }
+            }
+            source.clear();source.push_str(&file.to_token_stream().to_string());
+            assert!(!fixed_stage_path(CLOCK,&source));
+        }
     }
 }
