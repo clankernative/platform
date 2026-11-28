@@ -155,6 +155,11 @@
       "registration": null
     },
     {
+      "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+      "scope": "const",
+      "fingerprint": "sha256:584ffbad241b724eddfd0e269c8f5314db5d939d534751f3e2bd5f0617c97a4d"
+    },
+    {
       "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/outer_request.rs",
       "scope": "const",
       "fingerprint": "sha256:ea67f3983b852d2aa61d24e6cda504fa75cc9dd0077b93fc1c664a97d6911630",
@@ -9220,6 +9225,46 @@
           }
         }
       ]
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+      "type_name": "UnadmittedScheduledBackupClient",
+      "kind": "private_material",
+      "consuming_methods": [],
+      "methods": [
+        "fn check_socket (& self) -> Result < () >",
+        "fn check_window (& mut self) -> Result < () >",
+        "fn connect_and_send_hello (& mut self) -> Result < () >",
+        "pub (super) fn connect_hello () -> Result < Self >",
+        "fn refuse (& mut self)"
+      ],
+      "factories": [
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "pub (super) fn connect_hello () -> Result < Self >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn check_socket (& self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn check_window (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn connect_and_send_hello (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn refuse (& mut self)"
+        }
+      ],
+      "proof_uses": [],
+      "destructor": "sha256:4dc21eb78ab8df15d1ab86d273c7ba24bf2294529ea2ea3f8aeefc96e677b038",
+      "owning_children": []
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/outer_request.rs",
