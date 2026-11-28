@@ -172,7 +172,10 @@ impl PendingNativeNarrow {
     // No sibling can take a sampled child or bypass the concrete stage post.
     // Clock-only narrow also uses this private move after the SAME constructor.
     fn take_sampled(&mut self) -> Result<NativeAcquisition> {
-        ensure!(self.state.get() == NativeNarrowState::Sampled && self.child.is_some(), "epoch_native_narrow_child_not_sampled");
+        if self.state.get() != NativeNarrowState::Sampled || self.child.is_none() {
+            self.refuse();
+            anyhow::bail!("epoch_native_narrow_child_not_sampled");
+        }
         self.state.set(NativeNarrowState::Transferred);
         Ok(self.child.take().expect("checked held native child"))
     }
@@ -3429,6 +3432,8 @@ mod retained_narrow_tests {
         let mut child = pending.take_sampled().unwrap();
         drop(guard);
         assert!(pending.take_sampled().is_err());
+        assert!(child.sample().is_err());
+        assert!(first.sample().is_err());
         let mut other = parent(b"narrow-reentry-after-transfer");
         assert!(pending.enter(&mut other, None).is_err());
         assert!(child.sample().is_err());
