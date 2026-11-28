@@ -220,7 +220,12 @@ impl PendingProfileBorrow {
         acquisition: &mut NativeAcquisition,
     ) -> Result<ProfileBorrowFailure> {
         let fresh = self.state.replace(ProfileBorrowState::Entered) == ProfileBorrowState::Fresh;
-        if !fresh || self.borrowed.is_some() || self.parent.is_some() || self.valid.is_some() || self.original.is_some() {
+        if !fresh
+            || self.borrowed.is_some()
+            || self.parent.is_some()
+            || self.valid.is_some()
+            || self.original.is_some()
+        {
             self.refuse();
             profile.valid.set(false);
             acquisition.refuse();
@@ -244,7 +249,10 @@ impl PendingProfileBorrow {
                 self.state.get() == ProfileBorrowState::Entered
                     && self.borrowed.is_none()
                     && self.parent == Some(std::ptr::from_ref(profile))
-                    && self.valid.as_ref().is_some_and(|valid| Rc::ptr_eq(valid, &profile.valid)),
+                    && self
+                        .valid
+                        .as_ref()
+                        .is_some_and(|valid| Rc::ptr_eq(valid, &profile.valid)),
                 "storage_native_profile_borrow_parent_changed"
             );
             // Prepare all comparison copies before acquiring the unique child.
@@ -271,7 +279,10 @@ impl PendingProfileBorrow {
             anyhow::bail!("storage_native_profile_borrow_not_checked");
         }
         self.state.set(ProfileBorrowState::Transferred);
-        Ok(self.borrowed.take().expect("checked actual profile duplicate"))
+        Ok(self
+            .borrowed
+            .take()
+            .expect("checked actual profile duplicate"))
     }
 
     fn refuse(&self) {
@@ -295,7 +306,10 @@ impl Drop for PendingProfileBorrow {
 
 impl Drop for ProfileBorrowFailure {
     fn drop(&mut self) {
-        if !matches!(self.state.get(), ProfileBorrowState::Checked | ProfileBorrowState::Transferred) {
+        if !matches!(
+            self.state.get(),
+            ProfileBorrowState::Checked | ProfileBorrowState::Transferred
+        ) {
             self.state.set(ProfileBorrowState::Refused);
             self.valid.set(false);
             self.original.refuse();
@@ -437,11 +451,14 @@ impl ProfileFile {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check(acquisition)?;
             pending.install_duplicate(self)?;
-            pending.borrowed.as_mut().expect("installed actual profile duplicate").check(acquisition)
+            pending
+                .borrowed
+                .as_mut()
+                .expect("installed actual profile duplicate")
+                .check(acquisition)
         }));
-        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.check(acquisition)
-        }));
+        let original_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(acquisition)));
         settle_profile_checks(requested, original_post)?;
         // Only after BOTH original checks and the actual child check. The local
         // failure guard may retire, but the root's pending owner still refuses
@@ -2165,12 +2182,18 @@ mod tests {
         let file = syn::parse_file(source).unwrap();
         let body = |owner: &str, method: &str| {
             file.items.iter().find_map(|item| {
-                let syn::Item::Impl(item) = item else { return None; };
+                let syn::Item::Impl(item) = item else {
+                    return None;
+                };
                 if !matches!(&*item.self_ty, syn::Type::Path(path)
-                    if path.path.is_ident(owner)) { return None; }
+                    if path.path.is_ident(owner))
+                {
+                    return None;
+                }
                 item.items.iter().find_map(|item| match item {
-                    syn::ImplItem::Fn(function) if function.sig.ident == method =>
-                        Some(function.block.to_token_stream().to_string()),
+                    syn::ImplItem::Fn(function) if function.sig.ident == method => {
+                        Some(function.block.to_token_stream().to_string())
+                    }
                     _ => None,
                 })
             })
@@ -2180,11 +2203,14 @@ mod tests {
             let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.check(acquisition)?;
                 pending.install_duplicate(self)?;
-                pending.borrowed.as_mut().expect("installed actual profile duplicate").check(acquisition)
+                pending
+                    .borrowed
+                    .as_mut()
+                    .expect("installed actual profile duplicate")
+                    .check(acquisition)
             }));
-            let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.check(acquisition)
-            }));
+            let original_post =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(acquisition)));
             settle_profile_checks(requested, original_post)?;
             pending.state.set(ProfileBorrowState::Checked);
             Ok(())
@@ -2208,8 +2234,10 @@ mod tests {
                 && body.contains("Rc :: ptr_eq (valid , & profile . valid)")
                 && !body.contains("Cell :: new")
         });
-        body("ProfileFile", "borrow_descriptor_retained") == Some(retained.to_token_stream().to_string())
-            && body("ProfileFile", "borrow_descriptor") == Some(wrapper.to_token_stream().to_string())
+        body("ProfileFile", "borrow_descriptor_retained")
+            == Some(retained.to_token_stream().to_string())
+            && body("ProfileFile", "borrow_descriptor")
+                == Some(wrapper.to_token_stream().to_string())
             && duplicate_order
     }
 
@@ -2231,10 +2259,17 @@ mod tests {
                             && function.sig.ident == "borrow_descriptor_retained"
                         {
                             match mutation {
-                                0 => { function.block.stmts.remove(0); }
+                                0 => {
+                                    function.block.stmts.remove(0);
+                                }
                                 1 => function.block.stmts.swap(1, 2),
-                                2 => { function.block.stmts.remove(2); }
-                                _ => { function.block.stmts[1] = syn::parse_quote!(let requested = Ok(Ok(()));); }
+                                2 => {
+                                    function.block.stmts.remove(2);
+                                }
+                                _ => {
+                                    function.block.stmts[1] =
+                                        syn::parse_quote!(let requested = Ok(Ok(())););
+                                }
                             }
                             changed += 1;
                         }
@@ -2245,15 +2280,23 @@ mod tests {
             assert!(!retained_profile_shape(&file.to_token_stream().to_string()));
         }
         for (before, after) in [
-            ("let identity = profile.identity.clone();", "let identity = unrelated();"),
+            (
+                "let identity = profile.identity.clone();",
+                "let identity = unrelated();",
+            ),
             ("self.parent == Some(std::ptr::from_ref(profile))", "true"),
             ("Rc::ptr_eq(valid, &profile.valid)", "true"),
-            ("if requested.is_err() {\n            self.refuse();",
-                "if requested.is_err() {\n            self.borrowed = None;\n            self.refuse();"),
+            (
+                "if requested.is_err() {\n            self.refuse();",
+                "if requested.is_err() {\n            self.borrowed = None;\n            self.refuse();",
+            ),
         ] {
             let changed = source.replacen(before, after, 1);
             assert_ne!(source, changed, "mutation target missing");
-            assert!(!retained_profile_shape(&changed), "resource-retention mutant admitted");
+            assert!(
+                !retained_profile_shape(&changed),
+                "resource-retention mutant admitted"
+            );
         }
     }
 
@@ -2264,19 +2307,29 @@ mod tests {
         let profile = ProfileFile {
             file: named.reopen().unwrap(),
             identity: ProfileFileIdentity {
-                device_major: 0, device_minor: 0, inode: 0, mount: 0,
-                mode: 0o100600, uid: 10001, gid: 10001, size: 0,
-                modified: (0, 0), changed: (0, 0),
+                device_major: 0,
+                device_minor: 0,
+                inode: 0,
+                mount: 0,
+                mode: 0o100600,
+                uid: 10001,
+                gid: 10001,
+                size: 0,
+                modified: (0, 0),
+                changed: (0, 0),
             },
             valid: Rc::new(Cell::new(true)),
         };
         let origin = std::time::Duration::from_secs(100);
         let mut acquisition = NativeAcquisition::fixture(
-            day2_capabilities::Digest::new(b"profile-resource-only"), std::process::id(),
-            origin, std::time::Duration::from_secs(5),
+            day2_capabilities::Digest::new(b"profile-resource-only"),
+            std::process::id(),
+            origin,
+            std::time::Duration::from_secs(5),
         );
         crate::security_epoch::native_clock::fixture_observe_at(
-            &mut acquisition, origin + std::time::Duration::from_secs(1),
+            &mut acquisition,
+            origin + std::time::Duration::from_secs(1),
         );
         (named, profile, acquisition)
     }
@@ -2299,19 +2352,31 @@ mod tests {
             let marker = Box::new(19_u8);
             let panic_pointer = std::ptr::from_ref(&*marker);
             let mut held = None;
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
-                let _failure = pending.enter(&profile, &mut acquisition)?;
-                pending.install_duplicate(&profile)?;
-                held = pending.borrowed.as_ref().map(|profile| std::ptr::from_ref(&profile.file));
-                if unwind { std::panic::resume_unwind(marker); }
-                Err(error)
-            }));
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+                    let _failure = pending.enter(&profile, &mut acquisition)?;
+                    pending.install_duplicate(&profile)?;
+                    held = pending
+                        .borrowed
+                        .as_ref()
+                        .map(|profile| std::ptr::from_ref(&profile.file));
+                    if unwind {
+                        std::panic::resume_unwind(marker);
+                    }
+                    Err(error)
+                }));
             if unwind {
                 let marker = result.unwrap_err();
-                assert_eq!(std::ptr::from_ref(marker.downcast_ref::<u8>().unwrap()), panic_pointer);
+                assert_eq!(
+                    std::ptr::from_ref(marker.downcast_ref::<u8>().unwrap()),
+                    panic_pointer
+                );
             } else {
                 let error = result.unwrap().unwrap_err();
-                assert_eq!(std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()), error_pointer);
+                assert_eq!(
+                    std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()),
+                    error_pointer
+                );
             }
             assert!(!profile.valid.get());
             assert!(pending.state.get() == ProfileBorrowState::Refused);
@@ -2324,7 +2389,13 @@ mod tests {
                 assert!(acquisition.remaining().is_err());
             }
             assert!(pending.take_checked().is_err());
-            assert_eq!(pending.borrowed.as_ref().map(|profile| std::ptr::from_ref(&profile.file)), held);
+            assert_eq!(
+                pending
+                    .borrowed
+                    .as_ref()
+                    .map(|profile| std::ptr::from_ref(&profile.file)),
+                held
+            );
         }
     }
 
@@ -2334,7 +2405,10 @@ mod tests {
         let mut pending = PendingProfileBorrow::empty();
         let failure = pending.enter(&profile, &mut acquisition).unwrap();
         pending.install_duplicate(&profile).unwrap();
-        assert!(Rc::ptr_eq(&profile.valid, &pending.borrowed.as_ref().unwrap().valid));
+        assert!(Rc::ptr_eq(
+            &profile.valid,
+            &pending.borrowed.as_ref().unwrap().valid
+        ));
         // MODEL state only: actual native check order is pinned separately.
         // This fixture cannot pass the operator/profile-path checks.
         pending.state.set(ProfileBorrowState::Checked);
@@ -2407,20 +2481,31 @@ mod tests {
             let pointer = std::ptr::from_ref(primary.downcast_ref::<Primary>().unwrap());
             let mut results = [Ok(Ok(())), Ok(Ok(()))];
             results[failed] = Ok(Err(primary));
-            if failed == 0 { results[1] = Err(Box::new(29_u8)); }
+            if failed == 0 {
+                results[1] = Err(Box::new(29_u8));
+            }
             let [requested, posted] = results;
             let error = settle_profile_checks(requested, posted).unwrap_err();
-            assert_eq!(std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()), pointer);
+            assert_eq!(
+                std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()),
+                pointer
+            );
             let marker = Box::new(failed);
             let pointer = std::ptr::from_ref(&*marker);
             let mut results = [Ok(Ok(())), Ok(Ok(()))];
             results[failed] = Err(marker as Box<dyn std::any::Any + Send>);
-            if failed == 0 { results[1] = Ok(Err(anyhow::anyhow!("later_profile_post"))); }
+            if failed == 0 {
+                results[1] = Ok(Err(anyhow::anyhow!("later_profile_post")));
+            }
             let [requested, posted] = results;
             let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 settle_profile_checks(requested, posted)
-            })).unwrap_err();
-            assert_eq!(std::ptr::from_ref(panic.downcast_ref::<usize>().unwrap()), pointer);
+            }))
+            .unwrap_err();
+            assert_eq!(
+                std::ptr::from_ref(panic.downcast_ref::<usize>().unwrap()),
+                pointer
+            );
         }
         settle_profile_checks(Ok(Ok(())), Ok(Ok(()))).unwrap();
     }
