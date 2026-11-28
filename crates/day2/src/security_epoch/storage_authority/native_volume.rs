@@ -308,12 +308,15 @@ impl<'volume, 'role> PendingCurrentVolume<'volume, 'role> {
                     == VolumeAdmission::Admitted,
                 "storage_native_admission_incomplete"
             );
-            self.owner.as_mut().ok_or_else(|| anyhow::anyhow!("storage_native_retained_owner_missing"))?.check(
-                self.request
-                    .stage
-                    .as_mut()
-                    .expect("actual retained input stage"),
-            )?;
+            self.owner
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("storage_native_retained_owner_missing"))?
+                .check(
+                    self.request
+                        .stage
+                        .as_mut()
+                        .expect("actual retained input stage"),
+                )?;
             self.request
                 .prepare(self.policy, self.store, self.profile, self.admitted_profile)?;
             // Validate ALL inputs before the FIRST whole-reader take. Move the
@@ -328,8 +331,16 @@ impl<'volume, 'role> PendingCurrentVolume<'volume, 'role> {
                 .resources
                 .take()
                 .expect("prevalidated external resource borrow");
-            let owner = CurrentVolumeOwner { binding: CurrentVolumeOwnerBinding::Retained(self.owner.take().expect("prevalidated actual same owner")) };
-            self.phase = Some(CurrentVolumePhase { resources, reader, owner });
+            let owner = CurrentVolumeOwner {
+                binding: CurrentVolumeOwnerBinding::Retained(
+                    self.owner.take().expect("prevalidated actual same owner"),
+                ),
+            };
+            self.phase = Some(CurrentVolumePhase {
+                resources,
+                reader,
+                owner,
+            });
             self.state = ProviderRequestState::Assembled;
             let phase = self
                 .phase
@@ -352,11 +363,19 @@ impl<'volume, 'role> PendingCurrentVolume<'volume, 'role> {
         if let Some(phase) = &mut self.phase {
             phase.post_retained_owner()
         } else {
-            let owner = self.owner.as_mut().ok_or_else(|| anyhow::anyhow!("storage_native_retained_owner_missing"))?;
+            let owner = self
+                .owner
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("storage_native_retained_owner_missing"))?;
             if let Some(reader) = &mut self.request.reader {
                 owner.check(&mut reader.stage)
             } else {
-                owner.check(self.request.stage.as_mut().ok_or_else(|| anyhow::anyhow!("storage_native_retained_stage_missing"))?)
+                owner.check(
+                    self.request
+                        .stage
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("storage_native_retained_stage_missing"))?,
+                )
             }
         }
     }
@@ -1796,7 +1815,9 @@ impl NativeVolumeContinuity {
             Ok(reader) => Ok(CurrentVolumePhase {
                 resources: &mut self.resources,
                 reader,
-                owner: CurrentVolumeOwner { binding: CurrentVolumeOwnerBinding::Initial },
+                owner: CurrentVolumeOwner {
+                    binding: CurrentVolumeOwnerBinding::Initial,
+                },
             }),
             Err(error) => {
                 self.resources.admission = VolumeAdmission::Refused;
@@ -2803,7 +2824,9 @@ mod tests {
         else {
             return false;
         };
-        let inputs: syn::Expr = syn::parse_quote!(self.resources.is_some() && self.owner.is_some() && self.phase.is_none());
+        let inputs: syn::Expr = syn::parse_quote!(
+            self.resources.is_some() && self.owner.is_some() && self.phase.is_none()
+        );
         first == 7
             && body.stmts.len() == first + 7
             && retained_ensure(&body.stmts[first - 1], &inputs)
@@ -2830,9 +2853,12 @@ mod tests {
                 .is_some_and(|expression| retained_move(expression, "request"))
             && retained_local(&body.stmts[first + 1], "resources")
                 .is_some_and(|expression| retained_take(expression, "resources"))
-            && retained_same_statement(&body.stmts[first + 2], syn::parse_quote!(
-                let owner = CurrentVolumeOwner { binding: CurrentVolumeOwnerBinding::Retained(self.owner.take().expect("prevalidated actual same owner")) };
-            ))
+            && retained_same_statement(
+                &body.stmts[first + 2],
+                syn::parse_quote!(
+                    let owner = CurrentVolumeOwner { binding: CurrentVolumeOwnerBinding::Retained(self.owner.take().expect("prevalidated actual same owner")) };
+                ),
+            )
             && retained_install(
                 &body.stmts[first + 3],
                 "phase",
@@ -2954,7 +2980,10 @@ mod tests {
 
     fn retained_phase_owner_shape(source: &str) -> bool {
         use quote::ToTokens;
-        let Some(post) = retained_method(source, "CurrentVolumePhase", "post_retained_owner") else { return false; };
+        let Some(post) = retained_method(source, "CurrentVolumePhase", "post_retained_owner")
+        else {
+            return false;
+        };
         let expected: syn::Block = syn::parse_quote!({
             let requested = (|| {
                 let CurrentVolumeOwnerBinding::Retained(owner) = &mut self.owner.binding else {
@@ -2962,21 +2991,34 @@ mod tests {
                 };
                 owner.check(&mut self.reader.stage)
             })();
-            if requested.is_err() { self.refuse(); }
+            if requested.is_err() {
+                self.refuse();
+            }
             requested
         });
-        if post.to_token_stream().to_string() != expected.to_token_stream().to_string() { return false; }
-        let Some(refusal) = retained_method(source, "CurrentVolumePhase", "refuse") else { return false; };
+        if post.to_token_stream().to_string() != expected.to_token_stream().to_string() {
+            return false;
+        }
+        let Some(refusal) = retained_method(source, "CurrentVolumePhase", "refuse") else {
+            return false;
+        };
         let expected: syn::Block = syn::parse_quote!({
             self.resources.admission = VolumeAdmission::Refused;
             self.reader.stage.refuse();
             self.reader.acquisition.refuse();
             self.reader.profile_file.valid.set(false);
         });
-        if refusal.to_token_stream().to_string() != expected.to_token_stream().to_string() { return false; }
-        let Some(cold) = retained_method(source, "NativeVolumeContinuity", "finish_begin") else { return false; };
+        if refusal.to_token_stream().to_string() != expected.to_token_stream().to_string() {
+            return false;
+        }
+        let Some(cold) = retained_method(source, "NativeVolumeContinuity", "finish_begin") else {
+            return false;
+        };
         let tokens = cold.to_token_stream().to_string();
-        tokens.matches("owner : CurrentVolumeOwner { binding : CurrentVolumeOwnerBinding :: Initial").count() == 1
+        tokens
+            .matches("owner : CurrentVolumeOwner { binding : CurrentVolumeOwnerBinding :: Initial")
+            .count()
+            == 1
             && !tokens.contains("CurrentVolumeOwnerBinding :: Retained")
     }
 
@@ -2984,17 +3026,37 @@ mod tests {
     fn retained_phase_carries_actual_owner_and_cold_provenance_cannot_skip_an_owed_post() {
         let source = include_str!("native_volume.rs");
         assert!(retained_phase_owner_shape(source));
-        let skipped = retained_mutated_method(source, "CurrentVolumePhase", "post_retained_owner", |body| {
-            *body = syn::parse_quote!({ Ok(()) });
-        });
+        let skipped = retained_mutated_method(
+            source,
+            "CurrentVolumePhase",
+            "post_retained_owner",
+            |body| {
+                *body = syn::parse_quote!({ Ok(()) });
+            },
+        );
         assert!(!retained_phase_owner_shape(&skipped));
-        let guarded = retained_mutated_method(source, "CurrentVolumePhase", "post_retained_owner", |body| {
-            body.stmts.insert(0, syn::parse_quote!(self.resources.check_current(&mut self.reader)?;));
-        });
+        let guarded = retained_mutated_method(
+            source,
+            "CurrentVolumePhase",
+            "post_retained_owner",
+            |body| {
+                body.stmts.insert(
+                    0,
+                    syn::parse_quote!(self.resources.check_current(&mut self.reader)?;),
+                );
+            },
+        );
         assert!(!retained_phase_owner_shape(&guarded));
-        let ignored = retained_mutated_method(source, "CurrentVolumePhase", "post_retained_owner", |body| {
-            body.stmts[1] = syn::parse_quote!(if false { self.refuse(); });
-        });
+        let ignored = retained_mutated_method(
+            source,
+            "CurrentVolumePhase",
+            "post_retained_owner",
+            |body| {
+                body.stmts[1] = syn::parse_quote!(if false {
+                    self.refuse();
+                });
+            },
+        );
         assert!(!retained_phase_owner_shape(&ignored));
         let lost = retained_mutated_method(source, "CurrentVolumePhase", "refuse", |body| {
             body.stmts.remove(1);
@@ -3002,13 +3064,22 @@ mod tests {
         assert!(!retained_phase_owner_shape(&lost));
         assert!(retained_assembly_shape(source));
         for mutation in 0..3 {
-            let changed = retained_mutated_capture(source, "PendingCurrentVolume", "requested", |body| {
-                match mutation {
-                    0 => body.stmts[6] = syn::parse_quote!(ensure!(self.resources.is_some() && self.phase.is_none(), "owner_not_validated");),
-                    1 => body.stmts[9] = syn::parse_quote!(let owner = CurrentVolumeOwner { binding: CurrentVolumeOwnerBinding::Initial };),
-                    _ => body.stmts[9] = syn::parse_quote!(let owner = CurrentVolumeOwner { binding: CurrentVolumeOwnerBinding::Retained(self.owner.as_deref_mut().unwrap()) };),
-                }
-            });
+            let changed = retained_mutated_capture(
+                source,
+                "PendingCurrentVolume",
+                "requested",
+                |body| match mutation {
+                    0 => {
+                        body.stmts[6] = syn::parse_quote!(ensure!(self.resources.is_some() && self.phase.is_none(), "owner_not_validated");)
+                    }
+                    1 => {
+                        body.stmts[9] = syn::parse_quote!(let owner = CurrentVolumeOwner { binding: CurrentVolumeOwnerBinding::Initial };)
+                    }
+                    _ => {
+                        body.stmts[9] = syn::parse_quote!(let owner = CurrentVolumeOwner { binding: CurrentVolumeOwnerBinding::Retained(self.owner.as_deref_mut().unwrap()) };)
+                    }
+                },
+            );
             assert!(!retained_assembly_shape(&changed));
         }
     }
@@ -3049,18 +3120,24 @@ mod tests {
         let Some(owner_post) = retained_method(source, "PendingCurrentVolume", "post_owner") else {
             return false;
         };
-        let expected_post: syn::Block = syn::parse_quote!({
-            if let Some(phase) = &mut self.phase {
-                phase.post_retained_owner()
-            } else {
-                let owner = self.owner.as_mut().ok_or_else(|| anyhow::anyhow!("storage_native_retained_owner_missing"))?;
-                if let Some(reader) = &mut self.request.reader {
-                    owner.check(&mut reader.stage)
+        let expected_post: syn::Block =
+            syn::parse_quote!({
+                if let Some(phase) = &mut self.phase {
+                    phase.post_retained_owner()
                 } else {
-                    owner.check(self.request.stage.as_mut().ok_or_else(|| anyhow::anyhow!("storage_native_retained_stage_missing"))?)
+                    let owner = self
+                        .owner
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("storage_native_retained_owner_missing"))?;
+                    if let Some(reader) = &mut self.request.reader {
+                        owner.check(&mut reader.stage)
+                    } else {
+                        owner.check(self.request.stage.as_mut().ok_or_else(|| {
+                            anyhow::anyhow!("storage_native_retained_stage_missing")
+                        })?)
+                    }
                 }
-            }
-        });
+            });
         if owner_post.to_token_stream().to_string() != expected_post.to_token_stream().to_string() {
             return false;
         }
