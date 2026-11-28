@@ -329,7 +329,7 @@ fn change_send_arm(
                     panic!("actual send match missing");
                 };
                 m.arms[index].pat = syn::Pat::parse_single.parse_str(pattern).unwrap();
-                m.arms[index].body = Box::new(syn::parse_str(body).unwrap());
+                *m.arms[index].body = syn::parse_str(body).unwrap();
                 if remove_terminal {
                     assert_eq!(m.arms.len(), 3);
                     m.arms.pop();
