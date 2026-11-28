@@ -539,11 +539,11 @@ fn replace_body(source: &str, name: &str, body: &str) -> String {
             continue;
         }
         for item in &mut item.items {
-            if let syn::ImplItem::Fn(function) = item {
-                if function.sig.ident == name {
-                    function.block = syn::parse_str(body).unwrap();
-                    count += 1;
-                }
+            if let syn::ImplItem::Fn(function) = item
+                && function.sig.ident == name
+            {
+                function.block = syn::parse_str(body).unwrap();
+                count += 1;
             }
         }
     }
