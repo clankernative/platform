@@ -36,7 +36,9 @@ use syn::{
 const POLICY: &str = "architecture-proofs.json";
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 // The reviewed registry aggregates owners; candidate requests stay separately bounded.
-const MAX_POLICY_PROOFS: usize = 369;
+const MAX_POLICY_PROOFS: usize = 372;
+// Retained child construction keeps every stage API individually pinned.
+const MAX_REVIEWED_METHODS: usize = 35;
 const MAX_CANDIDATE_PROOFS: usize = 128;
 const MAX_TRAIT_SOURCES: usize = 64;
 const MAX_BUFFER_DESTRUCTORS: usize = 128;
@@ -334,7 +336,7 @@ fn validate_policy(policy: &Policy) -> Result<()> {
             "consuming proof must identify its consuming sink"
         );
         ensure!(
-            proof.methods.len() <= 32
+            proof.methods.len() <= MAX_REVIEWED_METHODS
                 && proof.factories.len() <= 32
                 && proof.material_uses.len() <= MAX_MATERIAL_USES
                 && proof.proof_uses.len() <= 32,
@@ -2741,20 +2743,20 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_proof_catalog_has_a_finite_369_entry_budget() -> Result<()> {
+    fn reviewed_proof_catalog_has_a_finite_372_entry_budget() -> Result<()> {
         for count in [
-            130, 256, 263, 320, 321, 326, 339, 348, 349, 354, 355, 356, 360, 361, 362, 367, 369,
+            130, 256, 263, 320, 321, 326, 339, 348, 349, 354, 355, 356, 360, 361, 362, 367, 369, 370, 372,
         ] {
             validate_policy(&serde_json::from_value(proof_catalog(count))?)?;
         }
-        for count in [0, 370] {
+        for count in [0, 373] {
             let error = validate_policy(&serde_json::from_value(proof_catalog(count))?)
                 .err()
                 .context("out-of-budget proof catalog admitted")?;
             ensure!(error.to_string() == "proof policy entry budget");
         }
-        let mut duplicate = proof_catalog(369);
-        duplicate["proofs"][368] = duplicate["proofs"][0].clone();
+        let mut duplicate = proof_catalog(372);
+        duplicate["proofs"][371] = duplicate["proofs"][0].clone();
         ensure!(
             validate_policy(&serde_json::from_value(duplicate)?)
                 .err()
@@ -2762,8 +2764,8 @@ mod tests {
                 .to_string()
                 == "duplicate proof policy entry"
         );
-        let mut reordered = proof_catalog(369);
-        reordered["proofs"].as_array_mut().unwrap().swap(367, 368);
+        let mut reordered = proof_catalog(372);
+        reordered["proofs"].as_array_mut().unwrap().swap(370, 371);
         ensure!(
             validate_policy(&serde_json::from_value(reordered)?)
                 .err()
@@ -2778,7 +2780,7 @@ mod tests {
     fn expanded_catalog_enforces_actual_source_after_the_former_limit() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let root = fixture.path().canonicalize()?;
-        let policy = proof_catalog(369);
+        let policy = proof_catalog(372);
         fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
         let source =
             "struct Claim; pub struct Permit { claim: Claim } impl Permit { pub fn send(self) {} }";
@@ -2788,14 +2790,14 @@ mod tests {
             fs::write(&path, source)?;
         }
         check(&root)?;
-        let last = root.join(policy["proofs"][368]["source"].as_str().unwrap());
+        let last = root.join(policy["proofs"][371]["source"].as_str().unwrap());
         fs::write(
             &last,
             format!("{source} impl Permit {{ pub fn raw(&self) {{}} }}"),
         )?;
         let error = check(&root)
             .err()
-            .context("unreviewed API in the 369th source was not enforced")?;
+            .context("unreviewed API in the 372nd source was not enforced")?;
         ensure!(format!("{error:#}").contains("unreviewed proof method"));
         Ok(())
     }
@@ -2809,7 +2811,7 @@ mod tests {
         let policy: Policy = day2::json::decode_evidence(bytes)?;
         validate_policy(&policy)?;
         ensure!(
-            policy.proofs.len() == 369,
+            policy.proofs.len() == 372,
             "reviewed repository proof count"
         );
         let mut changed: serde_json::Value = day2::json::decode_evidence(bytes)?;
@@ -4074,6 +4076,79 @@ mod tests {
         Ok(())
     }
 
+    fn method_catalog(count: usize) -> (Proof, String) {
+        let mut reviewed = proof(Kind::Consuming);
+        let mut source = "pub struct Permit { claim: u8 } impl Permit { pub fn send(self) {}".to_owned();
+        for index in 1..count {
+            let signature = format!("fn unit_{index:03}(&self)");
+            source.push_str(&format!(" {signature} {{}}"));
+            reviewed.methods.push(signature);
+        }
+        source.push('}');
+        (reviewed, source)
+    }
+
+    #[test]
+    fn reviewed_method_catalog_accepts_35_and_refuses_36() -> Result<()> {
+        for count in [32, 33, 35] {
+            let (reviewed, source) = method_catalog(count);
+            inspect(&reviewed, &syn::parse_file(&source)?.items)?;
+            validate_policy(&Policy {
+                version: 1, proofs: vec![reviewed], trait_checks: vec![], buffer_destructors: vec![],
+            })?;
+        }
+        let (reviewed, _) = method_catalog(36);
+        ensure!(validate_policy(&Policy {
+            version: 1, proofs: vec![reviewed], trait_checks: vec![], buffer_destructors: vec![],
+        }).unwrap_err().to_string() == "proof API budget");
+        let (mut duplicate, _) = method_catalog(35);
+        duplicate.methods[34] = duplicate.methods[33].clone();
+        ensure!(validate_policy(&Policy {
+            version: 1, proofs: vec![duplicate], trait_checks: vec![], buffer_destructors: vec![],
+        }).unwrap_err().to_string() == "duplicate reviewed proof method");
+        Ok(())
+    }
+
+    #[test]
+    fn reviewed_methods_beyond_32_keep_actual_drift_missing_and_duplicate_refusals() -> Result<()> {
+        let (reviewed, source) = method_catalog(35);
+        let last = "fn unit_034(&self) {}";
+        ensure!(source.matches(last).count() == 1);
+        for changed in [
+            source.replace(last, "pub fn unit_034(&self) {}"),
+            source.replace(last, "fn unit_034(&mut self) {}"),
+            source.replace(last, ""),
+            source.replace(last, &format!("{last} {last}")),
+        ] {
+            ensure!(inspect(&reviewed, &syn::parse_file(&changed)?.items).is_err(),
+                "method drift/missing/duplicate admitted beyond index32");
+        }
+        let mut missing = reviewed;
+        missing.methods.pop();
+        ensure!(inspect(&missing, &syn::parse_file(&source)?.items).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn expanded_method_catalog_enforces_the_actual_final_source_method() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let (reviewed, source) = method_catalog(35);
+        let policy = serde_json::json!({"version": 1, "proofs": [{
+            "source": reviewed.source, "type_name": reviewed.type_name,
+            "kind": "consuming", "consuming_methods": reviewed.consuming_methods,
+            "methods": reviewed.methods, "factories": [],
+        }]});
+        fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
+        let path = root.join(policy["proofs"][0]["source"].as_str().unwrap());
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(&path, &source)?;
+        check(&root)?;
+        fs::write(&path, source.replace("fn unit_034(&self)", "pub fn unit_034(&self)"))?;
+        ensure!(format!("{:#}", check(&root).unwrap_err()).contains("unreviewed proof method"));
+        Ok(())
+    }
+
     fn material_use_catalog(count: usize) -> (Proof, String) {
         let mut reviewed = private_material();
         let mut source = PRIVATE_MATERIAL.to_owned();
@@ -4110,12 +4185,12 @@ mod tests {
         .err()
         .context("overflow material-use catalog accepted")?;
         ensure!(error.to_string() == "proof API budget");
-        // Other independently bounded API lists retain their smaller budget.
+        // The method list has its separately reviewed 35 capacity; other API lists stay 32.
         for field in ["methods", "factories", "proof_uses"] {
             let (mut reviewed, _) = material_use_catalog(33);
             match field {
                 "methods" => {
-                    reviewed.methods = (0..33)
+                    reviewed.methods = (0..36)
                         .map(|i| format!("fn method_{i:03}(&self)"))
                         .collect()
                 }
