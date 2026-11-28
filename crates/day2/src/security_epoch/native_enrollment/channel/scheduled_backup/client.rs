@@ -63,9 +63,8 @@ impl UnadmittedScheduledBackupClient {
         // Retain the actual socket while BOTH independent posts are attempted,
         // including on an error or unwind. Returning an Err drops it only after
         // these real checks; no remembered PID, path or receipt substitutes.
-        let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            client.check_socket()
-        }));
+        let socket_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| client.check_socket()));
         let clock_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.original.remaining().map(|_| ())
         }));
@@ -95,7 +94,10 @@ impl UnadmittedScheduledBackupClient {
         // Nothing replaces or takes a populated socket slot on a failure.
         self.socket = Some(File::from(socket));
         self.progress = Progress::SocketHeld;
-        let socket = self.socket.as_ref().ok_or_else(|| anyhow::anyhow!("backup_client_socket_missing"))?;
+        let socket = self
+            .socket
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("backup_client_socket_missing"))?;
         configure(socket)?;
         require_idle_socket_profile(socket)?;
         // A failed or interrupted connect is not repaired with a reconnect.
@@ -109,12 +111,21 @@ impl UnadmittedScheduledBackupClient {
         self.progress = Progress::HelloAttempted;
         self.requester_nonce = Some(protocol::nonce("scheduled-backup-client-hello")?);
         let bytes = requester::encode_hello_data(
-            self.requester_nonce.as_ref().ok_or_else(|| anyhow::anyhow!("backup_client_nonce_missing"))?.clone(),
+            self.requester_nonce
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_client_nonce_missing"))?
+                .clone(),
         )?;
-        ensure!(bytes.len() <= requester::MAX_HELLO_BYTES, "backup_client_hello_bound");
+        ensure!(
+            bytes.len() <= requester::MAX_HELLO_BYTES,
+            "backup_client_hello_bound"
+        );
         loop {
             self.check_window()?;
-            let socket = self.socket.as_ref().ok_or_else(|| anyhow::anyhow!("backup_client_socket_missing"))?;
+            let socket = self
+                .socket
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_client_socket_missing"))?;
             match net::send(socket, &bytes, SendFlags::DONTWAIT | SendFlags::NOSIGNAL) {
                 Ok(count) => {
                     ensure!(count == bytes.len(), "backup_client_partial_hello");
@@ -143,17 +154,25 @@ impl UnadmittedScheduledBackupClient {
 
     fn check_socket(&self) -> Result<()> {
         ensure!(
-            self.process == std::process::id()
-                && self.thread == std::thread::current().id(),
+            self.process == std::process::id() && self.thread == std::thread::current().id(),
             "backup_client_socket_owner_changed"
         );
         let Some(socket) = &self.socket else {
-            ensure!(self.progress == Progress::Captured, "backup_client_socket_missing");
+            ensure!(
+                self.progress == Progress::Captured,
+                "backup_client_socket_missing"
+            );
             return Ok(());
         };
         require_idle_socket_profile(socket)?;
-        ensure!(rustix::fs::fcntl_getfl(socket)?.contains(OFlags::NONBLOCK), "backup_client_socket_blocking");
-        if matches!(self.progress, Progress::Connected | Progress::HelloAttempted | Progress::HelloSent) {
+        ensure!(
+            rustix::fs::fcntl_getfl(socket)?.contains(OFlags::NONBLOCK),
+            "backup_client_socket_blocking"
+        );
+        if matches!(
+            self.progress,
+            Progress::Connected | Progress::HelloAttempted | Progress::HelloSent
+        ) {
             idle_open(socket)?;
         }
         Ok(())
@@ -175,7 +194,9 @@ impl Drop for UnadmittedScheduledBackupClient {
 const _: () = {
     macro_rules! closed {
         ($bound:path) => {{
-            trait Ambiguous<T> { fn check() {} }
+            trait Ambiguous<T> {
+                fn check() {}
+            }
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <UnadmittedScheduledBackupClient as Ambiguous<_>>::check;

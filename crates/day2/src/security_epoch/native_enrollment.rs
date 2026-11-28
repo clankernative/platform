@@ -54,11 +54,6 @@ pub(crate) use restored::install_restored_app_host;
 pub(crate) use restored::{RestoredArtifactAdmission, RestoredKeeperBirth, RestoredRuntimeBirth};
 #[cfg(test)]
 mod backup_observation_source_tests;
-#[path = "native_enrollment/channel/scheduled_backup/client_result.rs"]
-mod scheduled_backup_client_result;
-#[cfg(test)]
-#[path = "native_enrollment/channel/scheduled_backup/client_source_tests.rs"]
-mod scheduled_backup_client_source_tests;
 mod root_kms;
 #[cfg(target_os = "linux")]
 mod runtime;
@@ -66,6 +61,11 @@ mod runtime;
 mod runtime_reads;
 #[cfg(target_os = "linux")]
 mod runtime_wire;
+#[path = "native_enrollment/channel/scheduled_backup/client_result.rs"]
+mod scheduled_backup_client_result;
+#[cfg(test)]
+#[path = "native_enrollment/channel/scheduled_backup/client_source_tests.rs"]
+mod scheduled_backup_client_source_tests;
 #[cfg(target_os = "linux")]
 mod scheduled_runtime;
 #[cfg(target_os = "linux")]

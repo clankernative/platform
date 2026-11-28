@@ -36,10 +36,15 @@ mod tests {
             let pointer = std::ptr::from_ref(primary.downcast_ref::<Primary>().unwrap());
             let mut results = [Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))];
             results[failed] = Ok(Err(primary));
-            if failed < 2 { results[2] = Ok(Err(anyhow::anyhow!("later_clock_post"))); }
+            if failed < 2 {
+                results[2] = Ok(Err(anyhow::anyhow!("later_clock_post")));
+            }
             let [requested, socket, clock] = results;
             let error = settle(requested, socket, clock).unwrap_err();
-            assert_eq!(std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()), pointer);
+            assert_eq!(
+                std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()),
+                pointer
+            );
         }
         settle(Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))).unwrap();
     }
@@ -51,10 +56,18 @@ mod tests {
             let pointer = std::ptr::from_ref(&*marker);
             let mut results = [Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))];
             results[failed] = Err(marker as Box<dyn std::any::Any + Send>);
-            if failed < 2 { results[2] = Ok(Err(anyhow::anyhow!("later_clock_post"))); }
+            if failed < 2 {
+                results[2] = Ok(Err(anyhow::anyhow!("later_clock_post")));
+            }
             let [requested, socket, clock] = results;
-            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| settle(requested, socket, clock))).unwrap_err();
-            assert_eq!(std::ptr::from_ref(panic.downcast_ref::<usize>().unwrap()), pointer);
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                settle(requested, socket, clock)
+            }))
+            .unwrap_err();
+            assert_eq!(
+                std::ptr::from_ref(panic.downcast_ref::<usize>().unwrap()),
+                pointer
+            );
         }
         let first = anyhow::Error::new(Primary);
         let error = settle(Ok(Err(first)), Err(Box::new(7_usize)), Ok(Ok(()))).unwrap_err();
