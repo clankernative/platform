@@ -4435,7 +4435,10 @@ impl EnrolledRoleStage<'_> {
             self.require_purpose(StagePurpose::CurrentRole)?;
             self.check()?;
             self.acquisition.as_mut().construct_pending_narrow(
-                max_lease_seconds, self.deadline, pending, Some(stage),
+                max_lease_seconds,
+                self.deadline,
+                pending,
+                Some(stage),
             )?;
             self.check()?;
             Ok(())
@@ -4447,7 +4450,6 @@ impl EnrolledRoleStage<'_> {
         }
         requested
     }
-
 }
 
 impl<'role> EnrolledRoleStage<'role> {

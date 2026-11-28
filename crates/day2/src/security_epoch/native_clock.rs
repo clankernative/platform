@@ -139,17 +139,25 @@ impl PendingNativeNarrow {
         stage: Option<*const ()>,
     ) -> Result<()> {
         let checked = (|| {
-            let held = self.parent.as_ref().ok_or_else(|| anyhow::anyhow!("epoch_native_narrow_parent_missing"))?;
+            let held = self
+                .parent
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("epoch_native_narrow_parent_missing"))?;
             ensure!(
-                matches!(self.state.get(), NativeNarrowState::Entered | NativeNarrowState::Sampled)
-                    && held.parent == std::ptr::from_ref(parent)
+                matches!(
+                    self.state.get(),
+                    NativeNarrowState::Entered | NativeNarrowState::Sampled
+                ) && held.parent == std::ptr::from_ref(parent)
                     && held.stage == stage,
                 "epoch_native_narrow_parent_or_stage_changed"
             );
             // Identity only, not liveness or clock permission. The existing
             // parent.sample remains the FIRST refusal/time producer below;
             // require_same would replace its original refused error here.
-            let connection_same = match (&held.refusal.connection_observation, &parent.connection_observation) {
+            let connection_same = match (
+                &held.refusal.connection_observation,
+                &parent.connection_observation,
+            ) {
                 (None, None) => true,
                 (Some(held), Some(actual)) => Rc::ptr_eq(held, actual),
                 _ => false,
@@ -194,7 +202,9 @@ impl PendingNativeNarrow {
 
     pub(super) fn refuse(&self) {
         self.state.set(NativeNarrowState::Refused);
-        if let Some(parent) = &self.parent { parent.refusal.refuse(); }
+        if let Some(parent) = &self.parent {
+            parent.refusal.refuse();
+        }
     }
 }
 
@@ -975,7 +985,10 @@ impl NativeAcquisition {
     ) -> Result<()> {
         let result = (|| {
             pending.require_context(self, stage)?;
-            ensure!(pending.state.get() == NativeNarrowState::Entered && pending.child.is_none(), "epoch_native_narrow_child_already_constructed");
+            ensure!(
+                pending.state.get() == NativeNarrowState::Entered && pending.child.is_none(),
+                "epoch_native_narrow_child_already_constructed"
+            );
             let sample = self.sample()?;
             ensure!(
                 (1..=60).contains(&max_lease_seconds),
@@ -1005,7 +1018,11 @@ impl NativeAcquisition {
                 #[cfg(test)]
                 fixture_time: self.fixture_time,
             });
-            pending.child.as_mut().expect("actual installed native child").sample()?;
+            pending
+                .child
+                .as_mut()
+                .expect("actual installed native child")
+                .sample()?;
             pending.state.set(NativeNarrowState::Sampled);
             Ok(())
         })();
@@ -3312,7 +3329,10 @@ mod retained_narrow_tests {
     fn parent(label: &[u8]) -> NativeAcquisition {
         let origin = Duration::from_secs(100);
         let mut parent = NativeAcquisition::fixture(
-            Digest::new(label), std::process::id(), origin, Duration::from_secs(5),
+            Digest::new(label),
+            std::process::id(),
+            origin,
+            Duration::from_secs(5),
         );
         fixture_observe_at(&mut parent, origin + Duration::from_secs(1));
         parent
@@ -3323,7 +3343,9 @@ mod retained_narrow_tests {
         let mut original = parent(b"retained-narrow-success");
         let mut pending = PendingNativeNarrow::empty();
         let guard = pending.enter(&mut original, None).unwrap();
-        original.construct_pending_narrow(3, Duration::from_secs(104), &mut pending, None).unwrap();
+        original
+            .construct_pending_narrow(3, Duration::from_secs(104), &mut pending, None)
+            .unwrap();
         let child = pending.child.as_ref().unwrap();
         assert!(child.scope == original.scope);
         assert_eq!(child.domain, original.domain);
@@ -3360,19 +3382,33 @@ mod retained_narrow_tests {
             let panic_marker = Box::new(17_u8);
             let panic_pointer = std::ptr::from_ref(&*panic_marker);
             let mut acquired = None;
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
-                let _guard = pending.enter(&mut original, None)?;
-                original.construct_pending_narrow(4, Duration::from_secs(105), &mut pending, None)?;
-                acquired = pending.child.as_ref().map(std::ptr::from_ref);
-                if unwind { std::panic::resume_unwind(panic_marker); }
-                Err(primary)
-            }));
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+                    let _guard = pending.enter(&mut original, None)?;
+                    original.construct_pending_narrow(
+                        4,
+                        Duration::from_secs(105),
+                        &mut pending,
+                        None,
+                    )?;
+                    acquired = pending.child.as_ref().map(std::ptr::from_ref);
+                    if unwind {
+                        std::panic::resume_unwind(panic_marker);
+                    }
+                    Err(primary)
+                }));
             if unwind {
                 let panic = result.unwrap_err();
-                assert_eq!(std::ptr::from_ref(panic.downcast_ref::<u8>().unwrap()), panic_pointer);
+                assert_eq!(
+                    std::ptr::from_ref(panic.downcast_ref::<u8>().unwrap()),
+                    panic_pointer
+                );
             } else {
                 let error = result.unwrap().unwrap_err();
-                assert_eq!(std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()), primary_pointer);
+                assert_eq!(
+                    std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()),
+                    primary_pointer
+                );
             }
             assert!(pending.state.get() == NativeNarrowState::Refused);
             assert!(acquired.is_some());
@@ -3397,7 +3433,11 @@ mod retained_narrow_tests {
         let mut pending = PendingNativeNarrow::empty();
         {
             let _guard = pending.enter(&mut first, None).unwrap();
-            assert!(first.construct_pending_narrow(0, Duration::from_secs(105), &mut pending, None).is_err());
+            assert!(
+                first
+                    .construct_pending_narrow(0, Duration::from_secs(105), &mut pending, None)
+                    .is_err()
+            );
         }
         assert!(pending.child.is_none());
         assert!(first.sample().is_err());
@@ -3414,7 +3454,9 @@ mod retained_narrow_tests {
         let mut sibling = first.narrow(5, Duration::from_secs(105)).unwrap();
         let mut pending = PendingNativeNarrow::empty();
         let guard = pending.enter(&mut first, None).unwrap();
-        first.construct_pending_narrow(4, Duration::from_secs(105), &mut pending, None).unwrap();
+        first
+            .construct_pending_narrow(4, Duration::from_secs(105), &mut pending, None)
+            .unwrap();
         let held = pending.child.as_ref().map(std::ptr::from_ref);
         assert!(pending.require_context(&sibling, None).is_err());
         assert!(first.sample().is_err());
@@ -3429,18 +3471,25 @@ mod retained_narrow_tests {
         let mut independent = parent(b"narrow-independent-supplied");
         let mut held_attempt = PendingNativeNarrow::empty();
         let held_guard = held_attempt.enter(&mut held_parent, None).unwrap();
-        held_parent.construct_pending_narrow(4, Duration::from_secs(105), &mut held_attempt, None).unwrap();
-        let held_child=held_attempt.child.as_ref().map(std::ptr::from_ref);
-        assert!(held_attempt.require_context(&independent,None).is_err());
+        held_parent
+            .construct_pending_narrow(4, Duration::from_secs(105), &mut held_attempt, None)
+            .unwrap();
+        let held_child = held_attempt.child.as_ref().map(std::ptr::from_ref);
+        assert!(held_attempt.require_context(&independent, None).is_err());
         assert!(held_parent.sample().is_err());
         assert!(independent.sample().is_err());
-        assert_eq!(held_attempt.child.as_ref().map(std::ptr::from_ref),held_child);
+        assert_eq!(
+            held_attempt.child.as_ref().map(std::ptr::from_ref),
+            held_child
+        );
         drop(held_guard);
 
         let mut first = parent(b"narrow-success-one-transfer");
         let mut pending = PendingNativeNarrow::empty();
         let guard = pending.enter(&mut first, None).unwrap();
-        first.construct_pending_narrow(5, Duration::from_secs(105), &mut pending, None).unwrap();
+        first
+            .construct_pending_narrow(5, Duration::from_secs(105), &mut pending, None)
+            .unwrap();
         let mut child = pending.take_sampled().unwrap();
         drop(guard);
         assert!(pending.take_sampled().is_err());
@@ -3455,39 +3504,47 @@ mod retained_narrow_tests {
     fn ordinary_narrow_preserves_refused_sample_primary_and_detects_replaced_parent_cells() {
         let mut refused = parent(b"narrow-old-first-error");
         refused.refuse();
-        let error = refused.narrow(5,Duration::from_secs(105)).err().expect("refused narrow");
+        let error = refused
+            .narrow(5, Duration::from_secs(105))
+            .err()
+            .expect("refused narrow");
         assert_eq!(error.to_string(), "epoch_native_acquisition_refused");
 
         // Actual address and all clock DATA remain equal; the distinct real
         // observation cells must still prevent adoption at that address.
         let mut original = Box::new(parent(b"narrow-same-address"));
         let mut pending = PendingNativeNarrow::empty();
-        let guard = pending.enter(original.as_mut(),None).unwrap();
-        original.construct_pending_narrow(4,Duration::from_secs(105),&mut pending,None).unwrap();
+        let guard = pending.enter(original.as_mut(), None).unwrap();
+        original
+            .construct_pending_narrow(4, Duration::from_secs(105), &mut pending, None)
+            .unwrap();
         let address = std::ptr::from_ref(original.as_ref());
         let held = pending.child.as_ref().map(std::ptr::from_ref);
         *original = parent(b"narrow-same-address");
-        assert_eq!(std::ptr::from_ref(original.as_ref()),address);
-        assert!(pending.require_context(original.as_ref(),None).is_err());
+        assert_eq!(std::ptr::from_ref(original.as_ref()), address);
+        assert!(pending.require_context(original.as_ref(), None).is_err());
         assert!(original.sample().is_err());
         assert!(pending.child.as_mut().unwrap().sample().is_err());
-        assert_eq!(pending.child.as_ref().map(std::ptr::from_ref),held);
+        assert_eq!(pending.child.as_ref().map(std::ptr::from_ref), held);
         drop(guard);
     }
 
     #[test]
     fn pending_context_rejects_changed_stage_address_data_without_creating_a_stage() {
-        let first=Box::new(1_u8);let second=Box::new(2_u8);
-        let stage=Some(std::ptr::from_ref(&*first).cast::<()>());
-        let changed=Some(std::ptr::from_ref(&*second).cast::<()>());
-        let mut original=parent(b"narrow-stage-comparison-only");
-        let mut pending=PendingNativeNarrow::empty();
-        let guard=pending.enter(&mut original,stage).unwrap();
-        original.construct_pending_narrow(4,Duration::from_secs(105),&mut pending,stage).unwrap();
-        let held=pending.child.as_ref().map(std::ptr::from_ref);
-        assert!(pending.require_context(&original,changed).is_err());
+        let first = Box::new(1_u8);
+        let second = Box::new(2_u8);
+        let stage = Some(std::ptr::from_ref(&*first).cast::<()>());
+        let changed = Some(std::ptr::from_ref(&*second).cast::<()>());
+        let mut original = parent(b"narrow-stage-comparison-only");
+        let mut pending = PendingNativeNarrow::empty();
+        let guard = pending.enter(&mut original, stage).unwrap();
+        original
+            .construct_pending_narrow(4, Duration::from_secs(105), &mut pending, stage)
+            .unwrap();
+        let held = pending.child.as_ref().map(std::ptr::from_ref);
+        assert!(pending.require_context(&original, changed).is_err());
         assert!(original.sample().is_err());
-        assert_eq!(pending.child.as_ref().map(std::ptr::from_ref),held);
+        assert_eq!(pending.child.as_ref().map(std::ptr::from_ref), held);
         drop(guard);
         // Only the lower identity comparison is exercised: no
         // EnrolledRoleStage, native owner or stage completion was constructed.
@@ -3504,15 +3561,21 @@ mod retained_narrow_source_tests {
     fn method(source: &str, owner: &str, name: &str) -> syn::ImplItemFn {
         let mut selected = Vec::new();
         for item in syn::parse_file(source).unwrap().items {
-            let syn::Item::Impl(item) = item else { continue; };
-            if item.trait_.is_some() || item.self_ty.to_token_stream().to_string() != owner { continue; }
+            let syn::Item::Impl(item) = item else {
+                continue;
+            };
+            if item.trait_.is_some() || item.self_ty.to_token_stream().to_string() != owner {
+                continue;
+            }
             for member in item.items {
-                if let syn::ImplItem::Fn(member) = member && member.sig.ident == name {
+                if let syn::ImplItem::Fn(member) = member
+                    && member.sig.ident == name
+                {
                     selected.push(member);
                 }
             }
         }
-        assert_eq!(selected.len(),1,"actual method selector");
+        assert_eq!(selected.len(), 1, "actual method selector");
         selected.remove(0)
     }
 
@@ -3520,150 +3583,278 @@ mod retained_narrow_source_tests {
         let mut file = syn::parse_file(source).unwrap();
         let mut count = 0;
         for item in &mut file.items {
-            let syn::Item::Impl(item) = item else { continue; };
-            if item.trait_.is_some() || item.self_ty.to_token_stream().to_string() != owner { continue; }
+            let syn::Item::Impl(item) = item else {
+                continue;
+            };
+            if item.trait_.is_some() || item.self_ty.to_token_stream().to_string() != owner {
+                continue;
+            }
             for member in &mut item.items {
-                let syn::ImplItem::Fn(member) = member else { continue; };
-                if member.sig.ident != name { continue; }
-                let body=member.block.to_token_stream().to_string();
-                let old=syn::parse_str::<syn::Expr>(old).unwrap().to_token_stream().to_string();
-                let new=syn::parse_str::<syn::Expr>(new).unwrap().to_token_stream().to_string();
-                assert_eq!(body.matches(&old).count(),1,"actual mutation target");
-                member.block=syn::parse_str(&body.replacen(&old,&new,1)).unwrap();count+=1;
+                let syn::ImplItem::Fn(member) = member else {
+                    continue;
+                };
+                if member.sig.ident != name {
+                    continue;
+                }
+                let body = member.block.to_token_stream().to_string();
+                let old = syn::parse_str::<syn::Expr>(old)
+                    .unwrap()
+                    .to_token_stream()
+                    .to_string();
+                let new = syn::parse_str::<syn::Expr>(new)
+                    .unwrap()
+                    .to_token_stream()
+                    .to_string();
+                assert_eq!(body.matches(&old).count(), 1, "actual mutation target");
+                member.block = syn::parse_str(&body.replacen(&old, &new, 1)).unwrap();
+                count += 1;
             }
         }
-        assert_eq!(count,1);file.to_token_stream().to_string()
+        assert_eq!(count, 1);
+        file.to_token_stream().to_string()
     }
 
     fn fixed_clock_path(source: &str) -> bool {
-        let wrapper=method(source,"NativeAcquisition","narrow");
-        let expected:syn::Block=syn::parse_quote!({
+        let wrapper = method(source, "NativeAcquisition", "narrow");
+        let expected: syn::Block = syn::parse_quote!({
             let mut pending = PendingNativeNarrow::empty();
             let _failure = pending.enter(self, None)?;
             self.construct_pending_narrow(max_lease_seconds, ceiling, &mut pending, None)?;
             pending.take_sampled()
         });
-        let constructor=method(source,"NativeAcquisition","construct_pending_narrow");
-        let body=constructor.block.to_token_stream().to_string();
-        let ordered=[
+        let constructor = method(source, "NativeAcquisition", "construct_pending_narrow");
+        let body = constructor.block.to_token_stream().to_string();
+        let ordered = [
             "pending.require_context(self,stage)?",
             "self.sample()?",
             "pending.child=Some(Self{scope:self.scope,domain:self.domain.clone(),identity_domain:self.identity_domain.clone(),process:self.process,origin:self.origin,observation:Rc::clone(&self.observation),connection_observation:self.connection_observation.as_ref().map(Rc::clone),deadline,valid:true,local:PhantomData,#[cfg(test)]fixture_time:self.fixture_time,})",
             "pending.child.as_mut().expect(\"actual installed native child\").sample()?",
             "pending.state.set(NativeNarrowState::Sampled)",
         ];
-        let mut last=None;
+        let mut last = None;
         for step in ordered {
-            let step=syn::parse_str::<syn::Expr>(step).unwrap().to_token_stream().to_string();
-            let hits=body.match_indices(&step).map(|(i,_)|i).collect::<Vec<_>>();
-            let [at]=hits.as_slice() else {return false;};
-            if last.is_some_and(|last|last>=*at) {return false;}
-            last=Some(*at);
+            let step = syn::parse_str::<syn::Expr>(step)
+                .unwrap()
+                .to_token_stream()
+                .to_string();
+            let hits = body
+                .match_indices(&step)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>();
+            let [at] = hits.as_slice() else {
+                return false;
+            };
+            if last.is_some_and(|last| last >= *at) {
+                return false;
+            }
+            last = Some(*at);
         }
-        let take=method(source,"PendingNativeNarrow","take_sampled");
-        let error:syn::Stmt=syn::parse_quote!(if result.is_err() {
-            pending.refuse();self.refuse();
+        let take = method(source, "PendingNativeNarrow", "take_sampled");
+        let error: syn::Stmt = syn::parse_quote!(if result.is_err() {
+            pending.refuse();
+            self.refuse();
         });
-        if constructor.block.stmts.len()!=3 || constructor.block.stmts[1].to_token_stream().to_string()!=error.to_token_stream().to_string() {return false;}
-        struct ChildWrites { count:usize }
+        if constructor.block.stmts.len() != 3
+            || constructor.block.stmts[1].to_token_stream().to_string()
+                != error.to_token_stream().to_string()
+        {
+            return false;
+        }
+        struct ChildWrites {
+            count: usize,
+        }
         impl<'ast> syn::visit::Visit<'ast> for ChildWrites {
-            fn visit_expr_assign(&mut self,node:&'ast syn::ExprAssign) {
-                if node.left.to_token_stream().to_string()=="pending . child" {self.count+=1;}
-                syn::visit::visit_expr_assign(self,node);
+            fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
+                if node.left.to_token_stream().to_string() == "pending . child" {
+                    self.count += 1;
+                }
+                syn::visit::visit_expr_assign(self, node);
             }
         }
-        let mut writes=ChildWrites{count:0};
-        syn::visit::Visit::visit_block(&mut writes,&constructor.block);
-        wrapper.block.to_token_stream().to_string()==expected.to_token_stream().to_string()
-            && matches!(take.vis,syn::Visibility::Inherited)
-            && constructor.sig.inputs.len()==5 && writes.count==1
+        let mut writes = ChildWrites { count: 0 };
+        syn::visit::Visit::visit_block(&mut writes, &constructor.block);
+        wrapper.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
+            && matches!(take.vis, syn::Visibility::Inherited)
+            && constructor.sig.inputs.len() == 5
+            && writes.count == 1
             && !body.contains(". take (")
             && !body.contains("NativeAcquisition :: begin")
     }
 
     fn fixed_stage_path(clock: &str, owner: &str) -> bool {
-        let driver=method(clock,"PendingNativeNarrow","narrow_io");
-        let expected:syn::Block=syn::parse_quote!({
-            let _failure=stage.enter_pending_narrow(self)?;
-            stage.construct_pending_narrow(self,max_lease_seconds)?;
+        let driver = method(clock, "PendingNativeNarrow", "narrow_io");
+        let expected: syn::Block = syn::parse_quote!({
+            let _failure = stage.enter_pending_narrow(self)?;
+            stage.construct_pending_narrow(self, max_lease_seconds)?;
             self.take_sampled()
         });
-        let stage=method(owner,"EnrolledRoleStage < '_ >","construct_pending_narrow");
-        let body:syn::Block=syn::parse_quote!({
-            let requested=(|| {
-                let stage=std::ptr::from_ref(self).cast::<()>();
+        let stage = method(
+            owner,
+            "EnrolledRoleStage < '_ >",
+            "construct_pending_narrow",
+        );
+        let body: syn::Block = syn::parse_quote!({
+            let requested = (|| {
+                let stage = std::ptr::from_ref(self).cast::<()>();
                 self.require_purpose(StagePurpose::CurrentRole)?;
                 self.check()?;
-                self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,Some(stage),)?;
+                self.acquisition.as_mut().construct_pending_narrow(
+                    max_lease_seconds,
+                    self.deadline,
+                    pending,
+                    Some(stage),
+                )?;
                 self.check()?;
                 Ok(())
             })();
             if requested.is_err() {
                 pending.refuse();
-                self.owner.refused=true;
+                self.owner.refused = true;
                 self.acquisition.refuse();
             }
             requested
         });
-        driver.block.to_token_stream().to_string()==expected.to_token_stream().to_string()
-            && stage.block.to_token_stream().to_string()==body.to_token_stream().to_string()
+        driver.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
+            && stage.block.to_token_stream().to_string() == body.to_token_stream().to_string()
     }
 
     #[test]
     fn actual_retained_narrow_installs_before_sampling_and_has_no_sibling_take() {
         assert!(fixed_clock_path(CLOCK));
-        for (old,new) in [
-            ("pending.child.as_mut().expect(\"actual installed native child\").sample()?","Ok(())?"),
-            ("pending.state.set(NativeNarrowState::Sampled)","pending.state.set(NativeNarrowState::Transferred)"),
-            ("pending.require_context(self,stage)?","Ok(())?"),
+        for (old, new) in [
+            (
+                "pending.child.as_mut().expect(\"actual installed native child\").sample()?",
+                "Ok(())?",
+            ),
+            (
+                "pending.state.set(NativeNarrowState::Sampled)",
+                "pending.state.set(NativeNarrowState::Transferred)",
+            ),
+            ("pending.require_context(self,stage)?", "Ok(())?"),
         ] {
-            assert!(!fixed_clock_path(&mutate(CLOCK,"NativeAcquisition","construct_pending_narrow",old,new)));
+            assert!(!fixed_clock_path(&mutate(
+                CLOCK,
+                "NativeAcquisition",
+                "construct_pending_narrow",
+                old,
+                new
+            )));
         }
-        assert!(!fixed_clock_path(&mutate(CLOCK,"NativeAcquisition","narrow","self.construct_pending_narrow(max_lease_seconds,ceiling,&mut pending,None)?","Ok(())?")));
-        let mut file=syn::parse_file(CLOCK).unwrap();let mut changed=0;
+        assert!(!fixed_clock_path(&mutate(
+            CLOCK,
+            "NativeAcquisition",
+            "narrow",
+            "self.construct_pending_narrow(max_lease_seconds,ceiling,&mut pending,None)?",
+            "Ok(())?"
+        )));
+        let mut file = syn::parse_file(CLOCK).unwrap();
+        let mut changed = 0;
         for item in &mut file.items {
-            let syn::Item::Impl(item)=item else {continue;};
-            if item.trait_.is_some() || item.self_ty.to_token_stream().to_string()!="NativeAcquisition" {continue;}
+            let syn::Item::Impl(item) = item else {
+                continue;
+            };
+            if item.trait_.is_some()
+                || item.self_ty.to_token_stream().to_string() != "NativeAcquisition"
+            {
+                continue;
+            }
             for member in &mut item.items {
-                let syn::ImplItem::Fn(member)=member else {continue;};
-                if member.sig.ident!="construct_pending_narrow" {continue;}
-                let syn::Stmt::Expr(syn::Expr::If(error),_)=&mut member.block.stmts[1] else {panic!("actual error branch")};
-                error.then_branch.stmts.insert(0,syn::parse_quote!(pending.child=None;));changed+=1;
+                let syn::ImplItem::Fn(member) = member else {
+                    continue;
+                };
+                if member.sig.ident != "construct_pending_narrow" {
+                    continue;
+                }
+                let syn::Stmt::Expr(syn::Expr::If(error), _) = &mut member.block.stmts[1] else {
+                    panic!("actual error branch")
+                };
+                error
+                    .then_branch
+                    .stmts
+                    .insert(0, syn::parse_quote!(pending.child=None;));
+                changed += 1;
             }
         }
-        assert_eq!(changed,1);
+        assert_eq!(changed, 1);
         assert!(!fixed_clock_path(&file.to_token_stream().to_string()));
     }
 
     #[test]
     fn actual_retained_narrow_keeps_exact_stage_post_before_immediate_transfer() {
-        assert!(fixed_stage_path(CLOCK,OWNER));
-        assert!(!fixed_stage_path(&mutate(CLOCK,"PendingNativeNarrow","narrow_io","stage.construct_pending_narrow(self,max_lease_seconds)?","Ok(())?"),OWNER));
-        assert!(!fixed_stage_path(CLOCK,&mutate(OWNER,"EnrolledRoleStage < '_ >","construct_pending_narrow","self.require_purpose(StagePurpose::CurrentRole)?","Ok(())?")));
-        assert!(!fixed_stage_path(CLOCK,&mutate(OWNER,"EnrolledRoleStage < '_ >","construct_pending_narrow","self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,Some(stage),)?","self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,None)?")));
-        let mut source=OWNER.to_owned();
-        let function=method(OWNER,"EnrolledRoleStage < '_ >","construct_pending_narrow");
-        let actual=function.to_token_stream().to_string();
-        let check:syn::Expr=syn::parse_quote!(self.check()?);
-        let check=check.to_token_stream().to_string();
-        assert_eq!(actual.matches(&check).count(),2);
+        assert!(fixed_stage_path(CLOCK, OWNER));
+        assert!(!fixed_stage_path(
+            &mutate(
+                CLOCK,
+                "PendingNativeNarrow",
+                "narrow_io",
+                "stage.construct_pending_narrow(self,max_lease_seconds)?",
+                "Ok(())?"
+            ),
+            OWNER
+        ));
+        assert!(!fixed_stage_path(
+            CLOCK,
+            &mutate(
+                OWNER,
+                "EnrolledRoleStage < '_ >",
+                "construct_pending_narrow",
+                "self.require_purpose(StagePurpose::CurrentRole)?",
+                "Ok(())?"
+            )
+        ));
+        assert!(!fixed_stage_path(
+            CLOCK,
+            &mutate(
+                OWNER,
+                "EnrolledRoleStage < '_ >",
+                "construct_pending_narrow",
+                "self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,Some(stage),)?",
+                "self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,None)?"
+            )
+        ));
+        let mut source = OWNER.to_owned();
+        let function = method(
+            OWNER,
+            "EnrolledRoleStage < '_ >",
+            "construct_pending_narrow",
+        );
+        let actual = function.to_token_stream().to_string();
+        let check: syn::Expr = syn::parse_quote!(self.check()?);
+        let check = check.to_token_stream().to_string();
+        assert_eq!(actual.matches(&check).count(), 2);
         // Each actual stage check is separately indispensable; no second
         // check may be moved after extraction or inserted as a replacement.
-        for remove in [0,1] {
-            let mut file=syn::parse_file(OWNER).unwrap();
+        for remove in [0, 1] {
+            let mut file = syn::parse_file(OWNER).unwrap();
             for item in &mut file.items {
-                let syn::Item::Impl(item)=item else {continue;};
-                if item.trait_.is_some() || item.self_ty.to_token_stream().to_string()!="EnrolledRoleStage < '_ >" {continue;}
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if item.trait_.is_some()
+                    || item.self_ty.to_token_stream().to_string() != "EnrolledRoleStage < '_ >"
+                {
+                    continue;
+                }
                 for member in &mut item.items {
-                    let syn::ImplItem::Fn(member)=member else {continue;};
-                    if member.sig.ident!="construct_pending_narrow" {continue;}
-                    let body=member.block.to_token_stream().to_string();
-                    let at=body.match_indices(&check).nth(remove).unwrap().0;
-                    member.block=syn::parse_str(&format!("{}Ok(())?{}",&body[..at],&body[at+check.len()..])).unwrap();
+                    let syn::ImplItem::Fn(member) = member else {
+                        continue;
+                    };
+                    if member.sig.ident != "construct_pending_narrow" {
+                        continue;
+                    }
+                    let body = member.block.to_token_stream().to_string();
+                    let at = body.match_indices(&check).nth(remove).unwrap().0;
+                    member.block = syn::parse_str(&format!(
+                        "{}Ok(())?{}",
+                        &body[..at],
+                        &body[at + check.len()..]
+                    ))
+                    .unwrap();
                 }
             }
-            source.clear();source.push_str(&file.to_token_stream().to_string());
-            assert!(!fixed_stage_path(CLOCK,&source));
+            source.clear();
+            source.push_str(&file.to_token_stream().to_string());
+            assert!(!fixed_stage_path(CLOCK, &source));
         }
     }
 }
