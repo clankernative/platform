@@ -8878,6 +8878,13 @@
       "destructor": "sha256:cdf1a62f5f8d550e4d8a7f6a536b6d9615b22e2a2e74ec8995d77a445b6319f7",
       "owning_children": [
         {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
+            "module": "client"
+          }
+        },
+        {
           "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/outer_request.rs",
           "registration": {
             "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
@@ -8933,6 +8940,13 @@
       "proof_uses": [],
       "owning_children": [
         {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
+            "module": "client"
+          }
+        },
+        {
           "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/outer_request.rs",
           "registration": {
             "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
@@ -8969,6 +8983,13 @@
       "proof_uses": [],
       "destructor": "sha256:d3b76571f353d8b05bba772fa3106863f656e9cd0fb33cb532fafa772a5712fb",
       "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
+            "module": "client"
+          }
+        },
         {
           "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/outer_request.rs",
           "registration": {
@@ -9012,6 +9033,13 @@
       "destructor": "sha256:891cb8734b44eca64a6ef426d5c57683168de3c61e66ebf9d564bb62353b215b",
       "owning_children": [
         {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
+            "module": "client"
+          }
+        },
+        {
           "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/outer_request.rs",
           "registration": {
             "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
@@ -9043,6 +9071,13 @@
       ],
       "proof_uses": [],
       "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
+            "module": "client"
+          }
+        },
         {
           "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/outer_request.rs",
           "registration": {
@@ -9079,6 +9114,13 @@
       ],
       "proof_uses": [],
       "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
+            "module": "client"
+          }
+        },
         {
           "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/outer_request.rs",
           "registration": {
@@ -9126,6 +9168,13 @@
       "proof_uses": [],
       "owning_children": [
         {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
+            "module": "client"
+          }
+        },
+        {
           "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/outer_request.rs",
           "registration": {
             "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
@@ -9156,6 +9205,13 @@
       ],
       "proof_uses": [],
       "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
+            "module": "client"
+          }
+        },
         {
           "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/outer_request.rs",
           "registration": {
