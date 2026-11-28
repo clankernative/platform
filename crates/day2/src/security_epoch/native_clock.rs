@@ -3507,7 +3507,7 @@ mod retained_narrow_source_tests {
                 let stage=std::ptr::from_ref(self).cast::<()>();
                 self.require_purpose(StagePurpose::CurrentRole)?;
                 self.check()?;
-                self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,Some(stage))?;
+                self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,Some(stage),)?;
                 self.check()?;
                 Ok(())
             })();
@@ -3540,7 +3540,7 @@ mod retained_narrow_source_tests {
         assert!(fixed_stage_path(CLOCK,OWNER));
         assert!(!fixed_stage_path(&mutate(CLOCK,"PendingNativeNarrow","narrow_io","stage.construct_pending_narrow(self,max_lease_seconds)?","Ok(())?"),OWNER));
         assert!(!fixed_stage_path(CLOCK,&mutate(OWNER,"EnrolledRoleStage < '_ >","construct_pending_narrow","self.require_purpose(StagePurpose::CurrentRole)?","Ok(())?")));
-        assert!(!fixed_stage_path(CLOCK,&mutate(OWNER,"EnrolledRoleStage < '_ >","construct_pending_narrow","self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,Some(stage))?","self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,None)?")));
+        assert!(!fixed_stage_path(CLOCK,&mutate(OWNER,"EnrolledRoleStage < '_ >","construct_pending_narrow","self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,Some(stage),)?","self.acquisition.as_mut().construct_pending_narrow(max_lease_seconds,self.deadline,pending,None)?")));
         let mut source=OWNER.to_owned();
         let function=method(OWNER,"EnrolledRoleStage < '_ >","construct_pending_narrow");
         let actual=function.to_token_stream().to_string();
