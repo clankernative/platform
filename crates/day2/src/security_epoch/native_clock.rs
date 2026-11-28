@@ -285,6 +285,7 @@ const _: () = {
             let _ = <NativeOriginalRefusal as Ambiguous<_>>::check;
             let _ = <PendingNativeNarrow as Ambiguous<_>>::check;
             let _ = <NativeNarrowFailure as Ambiguous<_>>::check;
+            let _ = <NativeNarrowParent as Ambiguous<_>>::check;
         }};
     }
     assert_not_impl!(Clone);
