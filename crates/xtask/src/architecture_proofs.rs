@@ -2745,7 +2745,8 @@ mod tests {
     #[test]
     fn reviewed_proof_catalog_has_a_finite_372_entry_budget() -> Result<()> {
         for count in [
-            130, 256, 263, 320, 321, 326, 339, 348, 349, 354, 355, 356, 360, 361, 362, 367, 369, 370, 372,
+            130, 256, 263, 320, 321, 326, 339, 348, 349, 354, 355, 356, 360, 361, 362, 367, 369,
+            370, 372,
         ] {
             validate_policy(&serde_json::from_value(proof_catalog(count))?)?;
         }
