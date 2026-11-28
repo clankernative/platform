@@ -299,7 +299,7 @@
     {
       "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
       "scope": "const",
-      "fingerprint": "sha256:c5bde9bfaefdc69b0db5e71985046376f2bf5d8b1ae397214003dfeab9ad008c",
+      "fingerprint": "sha256:18e0752114f360bad2de4eda6005c1954776149159f0ace5204bbe5e9d14cdeb",
       "registration": null
     },
     {
@@ -23612,6 +23612,197 @@
       "consuming_methods": [
         "retain_resources"
       ]
+    },
+    {
+      "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+      "type_name": "PendingProfileBorrow",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/authentication_store.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "authentication_store"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/restore_approval.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "restore_approval"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/scheduled_backup.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "scheduled_backup"
+          }
+        }
+      ],
+      "methods": [
+        "fn empty () -> Self",
+        "fn enter (& mut self , profile : & ProfileFile , acquisition : & mut NativeAcquisition) -> Result < ProfileBorrowFailure >",
+        "fn install_duplicate (& mut self , profile : & ProfileFile) -> Result < () >",
+        "fn refuse (& self)",
+        "fn take_checked (& mut self) -> Result < ProfileFile >"
+      ],
+      "factories": [
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn empty () -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn enter (& mut self , profile : & ProfileFile , acquisition : & mut NativeAcquisition) -> Result < ProfileBorrowFailure >"
+        },
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn install_duplicate (& mut self , profile : & ProfileFile) -> Result < () >"
+        },
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn refuse (& self)"
+        },
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn take_checked (& mut self) -> Result < ProfileFile >"
+        },
+        {
+          "owner": "ProfileFile",
+          "signature": "fn borrow_descriptor_retained (& mut self , acquisition : & mut NativeAcquisition , pending : & mut PendingProfileBorrow) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:cfdc3b1b112f0d3142366ede35313c4e27c8add1f354efb2c95316544cd4331e"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+      "type_name": "ProfileBorrowFailure",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/authentication_store.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "authentication_store"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/restore_approval.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "restore_approval"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/scheduled_backup.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "scheduled_backup"
+          }
+        }
+      ],
+      "methods": [],
+      "factories": [
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn enter (& mut self , profile : & ProfileFile , acquisition : & mut NativeAcquisition) -> Result < ProfileBorrowFailure >"
+        }
+      ],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:ff38a3f32d795e348dee3ef90fcc8f0d9c4ac3012db2948bd461722f98027089"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+      "type_name": "ProfileFile",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/authentication_store.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "authentication_store"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/restore_approval.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "restore_approval"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/scheduled_backup.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "scheduled_backup"
+          }
+        }
+      ],
+      "methods": [
+        "fn admit (acquisition : & mut NativeAcquisition) -> Result < (PersistentDiskSelection , Self) >",
+        "fn borrow_descriptor (& mut self , acquisition : & mut NativeAcquisition) -> Result < Self >",
+        "fn borrow_descriptor_retained (& mut self , acquisition : & mut NativeAcquisition , pending : & mut PendingProfileBorrow) -> Result < () >",
+        "fn check (& mut self , acquisition : & mut NativeAcquisition) -> Result < () >",
+        "fn check_named (& mut self , named : & File) -> Result < () >",
+        "fn open_named (acquisition : & mut NativeAcquisition) -> Result < File >"
+      ],
+      "factories": [
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn install_duplicate (& mut self , profile : & ProfileFile) -> Result < () >"
+        },
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn take_checked (& mut self) -> Result < ProfileFile >"
+        },
+        {
+          "owner": "ProfileFile",
+          "signature": "fn admit (acquisition : & mut NativeAcquisition) -> Result < (PersistentDiskSelection , Self) >"
+        },
+        {
+          "owner": "ProfileFile",
+          "signature": "fn borrow_descriptor (& mut self , acquisition : & mut NativeAcquisition) -> Result < Self >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn enter (& mut self , profile : & ProfileFile , acquisition : & mut NativeAcquisition) -> Result < ProfileBorrowFailure >"
+        },
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn install_duplicate (& mut self , profile : & ProfileFile) -> Result < () >"
+        },
+        {
+          "owner": "ProfileFile",
+          "signature": "fn borrow_descriptor (& mut self , acquisition : & mut NativeAcquisition) -> Result < Self >"
+        },
+        {
+          "owner": "ProfileFile",
+          "signature": "fn borrow_descriptor_retained (& mut self , acquisition : & mut NativeAcquisition , pending : & mut PendingProfileBorrow) -> Result < () >"
+        },
+        {
+          "owner": "ProfileFile",
+          "signature": "fn check (& mut self , acquisition : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "ProfileFile",
+          "signature": "fn check_named (& mut self , named : & File) -> Result < () >"
+        },
+        {
+          "owner": "ProviderReader < 'role >",
+          "signature": "fn request (mut stage : EnrolledRoleStage < 'role > , policy : & InitialBootstrapPolicy , store : & EpochStore , profile : & PersistentDiskSelection , admitted_profile : & mut ProfileFile) -> Result < Self >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
     },
     {
       "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
