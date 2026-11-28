@@ -146,7 +146,19 @@ impl PendingNativeNarrow {
                     && held.stage == stage,
                 "epoch_native_narrow_parent_or_stage_changed"
             );
-            held.refusal.require_same(&parent.retained_refusal())
+            // Identity only, not liveness or clock permission. The existing
+            // parent.sample remains the FIRST refusal/time producer below;
+            // require_same would replace its original refused error here.
+            let connection_same = match (&held.refusal.connection_observation, &parent.connection_observation) {
+                (None, None) => true,
+                (Some(held), Some(actual)) => Rc::ptr_eq(held, actual),
+                _ => false,
+            };
+            ensure!(
+                Rc::ptr_eq(&held.refusal.observation, &parent.observation) && connection_same,
+                "epoch_native_narrow_original_identity_changed"
+            );
+            Ok(())
         })();
         if checked.is_err() {
             self.refuse();
@@ -3439,6 +3451,30 @@ mod retained_narrow_tests {
         assert!(child.sample().is_err());
         assert!(other.sample().is_err());
     }
+    #[test]
+    fn ordinary_narrow_preserves_refused_sample_primary_and_detects_replaced_parent_cells() {
+        let mut refused = parent(b"narrow-old-first-error");
+        refused.refuse();
+        let error = refused.narrow(5,Duration::from_secs(105)).err().expect("refused narrow");
+        assert_eq!(error.to_string(), "epoch_native_acquisition_refused");
+
+        // Actual address and all clock DATA remain equal; the distinct real
+        // observation cells must still prevent adoption at that address.
+        let mut original = Box::new(parent(b"narrow-same-address"));
+        let mut pending = PendingNativeNarrow::empty();
+        let guard = pending.enter(original.as_mut(),None).unwrap();
+        original.construct_pending_narrow(4,Duration::from_secs(105),&mut pending,None).unwrap();
+        let address = std::ptr::from_ref(original.as_ref());
+        let held = pending.child.as_ref().map(std::ptr::from_ref);
+        *original = parent(b"narrow-same-address");
+        assert_eq!(std::ptr::from_ref(original.as_ref()),address);
+        assert!(pending.require_context(original.as_ref(),None).is_err());
+        assert!(original.sample().is_err());
+        assert!(pending.child.as_mut().unwrap().sample().is_err());
+        assert_eq!(pending.child.as_ref().map(std::ptr::from_ref),held);
+        drop(guard);
+    }
+
     #[test]
     fn pending_context_rejects_changed_stage_address_data_without_creating_a_stage() {
         let first=Box::new(1_u8);let second=Box::new(2_u8);
