@@ -2479,7 +2479,7 @@ mod tests {
         for failed in 0..2 {
             let primary = anyhow::Error::new(Primary);
             let pointer = std::ptr::from_ref(primary.downcast_ref::<Primary>().unwrap());
-            let mut results = [Ok(Ok(())), Ok(Ok(()))];
+            let mut results: [std::thread::Result<Result<()>>; 2] = [Ok(Ok(())), Ok(Ok(()))];
             results[failed] = Ok(Err(primary));
             if failed == 0 {
                 results[1] = Err(Box::new(29_u8));
