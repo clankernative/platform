@@ -2682,9 +2682,11 @@ mod tests {
             "",
             1
         )));
+        let admission_only = "if !matches!(\n                self.authentication,\n                ProviderAuthentication::ConnectionRequest\n            )";
+        assert_eq!(source.matches(admission_only).count(), 1);
         assert!(!storage_request_shape(&source.replacen(
-            "if !matches!(",
-            "if matches!(",
+            admission_only,
+            &admission_only.replacen("!matches!", "matches!", 1),
             1
         )));
         assert!(!storage_request_shape(&source.replacen(
