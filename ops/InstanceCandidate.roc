@@ -1,8 +1,9 @@
 import Capability
 
 ## `day2 instance candidate`: an app's deployment candidate. The CLI renders the request from day2.json (the forge, its
-## org, the registry, the state bucket, the project, zone, apply identity and build host, and each app's sdk and
-## verification cases), or, on the build host, names only the private job directory. The host action fixes the mode.
+## org, the registry, the state bucket, the project, zone, apply identity and build host, and each app's sdk,
+## verification cases and extension pin), or, on the build host, names only the private job directory. The host action
+## fixes the mode.
 ## This recipe owns the order; the host validates the request first, refuses a step out of order, and reports a
 ## transient forge read as retryable.
 InstanceCandidate :: [].{

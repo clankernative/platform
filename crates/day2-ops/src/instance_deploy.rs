@@ -34,7 +34,7 @@ use crate::instance_candidate::{
 };
 use crate::instance_release;
 use crate::instance_roots::{self, release};
-use crate::instance_source::{self, App, File};
+use crate::instance_source::{self, File};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use archive::Totals;
 use day2::sdk_release::{self, BlobIdentity, DISTRIBUTION_LIMIT, Distribution, FILE_LIMIT};
@@ -78,6 +78,18 @@ pub struct Instance {
     /// `<org>-infra@<project>.iam.gserviceaccount.com`.
     pub apply_identity: String,
     pub apps: Vec<App>,
+}
+
+/// One app in day2.json, as a deploy names it. A deploy puts a candidate that
+/// a build already answered with into service, so it carries no extension pin:
+/// only a new selection is checked against one (docs/CHROME-EXTENSIONS.md,
+/// "Deploys").
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    pub id: String,
+    pub sdk: String,
+    pub verification: u64,
 }
 
 impl Instance {

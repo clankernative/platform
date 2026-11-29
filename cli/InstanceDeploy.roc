@@ -1,5 +1,4 @@
 import Cli
-import InstanceSource
 import InstanceSpec
 import Problem
 import "fixtures/deploy-receipt.json" as golden_receipt : Str
@@ -42,7 +41,7 @@ InstanceDeploy :: [].{
 				server: names.forge_server,
 				org: names.forge_org,
 				apply_identity: names.apply_identity,
-				apps: InstanceSource.apps(names),
+				apps: names.apps.map(|entry| { id: entry.id, sdk: entry.sdk, verification: entry.verification }),
 			},
 			directory: deploy.directory.to_str(),
 			checkout: deploy.checkout.to_str(),

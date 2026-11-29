@@ -150,19 +150,8 @@ pub fn extension_id(public_key: &[u8]) -> String {
 pub fn verify(binding: &Binding, source: &Files, downloads: &Files) -> Result<Release> {
     binding.validate()?;
     let manifest = manifest(source)?;
-    released_names(binding, downloads)?;
-    let crx = &downloads[&binding.crx];
-    let (public_key, archive) = open(crx)?;
-    ensure!(
-        extension_id(public_key) == binding.id,
-        "chrome_extension_identity: the package is not signed by extension {}, which day2.json pins",
-        binding.id
-    );
-    ensure!(
-        downloads[UPDATE_MANIFEST] == update_manifest(binding, &manifest),
-        "chrome_extension_update_manifest: {} does not describe this release; run `day2 instance extension pack`",
-        UPDATE_MANIFEST
-    );
+    let (crx, public_key, archive) = signed_release(binding, downloads)?;
+    describes(binding, downloads, &manifest)?;
     ensure!(
         archive == zip(&released(binding, source, public_key)?)?,
         "chrome_extension_stale: {} differs from {}/{}; bump the manifest version and run `day2 instance extension pack`",
@@ -173,8 +162,13 @@ pub fn verify(binding: &Binding, source: &Files, downloads: &Files) -> Result<Re
     Ok(release(binding, &manifest, crx))
 }
 
-/// A pinned app's downloads are exactly its release: the CRX and `updates.xml`.
-fn released_names(binding: &Binding, downloads: &Files) -> Result<()> {
+/// A pinned app's downloads are exactly its release, the CRX and
+/// `updates.xml`, and the CRX is signed by the pinned ID. Returns the package,
+/// its signing key and its archive.
+fn signed_release<'a>(
+    binding: &Binding,
+    downloads: &'a Files,
+) -> Result<(&'a [u8], &'a [u8], &'a [u8])> {
     let names = downloads.keys().map(String::as_str).collect::<Vec<_>>();
     let mut expected = vec![binding.crx.as_str(), UPDATE_MANIFEST];
     expected.sort_unstable();
@@ -182,6 +176,23 @@ fn released_names(binding: &Binding, downloads: &Files) -> Result<()> {
         names == expected,
         "chrome_extension_downloads: public-downloads/ must contain exactly {} and {}; run `day2 instance extension pack`",
         binding.crx,
+        UPDATE_MANIFEST
+    );
+    let crx = &downloads[&binding.crx];
+    let (public_key, archive) = open(crx)?;
+    ensure!(
+        extension_id(public_key) == binding.id,
+        "chrome_extension_identity: the package is not signed by extension {}, which day2.json pins",
+        binding.id
+    );
+    Ok((crx, public_key, archive))
+}
+
+/// `updates.xml` is exactly the update manifest for this release.
+fn describes(binding: &Binding, downloads: &Files, manifest: &Manifest) -> Result<()> {
+    ensure!(
+        downloads[UPDATE_MANIFEST] == update_manifest(binding, manifest),
+        "chrome_extension_update_manifest: {} does not describe this release; run `day2 instance extension pack`",
         UPDATE_MANIFEST
     );
     Ok(())
@@ -210,14 +221,7 @@ pub fn promoted(binding: Option<&Binding>, downloads: &Files) -> Result<Option<R
         return Ok(None);
     };
     binding.validate()?;
-    released_names(binding, downloads)?;
-    let crx = &downloads[&binding.crx];
-    let (public_key, archive) = open(crx)?;
-    ensure!(
-        extension_id(public_key) == binding.id,
-        "chrome_extension_identity: the package is not signed by extension {}, which day2.json pins",
-        binding.id
-    );
+    let (crx, public_key, archive) = signed_release(binding, downloads)?;
     let files = unzip(archive)?;
     let value: Map<String, Value> = serde_json::from_slice(
         files
@@ -237,11 +241,7 @@ pub fn promoted(binding: Option<&Binding>, downloads: &Files) -> Result<Option<R
         binding.update_url
     );
     let manifest = described(value)?;
-    ensure!(
-        downloads[UPDATE_MANIFEST] == update_manifest(binding, &manifest),
-        "chrome_extension_update_manifest: {} does not describe this release; run `day2 instance extension pack`",
-        UPDATE_MANIFEST
-    );
+    describes(binding, downloads, &manifest)?;
     Ok(Some(release(binding, &manifest, crx)))
 }
 

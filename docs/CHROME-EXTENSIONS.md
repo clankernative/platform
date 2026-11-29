@@ -85,11 +85,12 @@ CI never holds a signing key.
 
 CI checks a release against the pin its workflow carried when it ran. The pin
 can change later with no app commit, for example when the key rotates or
-`domains.apps` changes, and a deploy can take an artifact checked long before.
-So `day2 instance candidate build` answers only with an artifact that serves
-a release of the extension day2.json pins for the app now, or no downloads
-when it pins none. The check needs no sources, and passes any release the
-Platform packed for the pin, whichever SDK packed it:
+`domains.apps` changes, and a build can answer with a candidate checked long
+before. So every new selection is checked against the pin as it is now:
+`day2 instance candidate build` answers only with an artifact that serves a
+release of the extension day2.json pins for the app, or no downloads when it
+pins none. The check needs no sources, and passes any release the Platform
+packed for the pin, whichever SDK packed it:
 
 - the artifact serves exactly `<app>.crx` and `updates.xml`;
 - the CRX3 is signed by the pinned ID;
@@ -98,19 +99,26 @@ Platform packed for the pin, whichever SDK packed it:
 
 Whether the release packs the current sources is CI's check (above).
 
-The first check of an artifact reads its checked archive. That is the archive
-the build downloads, or, for a stored or cached candidate, the one app CI still
-holds for the candidate's run. The result is recorded once in the state bucket,
-with the pin, at `day2/app-releases/<app>/extensions/<artifact ID>.json`. A
-release passes against only one pin, so a later build compares that record with
-the current pin and reads no archive. If there is neither a record nor an
-archive (app CI deletes results after 30 days), a cached result is not reused
-and the commit's own checked artifact is built instead. A stored candidate in
-that state is refused until a new commit reaches main.
+A native build checks the checked artifact it downloaded, before the build host
+is used. Once the build host has admitted that artifact, the build records the
+result in the state bucket, with the pin, at
+`day2/app-releases/<app>/extensions/v1/<artifact ID>.json`. A release passes
+against only one pin, so a stored or cached candidate is answered only when its
+artifact's record names the current pin. Without a record, for example for a
+candidate built before this check existed, it is never answered:
 
-After changing a pin, release the extension for it with `pack` and push that
-release to main before the app deploys again. Until then every build of the
-app is refused, because no candidate serves the pinned release.
+- a cached result is not reused, and the commit's own checked artifact is
+  built instead;
+- a stored candidate is refused until a new commit reaches main.
+
+The check covers new selections only. An app's current selection keeps being
+put into service as it is: an activation that is already selected finishes, and
+runtime handoffs, plans and applies use it, so the running app keeps serving the
+selected release. The deploy controller builds a candidate only when the main
+commit or the binding changes. So after changing a pin, release the extension
+for it with `pack` and push that release to main. Until then, the app keeps
+serving its earlier release, and a build for any other new commit is refused,
+because its candidate doesn't serve the pinned release.
 
 ## Serving and installing
 

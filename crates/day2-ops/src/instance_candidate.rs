@@ -2,13 +2,14 @@
 //! deploy controller's candidate build, its build host probe and its candidate
 //! record check. The CLI renders the request from day2.json (the forge, its
 //! org, the registry, the state bucket, the project, zone, apply identity and
-//! build host, and each app's sdk and verification cases) and
+//! build host, and each app's sdk, verification cases and extension pin) and
 //! InstanceCandidate.roc chooses the step order; this adapter validates the
 //! request and refuses any step out of order. Two steps look a record up; the
 //! recipe branches on what they report, and the host refuses a step outside the
 //! branch its own lookup implies. A few steps are atomic native operations that
 //! touch more than one outside system: `collect` turns one verified build host
-//! result into its archived log and checked-inputs record, and the build host's
+//! result into its extension record, archived log and checked-inputs record
+//! (see [`extension`]), and the build host's
 //! `tooling` takes one tooling container from a reaped slot to running.
 //!
 //! Value for value what the instance's existing controller and its build host
@@ -525,9 +526,12 @@ pub struct Job {
     outcome: Option<&'static str>,
     candidate_generation: String,
     inputs_generation: String,
-    /// With forge.oidc, a checked-inputs record of the earlier provenance exists: it is kept as it is, never reused
-    /// and never written over.
+    /// A checked-inputs record exists that is not reused: one of the earlier provenance with forge.oidc, or one whose
+    /// artifact has no extension record. It is kept as it is and never written over.
     keep_inputs: bool,
+    /// The artifact a native build checked against the extension pin, recorded
+    /// only once the build host admitted it.
+    unrecorded: Option<String>,
     cached: Option<Value>,
     proof: Option<Value>,
     sub: Option<instance_source::Session>,
@@ -623,6 +627,7 @@ impl Job {
             candidate_generation: "0".to_owned(),
             inputs_generation: "0".to_owned(),
             keep_inputs: false,
+            unrecorded: None,
             cached: None,
             proof: None,
             sub: None,
@@ -727,9 +732,9 @@ impl Job {
             "stored candidate does not match the selected source"
         );
         ensure!(
-            self.promoted(&value, None)?,
-            "the stored candidate for {} was never checked against the extension day2.json pins for {}, \
-             and app CI no longer holds its artifact; push a new commit to main",
+            self.recorded(&value["artifact_id"])?,
+            "the stored candidate for {} was built before its artifact was checked against the extension \
+             day2.json pins for {}; push a new commit to main",
             self.commit()?,
             self.app
         );
@@ -844,9 +849,9 @@ impl Job {
             Some((bytes, generation)) => {
                 let cached = record::decode(&bytes)?;
                 record::check(&cached, &self.app, &self.instance.scope())?;
-                // A result never checked against the pin, whose artifact app CI no longer holds, is kept but not
-                // reused: this commit's own checked artifact is read from app CI and checked instead.
-                if !self.promoted(&cached, None)? {
+                // A result whose artifact was never checked against the pin is kept but not reused: this commit's
+                // own checked artifact is checked and built instead.
+                if !self.recorded(&cached["artifact_id"])? {
                     self.keep_inputs = true;
                     self.plan.extend(BUILT);
                     return Ok(json!({"found": false}));
@@ -939,107 +944,79 @@ impl Job {
                 instance_source::int(&proof["version"]) == Some(expected),
                 "day2 returned a checked artifact of another provenance"
             );
-            let checked =
-                json!({"artifact_id": proof["receipt"]["artifact_id"], "ci_artifact": proof});
-            let archive = self.work()?.join("ci-artifact.tar.gz");
-            self.promoted(&checked, Some(&archive))?;
+            self.check_extension(&proof)?;
             self.proof = Some(proof);
         }
         Ok(value)
     }
 
-    /// Whether `candidate`'s artifact serves a release of the extension
-    /// day2.json pins for the app now, or nothing when it pins none
-    /// (see [`extension`]). A recorded check is compared with the pin; else the
-    /// checked archive, `archive` or the one app CI still holds for the
-    /// candidate's run, is checked and the outcome recorded. False when there is
-    /// neither a record nor an archive; a mismatch is an error.
-    fn promoted(&mut self, candidate: &Value, archive: Option<&Path>) -> Result<bool> {
+    /// Whether an artifact's extension record names the pin day2.json has for
+    /// the app now (see [`extension`]); false when it has none. A record for
+    /// another pin is a refusal.
+    fn recorded(&mut self, artifact_id: &Value) -> Result<bool> {
         let pin = self.instance.app(&self.app)?.extension.clone();
-        let artifact_id = candidate["artifact_id"]
+        let artifact_id = artifact_id
             .as_str()
             .filter(|id| instance_source::lower_hex(id, 64))
             .context("invalid release artifact")?
             .to_owned();
         let uri = extension::uri(&self.instance.bucket, &self.app, &artifact_id);
-        if let Some((bytes, _)) = self.store.read(&uri)? {
-            extension::check(
-                &record::decode(&bytes)?,
-                &self.app,
-                &artifact_id,
-                pin.as_ref(),
-            )?;
-            return Ok(true);
-        }
-        let archive = match archive {
-            Some(path) => path.to_owned(),
-            None => match self.ci_archive(&candidate["ci_artifact"])? {
-                Some(path) => path,
-                None => return Ok(false),
-            },
+        let Some((bytes, _)) = self.store.read(&uri)? else {
+            return Ok(false);
         };
+        extension::check(
+            &record::decode(&bytes)?,
+            &self.app,
+            &artifact_id,
+            pin.as_ref(),
+        )?;
+        Ok(true)
+    }
+
+    /// The downloaded checked artifact serves a release of the extension
+    /// day2.json pins for the app now, or nothing when it pins none. Unless its
+    /// record says so already, `collect` records it once the build host's
+    /// admission has accepted the artifact.
+    fn check_extension(&mut self, proof: &Value) -> Result<()> {
+        let receipt = &proof["receipt"];
+        if self.recorded(&receipt["artifact_id"])? {
+            return Ok(());
+        }
+        let pin = self.instance.app(&self.app)?.extension.clone();
         let work = self.work()?;
-        let downloads = extension::served(&archive, &candidate["ci_artifact"]["receipt"], &work)?;
+        let downloads = extension::served(&work.join("ci-artifact.tar.gz"), receipt, &work)?;
+        let artifact_id = receipt["artifact_id"]
+            .as_str()
+            .context("invalid release artifact")?
+            .to_owned();
         day2::chrome_extension::promoted(pin.as_ref(), &downloads).with_context(|| {
             format!(
                 "artifact {artifact_id} does not serve the release of the extension day2.json pins for {}",
                 self.app
             )
         })?;
-        let value = extension::checked(&self.app, &artifact_id, pin.as_ref());
+        self.unrecorded = Some(artifact_id);
+        Ok(())
+    }
+
+    /// Record the extension check of an artifact the build host admitted. A
+    /// concurrent build may have recorded it first; that record must agree.
+    fn record_extension(&mut self, artifact_id: &str) -> Result<()> {
+        let pin = self.instance.app(&self.app)?.extension.clone();
+        let uri = extension::uri(&self.instance.bucket, &self.app, artifact_id);
+        let value = extension::checked(&self.app, artifact_id, pin.as_ref());
         if let Err(error) = self.write_record(&uri, &value, "0") {
-            // Another build recorded the same check first; its record must agree.
             let Some((bytes, _)) = self.store.read(&uri)? else {
                 return Err(error);
             };
             extension::check(
                 &record::decode(&bytes)?,
                 &self.app,
-                &artifact_id,
+                artifact_id,
                 pin.as_ref(),
             )?;
         }
-        Ok(true)
-    }
-
-    /// The checked archive app CI still holds for a candidate's run, at the
-    /// generation its provenance records, written into the work directory; none
-    /// for provenance from before app CI, or once app CI's lifecycle deleted it.
-    fn ci_archive(&mut self, provenance: &Value) -> Result<Option<PathBuf>> {
-        let Some(names) = &self.instance.app_ci else {
-            return Ok(None);
-        };
-        if instance_source::int(&provenance["version"]) != Some(instance_source::app_ci::VERSION) {
-            return Ok(None);
-        }
-        let bucket = names
-            .buckets
-            .iter()
-            .find(|bucket| bucket.id == self.app)
-            .map(|bucket| bucket.bucket.clone())
-            .context("the app's CI results bucket")?;
-        let object = &provenance["objects"]["artifact"];
-        let name = object["uri"]
-            .as_str()
-            .and_then(|uri| uri.strip_prefix(&format!("gs://{bucket}/")))
-            .context("the candidate's artifact is not in the app's CI results bucket")?
-            .to_owned();
-        let generation = object["generation"]
-            .as_str()
-            .context("invalid app CI object provenance")?
-            .to_owned();
-        let expected: BlobIdentity =
-            serde_json::from_value(provenance["receipt"]["archive"].clone())
-                .context("invalid app CI receipt fields")?;
-        let storage = &mut self.source.as_mut().context("source effects")?.storage;
-        match storage.object(&bucket, &name, None)? {
-            Some(stored) if stored.generation == generation && stored.size == expected.bytes => {}
-            _ => return Ok(None),
-        }
-        let data = storage.media(&bucket, &name, &generation, expected.bytes, None)?;
-        let path = self.work()?.join("promoted-artifact.tar.gz");
-        instance_source::write_new(&path, &data)?;
-        Ok(Some(path))
+        Ok(())
     }
 
     /// The binding's release manifest and native evidence through the release
@@ -1262,6 +1239,13 @@ impl Job {
         let log = self.log_uri(&commit)?;
         result["build_log"] = json!(log);
         record::check(&result, &self.app, &self.instance.scope())?;
+        if let Some(artifact_id) = self.unrecorded.take() {
+            ensure!(
+                result["artifact_id"] == artifact_id,
+                "builder admitted another artifact than the one checked"
+            );
+            self.record_extension(&artifact_id)?;
+        }
         self.store.put(&work.join("build.log"), &log)?;
         if !self.keep_inputs {
             let uri = record::inputs_uri(&self.instance.bucket, &self.app, self.digest()?, &inputs);

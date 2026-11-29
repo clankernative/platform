@@ -1,17 +1,23 @@
-//! A candidate's public downloads against day2.json's extension pin
+//! A new selection's public downloads against day2.json's extension pin
 //! (docs/CHROME-EXTENSIONS.md, "Deploys"). App CI checks a release against the
 //! pin its workflow carried when it ran; the pin can change afterwards with no
-//! app commit, and a deploy can take an artifact checked long before. So every
-//! build checks that the artifact it answers with serves a release of the
+//! app commit, and a build can answer with a candidate built long before. So
+//! every answer of `instance candidate build` must serve a release of the
 //! extension day2.json pins for the app now, or nothing when it pins none
 //! (`day2::chrome_extension::promoted`).
 //!
-//! The first check of an artifact reads its checked archive: the one this build
-//! downloaded, else the one app CI still holds for the candidate's run. Its
-//! outcome is recorded once, under the artifact's ID, with the pin it passed
+//! A native build checks the checked artifact it downloaded, before the build
+//! host is used, and records the outcome once the build host's admission has
+//! accepted that artifact: under the artifact's ID, with the pin it passed
 //! against. A release passes against exactly one pin (its signer is the ID and
-//! it names the update URL), so a later build only compares that record with
-//! the current pin and needs no archive.
+//! it names the update URL), so a stored or cached candidate is answered only
+//! when its artifact's record names the current pin. Without a record it is
+//! never answered: a cached result is built again from this commit's checked
+//! artifact, and a stored candidate is refused.
+//!
+//! The record vouches for what `promoted` accepted when it was written. The
+//! check's version is part of its path, so a change to what `promoted` accepts
+//! bumps [`VERSION`] and every artifact is checked again.
 use crate::instance_candidate::{native, read_bounded, record};
 use crate::instance_source::{ARTIFACT_LIMIT, object_with};
 use anyhow::{Context, Result, ensure};
@@ -20,11 +26,14 @@ use day2::public_downloads::{self, Catalog};
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// `gs://<bucket>/day2/app-releases/<app>/extensions/<artifact ID>.json`: the
-/// pin the artifact's downloads were checked against.
+/// The extension check's version, in each record and its path.
+pub const VERSION: u64 = 1;
+
+/// `gs://<bucket>/day2/app-releases/<app>/extensions/v<version>/<artifact
+/// ID>.json`: the pin the artifact's downloads passed against.
 pub fn uri(bucket: &str, app: &str, artifact_id: &str) -> String {
     format!(
-        "{}/{app}/extensions/{artifact_id}.json",
+        "{}/{app}/extensions/v{VERSION}/{artifact_id}.json",
         record::state(bucket)
     )
 }
@@ -32,7 +41,7 @@ pub fn uri(bucket: &str, app: &str, artifact_id: &str) -> String {
 /// The record of a passed check: the app, the artifact and the pin, which is
 /// null when the app has none.
 pub fn checked(app: &str, artifact_id: &str, pin: Option<&Binding>) -> Value {
-    json!({"version": 1, "app": app, "artifact_id": artifact_id, "extension": pin})
+    json!({"version": VERSION, "app": app, "artifact_id": artifact_id, "extension": pin})
 }
 
 /// A stored record must be this app's and artifact's, checked against the pin
@@ -40,7 +49,7 @@ pub fn checked(app: &str, artifact_id: &str, pin: Option<&Binding>) -> Value {
 pub fn check(value: &Value, app: &str, artifact_id: &str, pin: Option<&Binding>) -> Result<()> {
     ensure!(
         object_with(value, &["version", "app", "artifact_id", "extension"])
-            && value["version"] == 1
+            && value["version"] == VERSION
             && value["app"] == app
             && value["artifact_id"] == artifact_id,
         "invalid extension check record for artifact {artifact_id}"

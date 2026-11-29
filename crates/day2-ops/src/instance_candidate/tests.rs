@@ -186,7 +186,7 @@ fn checked_artifact() -> Vec<u8> {
 
 /// Where a build records the pin the synthetic artifact's downloads were checked against.
 fn extension_uri() -> String {
-    format!("gs://{BUCKET}/day2/app-releases/links/extensions/{ARTIFACT}.json")
+    format!("gs://{BUCKET}/day2/app-releases/links/extensions/v1/{ARTIFACT}.json")
 }
 
 fn hex(index: u64) -> String {
@@ -199,6 +199,8 @@ struct StoreWorld {
     objects: BTreeMap<String, (Vec<u8>, u64)>,
     calls: Vec<String>,
     denied: bool,
+    /// An object another writer creates at this URI just before this one's write.
+    racing: Option<(String, Vec<u8>)>,
 }
 
 #[derive(Clone, Default)]
@@ -224,6 +226,10 @@ impl tools::Store for FakeStore {
         world
             .calls
             .push(format!("write {uri} from {name} if {generation}"));
+        if world.racing.as_ref().is_some_and(|(at, _)| at == uri) {
+            let (at, bytes) = world.racing.take().unwrap();
+            world.objects.insert(at, (bytes, 1));
+        }
         let current = world
             .objects
             .get(uri)
@@ -3490,62 +3496,119 @@ fn a_build_answers_only_with_an_artifact_serving_the_release_day2_json_pins() ->
 }
 
 #[test]
-fn a_candidate_built_before_the_extension_check_is_checked_once_from_app_ci() -> Result<()> {
+fn a_candidate_without_an_extension_record_is_never_answered_unchecked() -> Result<()> {
     let mut world = app_ci_world_serving(artifact_serving(&links_release()));
     world.pin = Some(links_pin());
     world.build(COMMIT, "candidate.json")?;
     let recorded = world.object(&extension_uri()).unwrap();
-    let artifact = format!(
-        "{}/{}-4/41/2/artifact.tar.gz",
-        &world.sdk()[7..],
-        &world.inputs[7..]
-    );
-    let held = ("exampleco-tools-links-ci".to_owned(), artifact);
+    let inputs = world.uri("checked-inputs", &format!("{}.json", &world.inputs[7..]));
+    let cached = world.object(&inputs).unwrap();
+    let candidates = world.uri("candidates", &format!("{COMMIT}.json"));
 
-    // Without a record, a stored candidate is checked from the archive app CI still holds, and recorded.
+    // A stored candidate whose artifact has no record (one built before the check) is refused.
     world.store.0.borrow_mut().objects.remove(&extension_uri());
-    let (receipt, _) = world.build(COMMIT, "stored.json")?;
-    assert_eq!(receipt["outcome"], "stored");
-    assert_eq!(world.object(&extension_uri()).unwrap(), recorded);
-    let reads = world.fake.0.borrow().reads.clone();
+    let reads = world.fake.0.borrow().reads.len();
     assert_eq!(
-        reads.last().unwrap(),
-        &(held.0.clone(), held.1.clone(), Some("1".into()))
-    );
-
-    // Once app CI's lifecycle deleted it, the stored candidate cannot be checked and is refused.
-    world.store.0.borrow_mut().objects.remove(&extension_uri());
-    let removed = world.fake.0.borrow_mut().stored.remove(&held).unwrap();
-    assert_eq!(
-        error(world.build(COMMIT, "unchecked.json")),
+        error(world.build(COMMIT, "stored.json")),
         format!(
-            "the stored candidate for {COMMIT} was never checked against the extension day2.json pins for links, \
-             and app CI no longer holds its artifact; push a new commit to main"
+            "the stored candidate for {COMMIT} was built before its artifact was checked against the extension \
+             day2.json pins for links; push a new commit to main"
         )
     );
+    assert_eq!(
+        world.fake.0.borrow().reads.len(),
+        reads,
+        "nothing is read from app CI"
+    );
 
-    // A cached result in that state is kept but not reused: this commit's own checked artifact is built.
-    world.fake.0.borrow_mut().stored.insert(held, removed);
-    let inputs = world.uri("checked-inputs", &format!("{}.json", &world.inputs[7..]));
-    let mut cached: Value = serde_json::from_slice(&world.object(&inputs).unwrap())?;
-    cached["ci_artifact"]["objects"]["artifact"]["generation"] = json!("7");
-    let cached = record::encode(&cached)?;
-    world
-        .store
-        .0
-        .borrow_mut()
-        .objects
-        .insert(inputs.clone(), (cached.clone(), 2));
-    world
-        .store
-        .0
-        .borrow_mut()
-        .objects
-        .remove(&world.uri("candidates", &format!("{COMMIT}.json")));
+    // A cached result in that state is kept but not reused: this commit's own checked artifact is checked and built,
+    // and only then recorded.
+    world.store.0.borrow_mut().objects.remove(&candidates);
     let (receipt, steps) = world.build(COMMIT, "rebuilt.json")?;
     assert_eq!(receipt["outcome"], "built");
     assert!(steps.contains(&"native".to_owned()) && !steps.contains(&"reuse".to_owned()));
     assert_eq!(world.object(&inputs).unwrap(), cached);
     assert_eq!(world.object(&extension_uri()).unwrap(), recorded);
+
+    // With its record, the cached result is reused at another commit.
+    world.fake.route(
+        &format!("{SERVER}/api/v1/repos/tools/links/archive/{OTHER}.tar.gz"),
+        vec![bytes(world.archive.clone())],
+    );
+    let (receipt, _) = world.build(OTHER, "other.json")?;
+    assert_eq!(receipt["outcome"], "reused");
+
+    // The same holds without forge.oidc.
+    let legacy = World::new();
+    legacy.build(COMMIT, "candidate.json")?;
+    legacy.store.0.borrow_mut().objects.remove(&extension_uri());
+    assert!(
+        error(legacy.build(COMMIT, "stored.json"))
+            .contains("was built before its artifact was checked")
+    );
+    Ok(())
+}
+
+#[test]
+fn an_extension_record_is_written_once_and_must_agree() -> Result<()> {
+    // Another build recorded the same check first: its record is accepted.
+    let world = World::new();
+    let agreeing = record::encode(&extension::checked("links", ARTIFACT, None))?;
+    world.store.0.borrow_mut().racing = Some((extension_uri(), agreeing.clone()));
+    let (receipt, _) = world.build(COMMIT, "candidate.json")?;
+    assert_eq!(receipt["outcome"], "built");
+    assert_eq!(world.object(&extension_uri()).unwrap(), agreeing);
+
+    // One that names another pin is a refusal, and no candidate is recorded.
+    let world = World::new();
+    let other = record::encode(&extension::checked("links", ARTIFACT, Some(&links_pin())))?;
+    world.store.0.borrow_mut().racing = Some((extension_uri(), other));
+    assert!(error(world.build(COMMIT, "candidate.json")).contains("another extension"));
+    assert!(
+        world
+            .object(&world.uri("candidates", &format!("{COMMIT}.json")))
+            .is_none()
+    );
+
+    // A record is exactly this app's and artifact's, at this check's version.
+    let pin = links_pin();
+    let good = extension::checked("links", ARTIFACT, Some(&pin));
+    extension::check(&good, "links", ARTIFACT, Some(&pin))?;
+    let mut extra = good.clone();
+    extra["by"] = json!("someone");
+    let mut version = good.clone();
+    version["version"] = json!(2);
+    let unpinned = extension::checked("links", ARTIFACT, None);
+    for (value, app, artifact) in [
+        (&extra, "links", ARTIFACT),
+        (&version, "links", ARTIFACT),
+        (&good, "notes", ARTIFACT),
+        (&good, "links", IMAGE_DIGEST),
+    ] {
+        assert!(
+            error(extension::check(value, app, artifact, Some(&pin)))
+                .starts_with("invalid extension check record"),
+            "{value}"
+        );
+    }
+    assert!(
+        error(extension::check(&unpinned, "links", ARTIFACT, Some(&pin)))
+            .contains("another extension")
+    );
+    assert!(error(extension::check(&good, "links", ARTIFACT, None)).contains("it now pins none"));
+    Ok(())
+}
+
+#[test]
+fn a_request_always_names_each_apps_extension_pin() -> Result<()> {
+    let world = World::new();
+    let mut request = world.request(Mode::Build, COMMIT, "candidate.json");
+    assert_eq!(request["instance"]["apps"][0]["extension"], Value::Null);
+    request["instance"]["apps"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("extension");
+    let message = error(world.session_with(Mode::Build, &request, true));
+    assert!(message.contains("missing field `extension`"), "{message}");
     Ok(())
 }
