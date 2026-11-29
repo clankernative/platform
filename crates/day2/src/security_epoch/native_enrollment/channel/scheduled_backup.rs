@@ -1289,8 +1289,7 @@ impl AdmittedScheduledBackupRequest {
             stage.refuse_serving();
             original.refuse();
         }
-        let result = finish_checked(requested, posts);
-        result
+        finish_checked(requested, posts)
     }
 
     /// Source-action comparison DATA from THIS retained, checked Submit and
