@@ -613,7 +613,9 @@ fn ci_reuse_effects(lookup: bool, replies: &[(&str, Value)]) -> Result<Vec<Strin
                     effects.push(name.clone());
                     let custody = [
                         "candidate",
+                        "marker",
                         "source",
+                        "tree",
                         "receipt",
                         "artifact",
                         "download",
@@ -636,15 +638,31 @@ fn ci_reuse_effects(lookup: bool, replies: &[(&str, Value)]) -> Result<Vec<Strin
 
 #[test]
 fn ci_reuse_takes_each_stored_attempt_through_custody_in_order() -> Result<()> {
-    let listed = |count: u64| {
-        json!({"missed": false, "candidates": (1..=count)
-            .map(|run| json!({"run": 50 - run, "attempt": 1})).collect::<Vec<_>>()})
+    // The main lane's listing and attempts first, then, only once every main
+    // attempt was refused, the pull request lane's: the recipe takes each
+    // through its lane's custody steps, a pull request run's reading its
+    // marker after its run and binding its head's whole tree after its
+    // source.
+    let listed = |lane: &str, runs: &[u64]| {
+        json!({"missed": false, "candidates": runs.iter()
+            .map(|run| json!({"lane": lane, "run": run, "attempt": 1}))
+            .collect::<Vec<_>>()})
     };
     let custody = |missed: bool, refused: bool| json!({"missed": missed, "refused": refused});
     let lookup = ["ci-reuse-prepare", "run", "mint", "exchange", "list"];
-    let examined = [
+    let main = [
         "candidate",
         "source",
+        "receipt",
+        "artifact",
+        "download",
+        "attempt",
+    ];
+    let pulled = [
+        "candidate",
+        "marker",
+        "source",
+        "tree",
         "receipt",
         "artifact",
         "download",
@@ -655,31 +673,50 @@ fn ci_reuse_takes_each_stored_attempt_through_custody_in_order() -> Result<()> {
         ci_reuse_effects(false, &[])?,
         ["ci-reuse-prepare", "result"]
     );
-    // Newest first: the first attempt's receipt is refused, the second passes
-    // every custody step and is accepted.
+    // A main attempt accepted: the pull request lane is never listed.
+    assert_eq!(
+        ci_reuse_effects(true, &[("list", listed("main", &[49]))])?,
+        [&lookup[..], &main, &["result"]].concat()
+    );
+    // The main attempt's receipt refused: the pull request lane is listed
+    // next, and its attempt passes every custody step and is accepted.
     assert_eq!(
         ci_reuse_effects(
             true,
-            &[("list", listed(3)), ("receipt", custody(false, true))]
+            &[
+                ("list", listed("main", &[49])),
+                ("receipt", custody(false, true)),
+                ("list", listed("pull_request", &[48]))
+            ]
         )?,
         [
             &lookup[..],
             &["candidate", "source", "receipt"],
-            &examined,
+            &["list"],
+            &pulled,
             &["result"]
         ]
         .concat()
     );
-    // Its commit's source refuses an attempt before its receipt is read.
+    // An empty main lane: the pull request lane at once. Its marker refuses
+    // one attempt before any archive is read, its tree another before any of
+    // its objects.
     assert_eq!(
         ci_reuse_effects(
             true,
-            &[("list", listed(2)), ("source", custody(false, true))]
+            &[
+                ("list", listed("main", &[])),
+                ("list", listed("pull_request", &[48, 47, 46])),
+                ("marker", custody(false, true)),
+                ("tree", custody(false, true))
+            ]
         )?,
         [
             &lookup[..],
-            &["candidate", "source"],
-            &examined,
+            &["list"],
+            &["candidate", "marker"],
+            &["candidate", "marker", "source", "tree"],
+            &pulled,
             &["result"]
         ]
         .concat()
@@ -697,7 +734,10 @@ fn ci_reuse_takes_each_stored_attempt_through_custody_in_order() -> Result<()> {
     assert_eq!(
         ci_reuse_effects(
             true,
-            &[("list", listed(2)), ("download", custody(true, false))]
+            &[
+                ("list", listed("main", &[49])),
+                ("download", custody(true, false))
+            ]
         )?,
         [
             &lookup[..],
@@ -710,15 +750,22 @@ fn ci_reuse_takes_each_stored_attempt_through_custody_in_order() -> Result<()> {
     assert_eq!(
         ci_reuse_effects(
             true,
-            &[("list", listed(1)), ("candidate", custody(true, true))]
+            &[
+                ("list", listed("main", &[49])),
+                ("candidate", custody(true, true))
+            ]
         )?,
         [&lookup[..], &["candidate"], &["result"]].concat()
     );
+    // A listing that names an attempt of another lane than the one listed is
+    // refused.
+    assert!(ci_reuse_effects(true, &[("list", listed("pull_request", &[48]))]).is_err());
     Ok(())
 }
 
-/// The steps `day2 ci store`'s recipe requests when the plan has `artifact`.
-fn ci_store_effects(artifact: bool) -> Result<Vec<String>> {
+/// The steps `day2 ci store`'s recipe requests for a plan with `marker` and
+/// `artifact`.
+fn ci_store_effects(marker: bool, artifact: bool) -> Result<Vec<String>> {
     let mut effects = Vec::new();
     automation::run(
         &automation::runner()?,
@@ -729,7 +776,7 @@ fn ci_store_effects(artifact: bool) -> Result<Vec<String>> {
                 "ci-store-prepare" => {
                     assert_eq!(input, json!({"request": "/work/request.json"}));
                     effects.push(request.action.clone());
-                    Ok(json!({"artifact": artifact}))
+                    Ok(json!({"marker": marker, "artifact": artifact}))
                 }
                 "ci-store-step" => {
                     effects.push(input["name"].as_str().unwrap_or_default().to_owned());
@@ -743,9 +790,10 @@ fn ci_store_effects(artifact: bool) -> Result<Vec<String>> {
 }
 
 #[test]
-fn ci_store_mints_and_uploads_only_an_artifact_and_its_receipt_last() -> Result<()> {
+fn ci_store_claims_a_pull_request_runs_name_first_and_writes_the_receipt_last() -> Result<()> {
+    // A push run: the artifact, then its receipt.
     assert_eq!(
-        ci_store_effects(true)?,
+        ci_store_effects(false, true)?,
         [
             "ci-store-prepare",
             "mint",
@@ -755,7 +803,28 @@ fn ci_store_mints_and_uploads_only_an_artifact_and_its_receipt_last() -> Result<
             "result"
         ]
     );
-    assert_eq!(ci_store_effects(false)?, ["ci-store-prepare", "result"]);
+    // A pull request run that built: its marker first.
+    assert_eq!(
+        ci_store_effects(true, true)?,
+        [
+            "ci-store-prepare",
+            "mint",
+            "exchange",
+            "marker",
+            "artifact",
+            "receipt",
+            "result"
+        ]
+    );
+    // One that built nothing: its marker alone; one with no key: nothing.
+    assert_eq!(
+        ci_store_effects(true, false)?,
+        ["ci-store-prepare", "mint", "exchange", "marker", "result"]
+    );
+    assert_eq!(
+        ci_store_effects(false, false)?,
+        ["ci-store-prepare", "result"]
+    );
     Ok(())
 }
 

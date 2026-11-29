@@ -11,12 +11,14 @@
   "listed": 2,
   "tried": [
     {
+      "lane": "main",
       "run": 40,
       "attempt": 2,
       "accepted": false,
       "reason": "the stored attempt 2 is not the run's current attempt 3"
     },
     {
+      "lane": "pull_request",
       "run": 39,
       "attempt": 1,
       "accepted": true,
@@ -24,20 +26,21 @@
     }
   ],
   "source": {
+    "lane": "pull_request",
     "run": 39,
     "attempt": 1,
-    "head": "4444444444444444444444444444444444444444",
+    "head": "6666666666666666666666666666666666666666",
     "workflow_commit": "3333333333333333333333333333333333333333",
     "started_at": "2026-11-25T18:00:00Z",
     "completed_at": "2026-11-25T18:20:00Z",
     "bucket": "exampleco-tools-links-ci",
     "receipt": {
-      "name": "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d/abababababababababababababababababababababababababababababababab-6/39/1/receipt.json",
+      "name": "pr/5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d/abababababababababababababababababababababababababababababababab-6/39/1/receipt.json",
       "generation": "1700000000000002",
       "time_created": "2026-11-25T18:15:00.250Z"
     },
     "artifact": {
-      "name": "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d/abababababababababababababababababababababababababababababababab-6/39/1/artifact.tar.gz",
+      "name": "pr/5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d/abababababababababababababababababababababababababababababababab-6/39/1/artifact.tar.gz",
       "generation": "1700000000000001",
       "time_created": "2026-11-25T18:15:00.250Z"
     }

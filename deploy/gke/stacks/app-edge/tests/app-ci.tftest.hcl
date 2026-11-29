@@ -29,6 +29,7 @@ run "app_ci_is_off_without_forge_oidc" {
     condition = (
       length(google_storage_bucket.app_ci) == 0 &&
       length(google_storage_bucket_iam_member.app_ci_store) == 0 &&
+      length(google_storage_bucket_iam_member.app_ci_pull_request_store) == 0 &&
       length(google_storage_bucket_iam_member.app_ci_reader) == 0 &&
       google_storage_bucket.backups.name == "example-tools-example-backups"
     )
@@ -82,6 +83,27 @@ run "results_bucket_is_private_and_short_lived" {
       ])
     )
     error_message = "only the app repository's principal set in the day2-ci pool creates and reads results"
+  }
+
+  # Pull request runs create below pr/ only, under their own attribute, and
+  # read nothing; IAM conditions need the uniform access asserted above.
+  assert {
+    condition = (
+      google_storage_bucket_iam_member.app_ci_pull_request_store[0].bucket == "example-tools-example-ci" &&
+      google_storage_bucket_iam_member.app_ci_pull_request_store[0].role == "roles/storage.objectCreator" &&
+      google_storage_bucket_iam_member.app_ci_pull_request_store[0].member == "principalSet://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/day2-ci/attribute.pull_request_repository_id/245" &&
+      length(google_storage_bucket_iam_member.app_ci_pull_request_store[0].condition) == 1 &&
+      google_storage_bucket_iam_member.app_ci_pull_request_store[0].condition[0].title == "pull-request-results" &&
+      google_storage_bucket_iam_member.app_ci_pull_request_store[0].condition[0].expression == "resource.name.startsWith(\"projects/_/buckets/example-tools-example-ci/objects/pr/\")"
+    )
+    error_message = "the app repository's pull request principal set only creates results, and only below pr/"
+  }
+
+  assert {
+    condition = alltrue([for grant in google_storage_bucket_iam_member.app_ci_store :
+      !strcontains(grant.member, "pull_request_repository_id")
+    ])
+    error_message = "the unconditioned grants never name the pull request principal set"
   }
 
   assert {

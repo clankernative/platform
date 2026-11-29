@@ -15,7 +15,8 @@ import "fixtures/ci-workflow.yml" as golden_workflow : Str
 ## app's extension release against its day2.json pin, which the map also carries. Only fetch and reuse, which run before
 ## any app code, receive the job token, only reuse and store the git-oidc request token, and check, which runs the app's
 ## code, neither. The token reads the app repository's own run records (`actions: read`), which reuse checks an earlier
-## main run's custody against.
+## run's custody against. The provider audience is keyed by the run's event, so store federates a push run on main as
+## the push provider and a pull request run as the pull request provider, which creates results only below `pr/`.
 InstanceCiWorkflow :: [].{
 
 	## Where the rendered file lives in <org>/day2-ci.
@@ -84,9 +85,16 @@ InstanceCiWorkflow :: [].{
 			}
 		}
 		identity = names.ci_workload_identity
-		audience = "https://iam.googleapis.com/projects/${number}/locations/global/workloadIdentityPools/${
-			identity.pool
-		}/providers/${identity.provider}"
+		provider_audience =
+			|provider| "https://iam.googleapis.com/projects/${number}/locations/global/workloadIdentityPools/${
+				identity.pool
+			}/providers/${provider}"
+		# Keyed by the run's event: a push run on main federates as the push provider, a pull request run as the pull
+		# request provider, whose principal creates results only below pr/.
+		audience = {
+			pull_request: provider_audience(identity.pull_request_provider),
+			push: provider_audience(identity.provider),
+		}
 		selected = |id| match given.apps.find_first(|tooling| tooling.id == id) {
 			Ok(tooling) => tooling
 			Err(_) => { id, tooling_image: "", distribution: "" }
@@ -118,12 +126,13 @@ InstanceCiWorkflow :: [].{
 		lookup = |field| "${dollar}{{ fromJSON('${map}')[github.repository]${field} }}"
 		cli = "/workspace/platform/cli/day2"
 		run = "/tmp/day2-ci"
-		# The store inputs, each in its step's own `env:`: store's, and reuse's, which reads the same ones.
+		# The store inputs, each in its step's own `env:`: store's, and reuse's, which reads the same ones. The audience is
+		# the run event's: reuse reads it only on a push run.
 		store_inputs = [
 			"          ACTIONS_ID_TOKEN_REQUEST_URL: ${token_request}&repository=${dollar}{{ github.repository }}",
 			"          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${dollar}{{ secrets.GITHUB_TOKEN }}",
 			"          DAY2_CI_BUCKET: ${lookup(".bucket")}",
-			"          DAY2_CI_AUDIENCE: ${lookup(".audience")}",
+			"          DAY2_CI_AUDIENCE: ${lookup(".audience[github.event_name]")}",
 			"          DAY2_CI_SDK: ${lookup(".sdk")}",
 			"          DAY2_CI_DISTRIBUTION: ${lookup(".distribution")}",
 		]
@@ -178,7 +187,7 @@ InstanceCiWorkflow :: [].{
 						"        env:",
 					])
 					.concat(store_inputs)
-					.concat(["        run: ${cli} ci store ${run}", ""]),
+					.concat(["        run: ${cli} ci store ${run} ${lookup(".cases")}", ""]),
 				"\n",
 			),
 		)
@@ -248,6 +257,19 @@ expect match InstanceSpec.from_json(sample) {
 # The repository map is the only source of each app's image, cases, bucket, audience and SDK; no variable is read.
 expect match rendered(|text| text) {
 	Ok(text) => !text.contains("vars.") and !text.contains("env.") and text.contains("\"tools/home\":{")
+	Err(_) => Bool.False
+}
+
+# Store and reuse take the run event's provider audience: the pull request provider's for a pull request run, the
+# push provider's for main's push run.
+expect match rendered(|text| text) {
+	Ok(text) => {
+		pool =
+			"https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/day2-ci/providers"
+		text.contains("\"audience\":{\"pull_request\":\"${pool}/gitea-pr\",\"push\":\"${pool}/gitea\"}")
+			and text.split_on("[github.repository].audience[github.event_name] }}").len() == 3
+				and !text.contains("[github.repository].audience }}")
+	}
 	Err(_) => Bool.False
 }
 

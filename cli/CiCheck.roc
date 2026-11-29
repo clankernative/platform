@@ -20,10 +20,10 @@ CiCheck :: [].{
 	}
 
 	## The host's report (crates/day2-ops/src/ci_check.rs `Report`): what the CLI prints. The host owns the shape;
-	## cli/fixtures/ci-check-report.json pins it for both sides. A lane that did not run reports null. `artifact` says what
-	## became of the artifact: `not_built`, `routed` (a routed run skipped a lane), `no_sdk_identity`, `written` or
-	## `reused` (an earlier main run's result, verified again instead of built); the output directory and its receipt
-	## exist only once written or reused. `reuse` is `ci reuse`'s record when `--reuse` named one.
+	## cli/fixtures/ci-check-report.json pins it for both sides. A lane that did not run reports null; a run that builds
+	## runs every lane. `artifact` says what became of the artifact: `not_built`, `no_sdk_identity`, `written` or `reused`
+	## (an earlier run's result, main's or a pull request's, verified again instead of built); the output directory and
+	## its receipt exist only once written or reused. `reuse` is `ci reuse`'s record when `--reuse` named one.
 	Outcome : {
 		format : U64,
 		lanes : List(Str),
@@ -62,7 +62,7 @@ CiCheck :: [].{
 		parsed = Json.parse(text)
 		decoded = parsed.map_err(|_| InvalidReport)?
 		written = ["written", "reused"].contains(decoded.artifact)
-		known = ["not_built", "routed", "no_sdk_identity", "written", "reused"].contains(decoded.artifact)
+		known = ["not_built", "no_sdk_identity", "written", "reused"].contains(decoded.artifact)
 		recorded = match decoded.reuse {
 			Ok(record) => record.reused
 			Err(Null) => Bool.False
@@ -128,7 +128,8 @@ expect match CiCheck.report(golden_report) {
 	Err(_) => Bool.False
 }
 
-# A report in another format, or with a receipt but no output directory, is refused.
+# A report in another format, or with a receipt but no output directory, is refused, and a run that builds runs every
+# lane, so no artifact is ever only routed.
 expect CiCheck.report(golden_report.replace_first("\"format\": 1", "\"format\": 2")).is_err()
 expect CiCheck.report(golden_report.replace_first("\"output\": \"/work/ci\"", "\"output\": null")).is_err()
 expect CiCheck.report(golden_report.replace_first("\"artifact\": \"written\"", "\"artifact\": \"routed\"")).is_err()
@@ -149,11 +150,11 @@ expect Cli.parse(["instance", "check", "dir", "--reuse", "/work/ci/reuse"]).is_e
 
 # A reused artifact decodes only with the record of the result it reused.
 reused_record =
-	\\{"format": 1, "reused": true, "reason": null, "source": {"run": 39, "attempt": 1,
+	\\{"format": 1, "reused": true, "reason": null, "source": {"lane": "pull_request", "run": 39, "attempt": 1,
 	\\"head": "4444444444444444444444444444444444444444", "workflow_commit": "3333333333333333333333333333333333333333",
 	\\"started_at": "2026-11-25T18:00:00Z", "completed_at": "2026-11-25T18:20:00Z", "bucket": "exampleco-tools-links-ci",
-	\\"receipt": {"name": "a/b-4/39/1/receipt.json", "generation": "2", "time_created": "2026-11-25T18:15:00Z"},
-	\\"artifact": {"name": "a/b-4/39/1/artifact.tar.gz", "generation": "1", "time_created": "2026-11-25T18:15:00Z"}}}
+	\\"receipt": {"name": "pr/a/b-4/39/1/receipt.json", "generation": "2", "time_created": "2026-11-25T18:15:00Z"},
+	\\"artifact": {"name": "pr/a/b-4/39/1/artifact.tar.gz", "generation": "1", "time_created": "2026-11-25T18:15:00Z"}}}
 
 reused_report = golden_report
 	.replace_first("\"artifact\": \"written\"", "\"artifact\": \"reused\"")
@@ -161,7 +162,9 @@ reused_report = golden_report
 
 expect match CiCheck.report(reused_report) {
 	Ok(decoded) => match decoded.outcome.reuse {
-		Ok(record) => record.reused and record.source.map_ok(|source| source.run) == Ok(39)
+		Ok(record) => record.reused
+			and record.source.map_ok(|source| (source.lane, source.run))
+				== Ok(("pull_request", 39))
 		Err(_) => Bool.False
 	}
 	Err(_) => Bool.False

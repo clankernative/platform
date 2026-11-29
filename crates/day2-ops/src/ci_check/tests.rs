@@ -721,24 +721,61 @@ fn only_a_complete_run_on_a_qualified_sdk_writes_an_artifact() -> Result<()> {
         ("no_sdk_identity", &None, &None)
     );
     assert!(!work.path().join("out").exists());
-    // A routed run that skipped a lane is only a gate.
+    // A pull request's change that selects only the native lane builds, so
+    // every lane runs and the run writes exactly what a push run of the same
+    // head writes: the receipt records nothing of the base.
     let base = repository();
     write(
         head.path(),
         "app/domain/Rules.roc",
         b"Rules :: [].{ a = 1 }\n",
     );
+    let pushed = tempfile::tempdir()?;
+    let mut checked = built(head.path(), None, pushed.path(), Some(sdk.clone()))?;
+    assert_eq!(checked.step("artifact")?["artifact"], "written");
+    let push: Report = serde_json::from_value(checked.step("result")?)?;
     let work = tempfile::tempdir()?;
     let mut checked = built(head.path(), Some(base.path()), work.path(), Some(sdk))?;
-    assert_eq!(checked.step("artifact")?["artifact"], "routed");
+    assert_eq!(checked.step("artifact")?["artifact"], "written");
     let report: Report = serde_json::from_value(checked.step("result")?)?;
     assert_eq!(
         (
             report.artifact.as_str(),
-            report.lanes.as_slice(),
-            &report.receipt
+            report.base,
+            report.lanes.as_slice()
         ),
-        ("routed", ["native".to_owned()].as_slice(), &None)
+        ("written", true, ALL.map(str::to_owned).as_slice())
+    );
+    // The reasons still say what the change itself selected.
+    assert_eq!(
+        report
+            .reasons
+            .iter()
+            .map(|reason| (reason.path.as_str(), reason.lanes.as_slice()))
+            .collect::<Vec<_>>(),
+        [("app/domain/Rules.roc", ["native".to_owned()].as_slice())]
+    );
+    assert!(report.receipt.is_some());
+    assert_eq!(report.receipt, push.receipt);
+    for file in ["receipt.json", "app.tar.gz"] {
+        assert_eq!(
+            fs::read(work.path().join("out").join(file))?,
+            fs::read(pushed.path().join("out").join(file))?,
+            "{file}"
+        );
+    }
+    // A change that selects no native lane builds nothing, so it writes
+    // nothing to store.
+    let docs = repository();
+    write(docs.path(), "README.md", b"# Changed\n");
+    let work = tempfile::tempdir()?;
+    let mut checked = session(docs.path(), Some(base.path()), work.path())?;
+    assert_eq!(checked.step("route")?["native"], false);
+    assert!(checked.step("artifact").is_err(), "no native lane");
+    let report: Report = serde_json::from_value(checked.step("result")?)?;
+    assert_eq!(
+        (report.artifact.as_str(), &report.receipt),
+        ("not_built", &None)
     );
     assert!(!work.path().join("out").exists());
     Ok(())
@@ -826,6 +863,7 @@ fn reuse_hit(
         reused: true,
         reason: None,
         source: Some(Source {
+            lane: crate::instance_source::app_ci::Lane::Main,
             run: 40,
             attempt: 1,
             head: "1".repeat(40),
@@ -1005,6 +1043,23 @@ fn a_reused_result_that_fails_verification_is_a_refusal_not_a_rebuild() -> Resul
             "{expected}: {error}"
         );
     }
+    // A pull request run's result is verified the same way; a record whose
+    // lane is not its objects' is not ci reuse's.
+    let relane = |names: bool| {
+        move |reuse: &Path, _: &Receipt| {
+            let path = reuse.join("reuse.json");
+            let mut text = fs::read_to_string(&path)
+                .unwrap()
+                .replace("\"lane\": \"main\"", "\"lane\": \"pull_request\"");
+            if names {
+                text = text.replace("\"name\": \"", "\"name\": \"pr/");
+            }
+            fs::write(path, text).unwrap();
+        }
+    };
+    assert_eq!(refused(&relane(true), Some(sdk.clone())), "");
+    let error = refused(&relane(false), Some(sdk.clone()));
+    assert!(error.contains("invalid CI reuse record"), "{error}");
     // Only the SDK's precompiled tooling, whose identity the receipt names,
     // verifies a reused result.
     assert!(refused(&|_, _| {}, None).contains("no SDK identity"));

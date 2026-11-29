@@ -1,10 +1,14 @@
 # App CI's results (docs/INSTANCE.md, "App CI"): the bucket the required org
 # workflow's store step writes this app's checked artifact and receipt to, for
-# each push to main of the app's repository.
+# each push to main of the app's repository, and below pr/ for each of its
+# pull request runs that built.
 #
 # Only runs of the app's own repository, federated through the instance's
-# day2-ci pool (project root), may create and read objects here; the apply
-# identity reads them when it builds candidates. Nothing else is granted here.
+# day2-ci pool (project root), may create objects here: push runs on main
+# anywhere, and read them too; pull request runs only below pr/, through an
+# IAM condition on the object name, which the bucket's uniform bucket-level
+# access makes possible. The apply identity reads objects when it builds
+# candidates; a deploy never names one below pr/. Nothing else is granted here.
 # Uploads are write-once and no grant here overwrites or deletes an object;
 # lifecycle deletes each one 30 days after it was written. No versioning and no
 # soft delete keep a deleted object.
@@ -14,8 +18,11 @@
 # another project to take while a build may still read it.
 
 locals {
-  # The project root's derived pool, day2-ci; one principal set per repository id.
-  app_ci_store_member = var.app_ci_forge == null ? "" : "principalSet://iam.googleapis.com/projects/${var.project_number}/locations/global/workloadIdentityPools/day2-ci/attribute.repository_id/${var.app_ci_forge.repository_id}"
+  # The project root's derived pool, day2-ci; one principal set per repository
+  # id and provider: the push provider maps attribute.repository_id, the pull
+  # request provider attribute.pull_request_repository_id.
+  app_ci_store_member        = var.app_ci_forge == null ? "" : "principalSet://iam.googleapis.com/projects/${var.project_number}/locations/global/workloadIdentityPools/day2-ci/attribute.repository_id/${var.app_ci_forge.repository_id}"
+  app_ci_pull_request_member = var.app_ci_forge == null ? "" : "principalSet://iam.googleapis.com/projects/${var.project_number}/locations/global/workloadIdentityPools/day2-ci/attribute.pull_request_repository_id/${var.app_ci_forge.repository_id}"
 }
 
 resource "google_storage_bucket" "app_ci" {
@@ -66,6 +73,23 @@ resource "google_storage_bucket_iam_member" "app_ci_store" {
   bucket = google_storage_bucket.app_ci[0].name
   role   = each.value
   member = local.app_ci_store_member
+}
+
+# A pull request run's store step creates its objects below pr/ only, and reads
+# nothing: an upload's reply describes the object it created. Main's push run
+# reads pr/ with its own objectViewer grant above.
+resource "google_storage_bucket_iam_member" "app_ci_pull_request_store" {
+  count = var.app_ci == null ? 0 : 1
+
+  bucket = google_storage_bucket.app_ci[0].name
+  role   = "roles/storage.objectCreator"
+  member = local.app_ci_pull_request_member
+
+  condition {
+    title       = "pull-request-results"
+    description = "Pull request runs create results only below pr/."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.app_ci[0].name}/objects/pr/\")"
+  }
 }
 
 resource "google_storage_bucket_iam_member" "app_ci_reader" {

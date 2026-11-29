@@ -1,17 +1,43 @@
-//! `day2 ci store DIRECTORY`: the last step of the org-scoped app CI
+//! `day2 ci store DIRECTORY CASES`: the last step of the org-scoped app CI
 //! workflow. After `day2 ci fetch DIRECTORY` and `day2 ci check
 //! DIRECTORY/head [DIRECTORY/base] CASES DIRECTORY/out`, it stores the
-//! checked artifact and its receipt, write-once, in the app's CI bucket:
+//! checked artifact and its receipt, write-once, in the app's CI bucket, in
+//! the run's lane ([`Lane`]):
 //!
 //! `gs://<project>-<app>-ci/<sdk>/<source inputs>-<cases>/<run>/<attempt>/`
+//! for a push run on main, and
+//! `gs://<project>-<app>-ci/pr/<sdk>/<source inputs>-<cases>/<run>/<attempt>/`
+//! for a pull request run,
 //!
 //! with `artifact.tar.gz` first and `receipt.json`, the commit marker, last.
-//! `<sdk>` is the hex of the app's selected SDK release manifest digest and
-//! `<source inputs>` the hex of the receipt's source inputs.
+//! `<sdk>` is the hex of the app's selected SDK release manifest digest,
+//! `<source inputs>` the hex of the fetched head `app/`'s source inputs and
+//! `<cases>` CASES, the instance's verification cases, which a receipt must
+//! name.
 //!
-//! - **Nothing to store.** A routed pull request run writes no artifact: the
-//!   command says so and succeeds without reading any store input. A push run
-//!   checks every lane, so it must have one.
+//! - **The run marker.** Every pull request run that reaches this step with a
+//!   key (its head tree has `app/`) first creates `run.json` under its own
+//!   `<run>/<attempt>/`, create-only and with the same metadata, whose body is
+//!   exactly `{"format":1,"built":true}` when it stores an artifact and
+//!   `{"format":1,"built":false}` when it built nothing. `ci reuse` takes a
+//!   pull request result only beside a `built: true` marker. The pull request
+//!   principal is the repository's, so any pull request run's token can create
+//!   names under another run's prefix; the marker makes every successful run
+//!   claim its own: either its create-only writes took every name, or one of
+//!   them collided with a name created first and the run failed. Main's lane
+//!   needs none: only main's own push runs write there, and each must store.
+//! - **Nothing to store.** A pull request run whose change selects no native
+//!   lane builds nothing, so check writes no artifact: only its marker is
+//!   stored. One whose head tree has no `app/` has no key, which main's tree
+//!   could never share, so it writes nothing and reads no store input. A run
+//!   that builds checks every lane, base or no base, so its receipt is a
+//!   complete run's either way. A push run checks every lane, so it must have
+//!   an artifact.
+//! - **Lanes.** The two lanes are kept apart by identity, not by this command:
+//!   the rendered workflow gives a pull request run the pull request provider's
+//!   audience, whose principal can create objects only below `pr/`, and a push
+//!   run the push provider's. A deploy reads only the main lane; main's push
+//!   run reuses from both (`ci reuse`).
 //! - **Run.** `DIRECTORY/event.json` must be the step's own run: its
 //!   repository, event, head, run, attempt and workflow commit are the step's
 //!   `GITHUB_*` variables.
@@ -21,7 +47,9 @@
 //!   override), never from the app repository: `ACTIONS_ID_TOKEN_REQUEST_URL`
 //!   (exactly `https://<forge.oidc>/token?v=1&repository=<the run's>`),
 //!   `DAY2_CI_BUCKET` (`<project>-<app>-ci` for the run's app),
-//!   `DAY2_CI_AUDIENCE`, `DAY2_CI_SDK` and `DAY2_CI_DISTRIBUTION`.
+//!   `DAY2_CI_AUDIENCE` (the push provider's for a push run, the pull request
+//!   provider's for a pull request run), `DAY2_CI_SDK` and
+//!   `DAY2_CI_DISTRIBUTION`.
 //! - **Receipt.** It must name that distribution and the source inputs of the
 //!   fetched head's `app/`, recomputed here.
 //! - **Credential.** git-oidc mints the job an OIDC token for the audience
@@ -32,13 +60,15 @@
 //!   no key. Neither token, nor the job token, is ever printed.
 //! - **Uploads.** Create-only (`ifGenerationMatch=0`), each with the run,
 //!   attempt, head commit, event and (when known) workflow commit as object
-//!   metadata. The artifact's digest is checked against the receipt's again
-//!   immediately before its bytes are sent. Any failure, a precondition
-//!   failure included, fails the step and so the required job.
+//!   metadata, the same keys in both lanes: a pull request run's marker
+//!   first, then the artifact and the receipt. The artifact's digest is
+//!   checked against the receipt's again immediately before its bytes are
+//!   sent. Any failure, a precondition failure (a name already taken)
+//!   included, fails the step and so the required job, in either lane.
 use crate::{
     ci_check::Receipt,
     ci_fetch::{Environment, Event, Transient, Waiting, retrying_within},
-    instance_source,
+    instance_source::{self, app_ci::Lane},
     offsite::{self, Uploader},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -70,11 +100,18 @@ pub const OUTPUT: &str = "out";
 pub const STS: &str = "https://sts.googleapis.com/v1/token";
 /// The only access the exchanged token carries.
 pub const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
-/// Why a pull request run stores nothing.
-pub const PULL_REQUEST: &str = "pull_request runs are verified, not stored: code the check step \
-     ran could have written their artifact, so only main's push run is stored";
-const ARTIFACT: &str = "artifact.tar.gz";
-const RECEIPT: &str = "receipt.json";
+/// Why a run stores no artifact: a pull request run for which check wrote
+/// none, as for a change that selects no native lane and so builds nothing.
+/// Its marker, `built: false`, still claims its name.
+pub const NOTHING: &str = "ci check wrote no artifact for this pull request run, whose change \
+     built nothing: only its run marker, built false, is stored";
+/// Why a run stores nothing at all: a pull request whose head tree has no
+/// `app/`, so no key, and which main's tree, which has one, could never share.
+pub const NO_KEY: &str = "this pull request run's head tree has no app/, so it has no key to \
+     claim and nothing is stored";
+const ARTIFACT: &str = instance_source::app_ci::ARTIFACT;
+const RECEIPT: &str = instance_source::app_ci::RECEIPT;
+const MARKER: &str = instance_source::app_ci::MARKER;
 const REQUEST_LIMIT: u64 = 65_536;
 const RESPONSE_LIMIT: u64 = 65_536;
 /// One mint request's longest wait, as the instance workflows' `--max-time`.
@@ -198,19 +235,16 @@ impl Inputs {
     }
 }
 
-/// The store inputs and the receipt belong to this run: the bucket is the
-/// run's app's, the token request names the run's repository, the receipt was
-/// checked on the selected release's tooling distribution, and its source
-/// inputs are those of the fetched head's app.
-fn bound(inputs: &Inputs, event: &Event, receipt: &Receipt, directory: &Path) -> Result<()> {
-    inputs.for_run(event)?;
+/// The receipt belongs to this run: it was checked on the selected release's
+/// tooling distribution, and its source inputs are `head`, the fetched head
+/// app's, recomputed.
+fn bound(inputs: &Inputs, receipt: &Receipt, head: Option<&str>) -> Result<()> {
     ensure!(
         receipt.sdk_distribution.digest == inputs.distribution,
         "the artifact was checked on another SDK's tooling than {DISTRIBUTION} names"
     );
-    let head = crate::ci_check::source_inputs(&directory.join("head").join(crate::ci_fetch::APP))?;
     ensure!(
-        receipt.source_inputs == head,
+        Some(receipt.source_inputs.as_str()) == head,
         "the receipt's source inputs are not the fetched head app's"
     );
     Ok(())
@@ -309,6 +343,8 @@ pub fn client(https_only: bool) -> Result<reqwest::blocking::Client> {
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub directory: PathBuf,
+    /// The instance's verification cases, the key's `<cases>`.
+    pub cases: u64,
 }
 
 /// One stored object.
@@ -334,8 +370,11 @@ pub struct Report {
     /// Whether the run's artifact was stored; when not, why.
     pub stored: bool,
     pub reason: Option<String>,
+    /// Where, once anything was stored: a pull request run's marker alone, or
+    /// with its artifact and receipt.
     pub bucket: Option<String>,
     pub prefix: Option<String>,
+    /// In the order written: a pull request run's `run.json` first.
     pub objects: Vec<Object>,
 }
 
@@ -349,7 +388,15 @@ pub struct Session {
     directory: PathBuf,
     effects: Effects,
     event: Event,
+    /// The lane the run's event stores into.
+    lane: Lane,
+    /// The key's cases and the fetched head `app/`'s source inputs, when the
+    /// head tree has one.
+    cases: u64,
+    source: Option<String>,
     checked: Option<Checked>,
+    /// Whether this run writes its marker: a pull request run with a key.
+    marker: bool,
     inputs: Option<Inputs>,
     done: Vec<&'static str>,
     subject: Option<String>,
@@ -363,6 +410,10 @@ impl Session {
     pub fn prepare(path: &Path, effects: Effects) -> Result<Self> {
         let raw = day2_assets::read_regular(path, REQUEST_LIMIT)?;
         let request: Request = day2::json::decode(&raw)?;
+        ensure!(
+            (4..=100).contains(&request.cases),
+            "verification cases must be 4 to 100"
+        );
         let directory = std::path::absolute(&request.directory)?;
         ensure!(
             fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.is_dir()),
@@ -380,11 +431,24 @@ impl Session {
                 && event.workflow_commit == run.workflow_sha,
             "the run's record is not this run's: ci fetch writes it for the job's own run"
         );
-        // Only main's push run, which runs reviewed code, is stored: code the
-        // check step ran could have written a pull request run's artifact.
+        let lane = Lane::of(&event.event).context("invalid CI event record")?;
+        // The key's source inputs: the fetched head's app/, when it has one.
+        let app = directory.join("head").join(crate::ci_fetch::APP);
+        let source = match fs::symlink_metadata(&app) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+            Ok(_) => Some(crate::ci_check::source_inputs(&app)?),
+        };
+        // A pull request run that built nothing stores only its marker. Which
+        // lane a result lands in is the identity's: the pull request identity
+        // creates objects only below `pr/`.
         let output = directory.join(OUTPUT);
         let checked = match fs::symlink_metadata(&output) {
-            _ if event.event != "push" => None,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && lane == Lane::PullRequest =>
+            {
+                None
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
                 "a push run checks every lane and must store its artifact, but ci check wrote \
                  none to {}",
@@ -400,20 +464,32 @@ impl Session {
                 Some(checked(&output)?)
             }
         };
-        // Only an artifact to store needs the store inputs and the credential.
-        let inputs = match &checked {
-            Some(checked) => {
-                let inputs = Inputs::read(&*effects.variables, effects.endpoints.https)?;
-                bound(&inputs, &event, &checked.receipt, &directory)?;
-                Some(inputs)
+        // Every pull request run with a key claims its name, built or not.
+        let marker = lane == Lane::PullRequest && source.is_some();
+        // Only something to store needs the store inputs and the credential.
+        let inputs = if checked.is_some() || marker {
+            let inputs = Inputs::read(&*effects.variables, effects.endpoints.https)?;
+            inputs.for_run(&event)?;
+            if let Some(checked) = &checked {
+                bound(&inputs, &checked.receipt, source.as_deref())?;
+                ensure!(
+                    checked.receipt.verification.cases == request.cases,
+                    "the artifact was checked with another case count than CASES"
+                );
             }
-            None => None,
+            Some(inputs)
+        } else {
+            None
         };
         Ok(Self {
             directory,
             effects,
             event,
+            lane,
+            cases: request.cases,
+            source,
             checked,
+            marker,
             inputs,
             done: Vec::new(),
             subject: None,
@@ -426,17 +502,24 @@ impl Session {
         self.inputs.as_ref().context("the store inputs")
     }
 
-    /// Whether there is an artifact to store, which the recipe's order follows.
+    /// Whether this run writes its marker and whether it has an artifact to
+    /// store, which the recipe's order follows.
     pub fn plan(&self) -> Value {
-        json!({"artifact": self.checked.is_some()})
+        json!({"marker": self.marker, "artifact": self.checked.is_some()})
     }
 
     fn next(&self) -> Option<&'static str> {
-        let steps: &[&'static str] = if self.checked.is_some() {
-            &["mint", "exchange", "artifact", "receipt", "result"]
-        } else {
-            &["result"]
-        };
+        let mut steps = Vec::new();
+        if self.marker || self.checked.is_some() {
+            steps.extend(["mint", "exchange"]);
+        }
+        if self.marker {
+            steps.push("marker");
+        }
+        if self.checked.is_some() {
+            steps.extend(["artifact", "receipt"]);
+        }
+        steps.push("result");
         steps.get(self.done.len()).copied()
     }
 
@@ -452,6 +535,7 @@ impl Session {
         let value = match step {
             "mint" => self.mint()?,
             "exchange" => self.exchange()?,
+            "marker" => self.marker()?,
             "artifact" => self.artifact()?,
             "receipt" => self.receipt()?,
             _ => self.result()?,
@@ -488,26 +572,33 @@ impl Session {
         Ok(json!({"exchanged": true}))
     }
 
-    /// `<sdk>/<source inputs>-<cases>/<run>/<attempt>`.
+    /// `<sdk>/<source inputs>-<cases>/<run>/<attempt>`, below `pr/` for a
+    /// pull request run: the fetched head app's source inputs and CASES,
+    /// which a receipt was checked to name.
     fn prefix(&self) -> Result<String> {
-        let receipt = &self
-            .checked
-            .as_ref()
-            .context("the checked artifact")?
-            .receipt;
+        let source = self.source.as_deref().context("the head app's key")?;
         Ok(format!(
             "{}{}/{}",
-            instance_source::app_ci::key(
-                &self.inputs()?.sdk,
-                &receipt.source_inputs,
-                receipt.verification.cases
-            ),
+            self.lane.key(&self.inputs()?.sdk, source, self.cases),
             self.event.run,
             self.event.attempt
         ))
     }
 
-    /// The run as object metadata.
+    /// `run.json`, a pull request run's first write: whether it built, under
+    /// its own name, create-only, so no one else's objects can stand there
+    /// for it once it succeeded.
+    fn marker(&mut self) -> Result<Value> {
+        let built = self.checked.is_some();
+        self.upload(
+            MARKER,
+            instance_source::app_ci::marker(built),
+            "application/json",
+        )
+    }
+
+    /// The run as object metadata, the same keys in both lanes: a deploy and
+    /// `ci reuse` compare the map exactly (`app_ci::Run::wrote`).
     fn metadata(&self) -> BTreeMap<String, String> {
         let mut metadata = BTreeMap::new();
         metadata.insert("run".into(), self.event.run.to_string());
@@ -577,6 +668,12 @@ impl Session {
 
     fn result(&mut self) -> Result<Value> {
         let stored = self.checked.is_some();
+        let written = !self.objects.is_empty();
+        let reason = match (stored, self.marker) {
+            (true, _) => None,
+            (false, true) => Some(NOTHING.to_owned()),
+            (false, false) => Some(NO_KEY.to_owned()),
+        };
         Ok(serde_json::to_value(Report {
             format: 1,
             repository: self.event.repository.clone(),
@@ -584,9 +681,11 @@ impl Session {
             run: self.event.run,
             attempt: self.event.attempt,
             stored,
-            reason: (!stored).then(|| PULL_REQUEST.to_owned()),
-            bucket: self.inputs.as_ref().map(|inputs| inputs.bucket.clone()),
-            prefix: if stored { Some(self.prefix()?) } else { None },
+            reason,
+            bucket: written
+                .then(|| self.inputs.as_ref().map(|inputs| inputs.bucket.clone()))
+                .flatten(),
+            prefix: if written { Some(self.prefix()?) } else { None },
             objects: self.objects.clone(),
         })?)
     }

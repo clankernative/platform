@@ -4,7 +4,8 @@
 //! writes `DIRECTORY/head` (the head tree), `DIRECTORY/base` (a pull request's
 //! merge base tree) and `DIRECTORY/event.json` (one exact record of the run).
 //! `day2 ci check DIRECTORY/head [DIRECTORY/base] CASES DIRECTORY/out` then
-//! reads only local trees, and `day2 ci store DIRECTORY` stores its artifact.
+//! reads only local trees, and `day2 ci store DIRECTORY CASES` stores its
+//! result (and a pull request run's marker).
 //!
 //! - **Events.** `pull_request` checks the pull request's head commit against
 //!   its merge base, as the app repositories' earlier routing did (`git

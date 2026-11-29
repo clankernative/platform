@@ -363,6 +363,115 @@ fn the_newest_run_decides_and_a_run_in_progress_is_waited_for() -> Result<()> {
 }
 
 #[test]
+fn a_pull_request_lanes_result_never_reaches_a_deploy() {
+    // The commit's only stored result is a pull request run's, below pr/ with
+    // its metadata: a deploy never names it, and waits for main's as if
+    // nothing were stored.
+    let ci = Ci::new();
+    let mut pulled = metadata();
+    pulled.insert("event".into(), Lane::PullRequest.event().into());
+    {
+        let mut world = ci.scenario.fake.0.borrow_mut();
+        for file in [RECEIPT, ARTIFACT] {
+            let (stored, bytes) = world
+                .stored
+                .remove(&(BUCKET.to_owned(), object_path(file)))
+                .unwrap();
+            world.stored.insert(
+                (
+                    BUCKET.to_owned(),
+                    format!("{}{}", Lane::PullRequest.prefix(), object_path(file)),
+                ),
+                (
+                    Stored {
+                        metadata: pulled.clone(),
+                        ..stored
+                    },
+                    bytes,
+                ),
+            );
+        }
+    }
+    assert_eq!(ci.failure(), "checked_main_artifact_not_ready");
+    assert!(
+        ci.scenario
+            .fake
+            .0
+            .borrow()
+            .reads
+            .iter()
+            .all(|(_, name, _)| !name.starts_with(Lane::PullRequest.prefix()))
+    );
+    // A pull request run's objects carry its event, which only the pull
+    // request lane's custody accepts; a pull request run is never main's.
+    let run = Run {
+        id: 41,
+        attempt: 2,
+        started_at: STARTED.into(),
+        completed_at: COMPLETED_UTC.into(),
+        workflow_commit: WORKFLOW_SHA.into(),
+    };
+    assert!(!run.wrote(Lane::Main, &pulled, COMMIT));
+    assert!(run.wrote(Lane::PullRequest, &pulled, COMMIT));
+    assert!(!run.wrote(Lane::PullRequest, &metadata(), COMMIT));
+    // As Gitea writes a scoped pull request run's record: no head_branch at
+    // all. An empty one says the same; a branch is not a pull ref's.
+    let mut pull_run = ci_run("completed", "success");
+    pull_run["event"] = json!("pull_request");
+    pull_run.as_object_mut().unwrap().remove("head_branch");
+    pull_run["path"] = json!("verification.yml@refs/pull/9/head");
+    let repository = json!(42);
+    assert!(
+        Lane::Main
+            .identity(&pull_run, 412, "tools/day2-ci", &repository)
+            .is_err()
+    );
+    assert!(
+        Lane::PullRequest
+            .identity(&pull_run, 412, "tools/day2-ci", &repository)
+            .is_ok()
+    );
+    for (branch, admitted) in [
+        (json!(""), true),
+        (json!("main"), false),
+        (Value::Null, false),
+    ] {
+        let mut run = pull_run.clone();
+        run["head_branch"] = branch.clone();
+        assert_eq!(
+            Lane::PullRequest
+                .identity(&run, 412, "tools/day2-ci", &repository)
+                .is_ok(),
+            admitted,
+            "{branch}"
+        );
+    }
+    // The marker's two bodies, exactly: only one that built is a run's own
+    // result.
+    assert!(built(br#"{"format":1,"built":true}"#).is_ok());
+    let refused: [&[u8]; 5] = [
+        br#"{"format":1,"built":false}"#,
+        br#"{"format":1,"built":true"#,
+        br#"{"built":true,"format":1}"#,
+        b"{\"format\":1,\"built\":true}\n",
+        b"",
+    ];
+    for body in refused {
+        assert!(built(body).is_err(), "{body:?}");
+    }
+    assert!(
+        Lane::PullRequest
+            .identity(
+                &ci_run("completed", "success"),
+                412,
+                "tools/day2-ci",
+                &repository
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn a_missing_object_is_waited_for_within_the_same_deadline() {
     for file in [RECEIPT, ARTIFACT] {
         let ci = Ci::new();

@@ -22,6 +22,7 @@ pub(crate) const SUBJECT: &str = concat!(
 pub(crate) const ACCESS: &str = "ya29.synthetic-access-token";
 pub(crate) const BUCKET_NAME: &str = "exampleco-tools-links-ci";
 pub(crate) const AUDIENCE_URL: &str = "https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/day2-ci/providers/gitea";
+pub(crate) const PULL_REQUEST_AUDIENCE_URL: &str = "https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/day2-ci/providers/gitea-pr";
 const GOLDEN_REPORT: &str = include_str!("../../../../cli/fixtures/ci-store-report.json");
 
 pub(crate) fn sdk() -> String {
@@ -277,7 +278,7 @@ impl Run {
         }
         fs::write(
             directory.path().join("request.json"),
-            json!({"directory": ci}).to_string(),
+            json!({"directory": ci, "cases": 6}).to_string(),
         )
         .unwrap();
         let servers = Servers::start();
@@ -361,14 +362,25 @@ impl Run {
         Session::prepare(&self.path("request.json"), self.effects())
     }
 
-    /// The recipe's order: the plan, then mint, exchange, artifact, receipt
-    /// and result, or only the result.
+    /// The recipe's order: the plan, then mint and exchange when it writes
+    /// anything, the marker first when it writes one, the artifact and the
+    /// receipt when it has an artifact, and the result.
     fn store(&self) -> Result<Value> {
         let mut session = self.session()?;
-        if session.plan()["artifact"] == true {
-            for name in ["mint", "exchange", "artifact", "receipt"] {
-                session.step(name)?;
-            }
+        let plan = session.plan();
+        let (marker, artifact) = (plan["marker"] == true, plan["artifact"] == true);
+        let mut steps = Vec::new();
+        if marker || artifact {
+            steps.extend(["mint", "exchange"]);
+        }
+        if marker {
+            steps.push("marker");
+        }
+        if artifact {
+            steps.extend(["artifact", "receipt"]);
+        }
+        for name in steps {
+            session.step(name)?;
         }
         session.step("result")
     }
@@ -500,10 +512,166 @@ fn without_a_workflow_commit_the_metadata_omits_it() -> Result<()> {
 }
 
 #[test]
-fn a_pull_request_run_is_verified_not_stored_and_reaches_no_service() -> Result<()> {
-    // Even with an artifact: code the check step ran could have written it.
+fn a_pull_request_run_claims_its_name_then_stores_below_pr_with_the_same_rules() -> Result<()> {
     let mut run = Run::new("pull_request", true);
-    // No store input is read: a step without them succeeds.
+    run.inputs.audience = PULL_REQUEST_AUDIENCE_URL.into();
+    assert_eq!(
+        run.session()?.plan(),
+        json!({"marker": true, "artifact": true})
+    );
+    let report: Report = serde_json::from_value(run.store()?)?;
+    let seen = run.servers.seen();
+    let upload = ("POST", "/upload/storage/v1/b/exampleco-tools-links-ci/o");
+    assert_eq!(
+        seen.iter()
+            .map(|seen| (seen.method.as_str(), seen.path()))
+            .collect::<Vec<_>>(),
+        [
+            ("GET", "/token"),
+            ("POST", "/v1/token"),
+            upload,
+            upload,
+            upload
+        ]
+    );
+    // The pull request identity's audience, which the rendered workflow gives
+    // a pull request run, for the token and the exchange.
+    assert_eq!(
+        seen[0].query("audience").as_deref(),
+        Some(PULL_REQUEST_AUDIENCE_URL)
+    );
+    let exchange: Value = serde_json::from_slice(&seen[1].body)?;
+    assert_eq!(
+        exchange["audience"],
+        PULL_REQUEST_AUDIENCE_URL.trim_start_matches("https:")
+    );
+    // Below pr/, create-only: the marker first, saying it built, then the
+    // artifact and the receipt last, all with the same metadata keys a push
+    // run's carry.
+    let prefix = format!("pr/{}", run.prefix());
+    let metadata = json!({"run": "41", "attempt": "2", "head": HEAD,
+        "event": "pull_request", "workflow_commit": WORKFLOW});
+    for (upload, file, bytes, kind) in [
+        (
+            &seen[2],
+            "run.json",
+            br#"{"format":1,"built":true}"#.to_vec(),
+            "application/json",
+        ),
+        (&seen[3], "artifact.tar.gz", artifact(), "application/gzip"),
+        (
+            &seen[4],
+            "receipt.json",
+            fs::read(run.path("ci/out/receipt.json"))?,
+            "application/json",
+        ),
+    ] {
+        assert_eq!(upload.query("ifGenerationMatch").as_deref(), Some("0"));
+        let (resource, data) = upload.parts();
+        assert_eq!(
+            resource,
+            json!({"name": format!("{prefix}/{file}"), "contentType": kind, "metadata": metadata})
+        );
+        assert_eq!(data, bytes);
+    }
+    assert_eq!(
+        (report.stored, &report.reason, report.prefix.as_deref()),
+        (true, &None, Some(prefix.as_str()))
+    );
+    assert_eq!(
+        report
+            .objects
+            .iter()
+            .map(|object| object.name.rsplit('/').next().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        ["run.json", "artifact.tar.gz", "receipt.json"]
+    );
+    assert_eq!(report.event, "pull_request");
+    // Its receipt and inputs are checked as a push run's: another head's
+    // receipt, or one checked with another case count, is refused before
+    // anything is sent.
+    let run = Run::new("pull_request", true);
+    fs::write(run.path("ci/head/app/App.roc"), b"App :: [].{ other }\n")?;
+    assert!(run.failure().contains("fetched head"));
+    assert!(run.servers.seen().is_empty());
+    let run = Run::new("pull_request", true);
+    fs::write(
+        run.path("request.json"),
+        json!({"directory": run.path("ci"), "cases": 7}).to_string(),
+    )?;
+    assert!(run.failure().contains("another case count than CASES"));
+    assert!(run.servers.seen().is_empty());
+    // A store failure fails the job, as on main: a refused mint, or a name
+    // already taken. A marker taken first means another writer claimed this
+    // run's name: nothing else is written.
+    let run = Run::new("pull_request", true);
+    run.servers.script.lock().unwrap().mint =
+        [(403, "no pull-request grant for this audience\n".to_owned())].into();
+    assert!(run.failure().contains("HTTP 403"));
+    let run = Run::new("pull_request", true);
+    run.servers.script.lock().unwrap().refuse = Some(("run.json".to_owned(), 412));
+    assert!(run.failure().contains("status=Some(412)"));
+    assert_eq!(run.servers.seen().len(), 3);
+    let run = Run::new("pull_request", false);
+    run.servers.script.lock().unwrap().refuse = Some(("run.json".to_owned(), 412));
+    assert!(run.failure().contains("status=Some(412)"));
+    assert_eq!(run.servers.seen().len(), 3);
+    let run = Run::new("pull_request", true);
+    run.servers.script.lock().unwrap().refuse = Some(("artifact.tar.gz".to_owned(), 412));
+    assert!(run.failure().contains("status=Some(412)"));
+    assert_eq!(run.servers.seen().len(), 4);
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_run_that_built_nothing_still_claims_its_name() -> Result<()> {
+    // A pull request whose change selects no native lane: check wrote no
+    // artifact, and the marker alone, built false, is stored.
+    let mut run = Run::new("pull_request", false);
+    run.inputs.audience = PULL_REQUEST_AUDIENCE_URL.into();
+    assert_eq!(
+        run.session()?.plan(),
+        json!({"marker": true, "artifact": false})
+    );
+    let report: Report = serde_json::from_value(run.store()?)?;
+    let seen = run.servers.seen();
+    assert_eq!(
+        seen.iter().map(|seen| seen.path()).collect::<Vec<_>>(),
+        [
+            "/token",
+            "/v1/token",
+            "/upload/storage/v1/b/exampleco-tools-links-ci/o"
+        ]
+    );
+    let prefix = format!("pr/{}", run.prefix());
+    let (resource, data) = seen[2].parts();
+    assert_eq!(seen[2].query("ifGenerationMatch").as_deref(), Some("0"));
+    assert_eq!(resource["name"], format!("{prefix}/run.json"));
+    assert_eq!(
+        resource["metadata"],
+        json!({"run": "41", "attempt": "2", "head": HEAD, "event": "pull_request",
+            "workflow_commit": WORKFLOW})
+    );
+    assert_eq!(data, br#"{"format":1,"built":false}"#);
+    assert_eq!(
+        (
+            report.stored,
+            report.reason.as_deref(),
+            report.prefix.as_deref()
+        ),
+        (false, Some(NOTHING), Some(prefix.as_str()))
+    );
+    assert_eq!(report.bucket.as_deref(), Some(BUCKET_NAME));
+    assert_eq!(report.objects.len(), 1);
+    // Without the store inputs it cannot claim its name: the step fails.
+    let mut run = Run::new("pull_request", false);
+    run.inputs.bucket.clear();
+    assert!(run.failure().contains(BUCKET));
+    assert!(run.servers.seen().is_empty());
+    // A pull request whose head tree has no app/ has no key, which main's
+    // tree could never share: it reads no store input and reaches no service.
+    let mut run = Run::new("pull_request", false);
+    fs::remove_dir_all(run.path("ci/head/app"))?;
     for input in [
         &mut run.inputs.id_token_url,
         &mut run.inputs.id_token,
@@ -515,26 +683,25 @@ fn a_pull_request_run_is_verified_not_stored_and_reaches_no_service() -> Result<
         input.clear();
     }
     let session = run.session()?;
-    assert_eq!(session.plan(), json!({"artifact": false}));
+    assert_eq!(session.plan(), json!({"marker": false, "artifact": false}));
     let report: Report = serde_json::from_value(run.store()?)?;
-    assert!(!report.stored);
-    assert!(
-        report
-            .reason
-            .unwrap()
-            .starts_with("pull_request runs are verified, not stored")
+    assert_eq!(
+        (report.stored, report.reason.as_deref()),
+        (false, Some(NO_KEY))
     );
     assert_eq!((report.bucket, report.prefix), (None, None));
-    assert!(run.servers.seen().is_empty());
+    assert!(report.objects.is_empty() && run.servers.seen().is_empty());
     // The credential steps are not part of its order.
     let mut session = run.session()?;
     let error = format!("{:#}", session.step("mint").unwrap_err());
     assert!(error.contains("runs result next"), "{error}");
-    // A routed pull request run, without an artifact, is the same.
-    let routed = Run::new("pull_request", false);
-    let report: Report = serde_json::from_value(routed.store()?)?;
-    assert!(!report.stored && routed.servers.seen().is_empty());
-    // A push checks every lane: no artifact is a failure.
+    // A push run writes no marker, and checks every lane: no artifact is a
+    // failure.
+    let push = Run::new("push", true);
+    assert_eq!(
+        push.session()?.plan(),
+        json!({"marker": false, "artifact": true})
+    );
     let push = Run::new("push", false);
     assert!(push.failure().contains("must store its artifact"));
     // A push run without the rendered token request names the missing input.
@@ -866,7 +1033,7 @@ fn the_report_is_the_shape_the_cli_decodes() -> Result<()> {
 fn steps_run_once_in_order() -> Result<()> {
     let run = Run::new("push", true);
     let mut session = run.session()?;
-    assert_eq!(session.plan(), json!({"artifact": true}));
+    assert_eq!(session.plan(), json!({"marker": false, "artifact": true}));
     for (name, expected) in [
         ("exchange", "mint"),
         ("artifact", "mint"),
@@ -878,10 +1045,22 @@ fn steps_run_once_in_order() -> Result<()> {
     session.step("mint")?;
     assert!(session.step("mint").is_err());
     session.step("exchange")?;
+    assert!(session.step("marker").is_err(), "a push run has no marker");
     assert!(session.step("receipt").is_err());
     session.step("artifact")?;
     session.step("receipt")?;
     session.step("result")?;
     assert!(format!("{:#}", session.step("result").unwrap_err()).contains("nothing more"));
+    // A pull request run's marker comes before its artifact, never after.
+    let run = Run::new("pull_request", true);
+    let mut session = run.session()?;
+    session.step("mint")?;
+    session.step("exchange")?;
+    let error = format!("{:#}", session.step("artifact").unwrap_err());
+    assert!(error.contains("runs marker next"), "{error}");
+    session.step("marker")?;
+    session.step("artifact")?;
+    session.step("receipt")?;
+    session.step("result")?;
     Ok(())
 }
