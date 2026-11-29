@@ -2330,13 +2330,13 @@ mod retained_controller_source_tests {
                 ensure!(!**self.continuation.as_ref().expect("actual retained continuation"),"controller_storage_phase_released");
                 self.file.prepare()?;
                 self.file.check_complete()?;
-                self.file.check_peer_complete(self.peer.as_deref_mut().expect("actual retained Controller peer"))?;
+                self.file.check_peer_complete(self.peer.as_deref_mut().expect("actual retained Controller peer"),)?;
                 self.file.require_checked()?;
                 ensure!(self.peer.is_some() && self.continuation.is_some() && self.phase.is_none(),"controller_storage_acquisition_inputs_missing");
                 let peer=self.peer.take().expect("prevalidated actual Controller peer");
                 let continuation=self.continuation.take().expect("prevalidated actual continuation");
                 let file=self.file.move_checked();
-                self.phase=Some(CurrentControllerStoragePhase {file,peer:PeerFence::Retained(peer),continuation});
+                self.phase=Some(CurrentControllerStoragePhase {file,peer:PeerFence::Retained(peer),continuation,});
                 self.state=ControllerAcquisitionState::Assembled;
                 self.phase.as_mut().expect("installed whole Controller phase").check()
             }));
@@ -2357,7 +2357,7 @@ mod retained_controller_source_tests {
                 self.file.prepare_counter(counter)
             }));
             if !matches!(&requested,Ok(Ok(()))) {counter.refuse();self.refuse();}
-            match requested {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+            match requested {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
         }"#,
         ) && same(
             source,
@@ -2368,7 +2368,7 @@ mod retained_controller_source_tests {
                 if let Some(phase)=&mut self.phase {phase.file.post_counter(counter)}else{self.file.post_counter(counter)}
             }));
             if !matches!(&posted,Ok(Ok(()))) {counter.refuse();self.refuse();}
-            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
         }"#,
         ) && same(
             source,
@@ -2521,7 +2521,7 @@ mod retained_controller_source_tests {
                 if let Some(phase)=&mut self.phase {phase.file.post_retained_owner()}else{self.file.post_owner()}
             }));
             if !matches!(&posted,Ok(Ok(()))){self.refuse();}
-            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
         }"#,
         ) && same(
             source,
@@ -2538,7 +2538,7 @@ mod retained_controller_source_tests {
                 }
             }));
             if !matches!(&posted,Ok(Ok(()))){self.refuse();}
-            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
         }"#,
         )
     }
@@ -2554,7 +2554,7 @@ mod retained_controller_source_tests {
             "PendingPhysicalAcquisition",
             "check_peer_complete",
             r#"{
-            let checked=(|| {self.require_checked()?;peer.check_retained_identity(self.phase.as_mut().expect("checked actual physical phase").controller_stage_after_check()?)})();
+            let checked=(|| {self.require_checked()?;peer.check_retained_identity(self.phase.as_mut().expect("checked actual physical phase").controller_stage_after_check()?,)})();
             if checked.is_err(){peer.refuse();self.refuse();}checked
         }"#,
         ) && same(
@@ -2566,7 +2566,7 @@ mod retained_controller_source_tests {
                 if let Some(phase)=&mut self.phase {phase.post_controller_peer(peer)}else{self.volume.post_controller_peer(peer)}
             }));
             if !matches!(&posted,Ok(Ok(()))) {peer.refuse();self.refuse();}
-            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
         }"#,
         ) && same(
             physical,
@@ -2588,9 +2588,9 @@ mod retained_controller_source_tests {
             "CurrentVolumePhase",
             "post_controller_peer",
             r#"{
-            let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||peer.check_retained_identity(&mut self.reader.stage)));
+            let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {peer.check_retained_identity(&mut self.reader.stage)}));
             if !matches!(&posted,Ok(Ok(()))){peer.refuse();self.refuse();}
-            match posted{Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+            match posted{Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
         }"#,
         ) && same(
             volume,
@@ -2600,10 +2600,10 @@ mod retained_controller_source_tests {
             let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(phase)=&mut self.phase {phase.post_controller_peer(peer)}
                 else if let Some(reader)=&mut self.request.reader {peer.check_retained_identity(&mut reader.stage)}
-                else {peer.check_retained_identity(self.request.stage.as_mut().ok_or_else(||anyhow::anyhow!("storage_native_input_stage_missing"))?)}
+                else {peer.check_retained_identity(self.request.stage.as_mut().ok_or_else(||anyhow::anyhow!("storage_native_input_stage_missing"))?,)}
             }));
             if !matches!(&posted,Ok(Ok(()))){peer.refuse();self.refuse();}
-            match posted{Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+            match posted{Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
         }"#,
         )
     }
@@ -2850,5 +2850,31 @@ mod retained_controller_source_tests {
         assert!(
             super::settle_controller_acquisition_posts(Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))).is_ok()
         );
+        // Every position can be the only failure. Later typed errors or
+        // panics also cannot replace the first actual failure/payload.
+        for first in 0..3 {
+            for panic in [false,true] {
+                for later_kind in 0..3 {
+                    let mut results:[std::thread::Result<anyhow::Result<()>>;3]=std::array::from_fn(|_|Ok(Ok(())));
+                    let error=anyhow::Error::new(Primary(identity.clone()));
+                    let error_pointer=error.downcast_ref::<Primary>().unwrap() as *const Primary;
+                    let payload=Box::new(59_u32);let panic_pointer=&*payload as *const u32;
+                    results[first]=if panic{Err(payload)}else{Ok(Err(error))};
+                    for later in results.iter_mut().skip(first+1) {
+                        *later=match later_kind {0=>Ok(Ok(())),1=>Ok(Err(anyhow::anyhow!("later refused"))),_=>Err(Box::new(61_u32))};
+                    }
+                    let [requested,owner,peer]=results;
+                    let actual=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||super::settle_controller_acquisition_posts(requested,owner,peer)));
+                    if panic {
+                        let Err(payload)=actual else {panic!("first actual parent panic required");};
+                        assert_eq!(payload.downcast_ref::<u32>().unwrap() as *const u32,panic_pointer);
+                    }else {
+                        let error=actual.expect("earlier typed error cannot be displaced").unwrap_err();
+                        assert_eq!(error.downcast_ref::<Primary>().unwrap() as *const Primary,error_pointer);
+                    }
+                }
+            }
+        }
+
     }
 }
