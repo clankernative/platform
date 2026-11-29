@@ -8,9 +8,11 @@ use super::{
 #[cfg(target_os = "linux")]
 use super::{observe_anchored_file, observe_current_anchored_file};
 use crate::security_epoch::restore_host_clock::UnfencedControllerClock;
-use crate::security_epoch::storage_authority::native_volume::CurrentVolumePhase;
+use crate::security_epoch::storage_authority::native_volume::{
+    CurrentVolumePhase, PendingCurrentVolume, settle_retained_posts, spend_counter_entry,
+};
 use crate::security_epoch::{
-    authenticated_reads::{ControllerEpochReads, ProviderEpochReads},
+    authenticated_reads::{ControllerEpochReads, PendingCounterRequest, ProviderEpochReads},
     controller::bootstrap_timing::BootstrapTiming,
     controller::evidence::{PreparationFailure, PreparationProgress, PreparationStep},
     native_enrollment::{EnrolledRoleStage, SameEnrolledOwner, StagePurpose},
@@ -85,6 +87,253 @@ pub(in crate::security_epoch::storage_authority) struct PendingPhysicalFilePhase
     inputs: PendingPreparedFilePhase<'file>,
 }
 
+/// The actual disjoint external inputs, without a volume borrowed from self.
+/// The unique disposition cannot be copied or recovered from a projection.
+struct PhysicalFileInputs<'file> {
+    selection: &'file ReviewedStorageSelection,
+    directory: &'file File,
+    anchor: &'file DirectoryIdentity,
+    file: &'file File,
+    identity: &'file FileIdentity,
+    layout: &'file ReviewedFileLayout,
+    process: u32,
+    thread: ThreadId,
+    disposition: FilePhaseDisposition<'file>,
+    _local: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+/// Partial custody remains present through file refusal/unwind and its owed
+/// actual owner post. This is not a native role, Source or writer constructor.
+pub(in crate::security_epoch::storage_authority) struct PendingPhysicalAcquisition<'file, 'role> {
+    inputs: Option<PhysicalFileInputs<'file>>,
+    volume: PendingCurrentVolume<'file, 'role>,
+    phase: Option<CurrentPhysicalFilePhase<'file, 'role>>,
+    state: PhysicalAcquisitionState,
+    counter_entry_spent: bool,
+}
+
+#[derive(PartialEq, Eq)]
+enum PhysicalAcquisitionState {
+    Fresh,
+    Entered,
+    Assembled,
+    Checked,
+    Transferred,
+    Refused,
+}
+
+impl<'file, 'role> PendingPhysicalAcquisition<'file, 'role> {
+    /// Concrete preparation adapter, never an arbitrary callback/stage getter.
+    pub(in crate::security_epoch::storage_authority) fn prepare_counter(
+        &mut self,
+        counter: &mut PendingCounterRequest<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            spend_counter_entry(&mut self.counter_entry_spent)?;
+            ensure!(
+                self.state == PhysicalAcquisitionState::Fresh
+                    && self.inputs.is_some()
+                    && self.phase.is_none(),
+                "retained_counter_physical_preparation_spent"
+            );
+            self.volume.prepare_counter(counter)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) {
+            counter.refuse();
+            self.refuse();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn post_counter(
+        &mut self,
+        counter: &mut PendingCounterRequest<'_>,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.inner.phase.post_counter(counter)
+            } else {
+                self.volume.post_counter(counter)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            counter.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn check_complete(&mut self) -> Result<()> {
+        let checked = (|| {
+            self.require_checked()?;
+            self.phase
+                .as_mut()
+                .expect("checked actual physical phase")
+                .check()
+        })();
+        if checked.is_err() {
+            self.refuse();
+        }
+        checked
+    }
+
+    /// Positive old-prefix guard: retain the original disposition/owner/stage
+    /// checks before peer work. The independent post below is deliberately
+    /// separate so a failed file guard cannot suppress its owed peer attempt.
+    pub(in crate::security_epoch::storage_authority) fn check_peer_complete(
+        &mut self,
+        peer: &mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity,
+    ) -> Result<()> {
+        let checked = (|| {
+            self.require_checked()?;
+            peer.check_retained_identity(
+                self.phase
+                    .as_mut()
+                    .expect("checked actual physical phase")
+                    .controller_stage_after_check()?,
+            )
+        })();
+        if checked.is_err() {
+            peer.refuse();
+            self.refuse();
+        }
+        checked
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn post_controller_peer(
+        &mut self,
+        peer: &mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.post_controller_peer(peer)
+            } else {
+                self.volume.post_controller_peer(peer)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            peer.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn prepare(&mut self) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.state == PhysicalAcquisitionState::Fresh
+                    && self.inputs.is_some()
+                    && self.phase.is_none(),
+                "retained_physical_acquisition_spent"
+            );
+            self.state = PhysicalAcquisitionState::Entered;
+            self.inputs
+                .as_ref()
+                .expect("actual retained physical inputs")
+                .disposition
+                .check()?;
+            self.volume.prepare()?;
+            self.volume.require_checked()?;
+            ensure!(
+                self.inputs.is_some() && self.phase.is_none(),
+                "retained_physical_inputs_missing"
+            );
+            // Prevalidate every field before the first take; then move only
+            // whole external inputs and the complete actual volume phase.
+            let inputs = self.inputs.take().expect("prevalidated physical inputs");
+            let phase = self.volume.move_checked();
+            self.phase = Some(CurrentPhysicalFilePhase {
+                inner: CurrentPreparedFilePhase {
+                    phase,
+                    selection: inputs.selection,
+                    directory: inputs.directory,
+                    anchor: inputs.anchor,
+                    file: inputs.file,
+                    identity: inputs.identity,
+                    layout: inputs.layout,
+                    process: inputs.process,
+                    thread: inputs.thread,
+                    disposition: inputs.disposition,
+                },
+            });
+            self.state = PhysicalAcquisitionState::Assembled;
+            self.phase
+                .as_mut()
+                .expect("installed whole physical phase")
+                .check()
+        }));
+        // No file/disposition precheck can suppress this independent post.
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_owner()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posted, Ok(Ok(()))) {
+            self.refuse();
+        }
+        settle_retained_posts(requested, posted)?;
+        self.state = PhysicalAcquisitionState::Checked;
+        Ok(())
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn post_owner(&mut self) -> Result<()> {
+        if let Some(phase) = &mut self.phase {
+            phase.inner.phase.post_retained_owner()
+        } else {
+            self.volume.post_owner()
+        }
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn require_checked(&mut self) -> Result<()> {
+        if self.state != PhysicalAcquisitionState::Checked || self.phase.is_none() {
+            self.refuse();
+            anyhow::bail!("retained_physical_acquisition_not_checked");
+        }
+        Ok(())
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn move_checked(
+        &mut self,
+    ) -> CurrentPhysicalFilePhase<'file, 'role> {
+        if self.state != PhysicalAcquisitionState::Checked || self.phase.is_none() {
+            self.refuse();
+            panic!("prevalidated whole physical phase required");
+        }
+        let phase = self
+            .phase
+            .take()
+            .expect("prevalidated whole physical phase");
+        self.state = PhysicalAcquisitionState::Transferred;
+        phase
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn refuse(&mut self) {
+        self.state = PhysicalAcquisitionState::Refused;
+        self.counter_entry_spent = true;
+        self.volume.refuse();
+        if let Some(inputs) = &mut self.inputs {
+            inputs.disposition.refuse();
+        }
+        if let Some(phase) = &mut self.phase {
+            phase.inner.disposition.refuse();
+            phase.inner.phase.refuse();
+        }
+    }
+}
+
+impl Drop for PendingPhysicalAcquisition<'_, '_> {
+    fn drop(&mut self) {
+        if self.state != PhysicalAcquisitionState::Transferred {
+            self.refuse();
+        }
+    }
+}
+
 const _: () = {
     macro_rules! assert_not_impl {
         ($owner:ty, $bound:path) => {{
@@ -94,6 +343,8 @@ const _: () = {
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <$owner as Ambiguous<_>>::check;
+            let _ = <PhysicalFileInputs<'static> as Ambiguous<_>>::check;
+            let _ = <PendingPhysicalAcquisition<'static, 'static> as Ambiguous<_>>::check;
         }};
     }
     assert_not_impl!(PendingPreparedFilePhase<'static>, Clone);
@@ -312,25 +563,46 @@ impl<'file> PendingPhysicalFilePhase<'file> {
         self,
         stage: EnrolledRoleStage<'role>,
     ) -> Result<CurrentPhysicalFilePhase<'file, 'role>> {
-        let inputs = self.inputs;
-        inputs.disposition.check()?;
-        let phase = inputs.volume.begin_current(stage)?;
-        let mut current = CurrentPhysicalFilePhase {
-            inner: CurrentPreparedFilePhase {
-                phase,
-                selection: inputs.selection,
-                directory: inputs.directory,
-                anchor: inputs.anchor,
-                file: inputs.file,
-                identity: inputs.identity,
-                layout: inputs.layout,
-                process: inputs.process,
-                thread: inputs.thread,
-                disposition: inputs.disposition,
-            },
-        };
-        current.check()?;
-        Ok(current)
+        let mut pending = self.retain_acquisition(stage);
+        pending.prepare()?;
+        pending.require_checked()?;
+        Ok(pending.move_checked())
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn retain_acquisition<'role>(
+        self,
+        stage: EnrolledRoleStage<'role>,
+    ) -> PendingPhysicalAcquisition<'file, 'role> {
+        let PendingPreparedFilePhase {
+            volume,
+            selection,
+            directory,
+            anchor,
+            file,
+            identity,
+            layout,
+            process,
+            thread,
+            disposition,
+        } = self.inputs;
+        PendingPhysicalAcquisition {
+            inputs: Some(PhysicalFileInputs {
+                selection,
+                directory,
+                anchor,
+                file,
+                identity,
+                layout,
+                process,
+                thread,
+                disposition,
+                _local: std::marker::PhantomData,
+            }),
+            volume: volume.retain_current(stage),
+            phase: None,
+            state: PhysicalAcquisitionState::Fresh,
+            counter_entry_spent: false,
+        }
     }
 }
 
@@ -1305,5 +1577,32 @@ mod restore_native_retirement_tests {
         }
         assert!(!continuation);
         assert!(super::FilePhaseDisposition::begin(&mut continuation).is_err());
+    }
+}
+
+impl CurrentPhysicalFilePhase<'_, '_> {
+    pub(in crate::security_epoch::storage_authority) fn post_counter(
+        &mut self,
+        counter: &mut PendingCounterRequest<'_>,
+    ) -> Result<()> {
+        self.inner.phase.post_counter(counter)
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn post_retained_owner(
+        &mut self,
+    ) -> Result<()> {
+        self.inner.phase.post_retained_owner()
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn post_controller_peer(
+        &mut self,
+        peer: &mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity,
+    ) -> Result<()> {
+        self.inner.phase.post_controller_peer(peer)
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn refuse_retained_resources(&mut self) {
+        self.inner.disposition.refuse();
+        self.inner.phase.refuse();
     }
 }

@@ -1,7 +1,7 @@
 //! Own the SAME joined durable initial file and authenticated App peer. This
 //! is conditional PD/ext4 durability, not effective IAM or active writer proof.
 
-use super::preparation::PendingPhysicalFilePhase;
+use super::preparation::{PendingPhysicalAcquisition, PendingPhysicalFilePhase};
 use super::{
     AppFileContinuity, AuthenticationStoreFiles, CurrentPhysicalFilePhase,
     CurrentPreparedFilePhase, NativeApprovalSource, PreparedFileContinuity,
@@ -9,6 +9,7 @@ use super::{
 use crate::security_epoch::{
     authenticated_reads::{
         AuthenticatedReads, ControllerEpochReads, CounterConnectionSlot, CounterRequest,
+        PendingCounterRequest,
     },
     bootstrap::{ActiveLineage, ActiveObservation},
     controller::{
@@ -151,6 +152,237 @@ pub(in crate::security_epoch) struct PendingControllerStoragePhase<'storage> {
     continuation: &'storage mut bool,
 }
 
+/// Partial custody for the actual initial Controller/file/peer acquisition.
+/// The actual stage lives in the physical root, never in a self-borrowed owner.
+pub(in crate::security_epoch) struct PendingControllerStorageAcquisition<'storage, 'role> {
+    file: PendingPhysicalAcquisition<'storage, 'role>,
+    peer: Option<&'storage mut ControllerHolderPeerContinuity>,
+    continuation: Option<&'storage mut bool>,
+    phase: Option<CurrentControllerStoragePhase<'storage, 'role>>,
+    state: ControllerAcquisitionState,
+}
+
+#[derive(PartialEq, Eq)]
+enum ControllerAcquisitionState {
+    Fresh,
+    Entered,
+    Assembled,
+    Checked,
+    Transferred,
+    Refused,
+}
+
+fn settle_controller_acquisition_posts(
+    requested: std::thread::Result<Result<()>>,
+    owner: std::thread::Result<Result<()>>,
+    peer: std::thread::Result<Result<()>>,
+) -> Result<()> {
+    // Every actual operation already ran while its actual fields were held.
+    for result in [requested, owner, peer] {
+        match result {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result?,
+        }
+    }
+    Ok(())
+}
+
+impl<'storage, 'role> PendingControllerStorageAcquisition<'storage, 'role> {
+    pub(in crate::security_epoch) fn prepare_counter(
+        &mut self,
+        counter: &mut PendingCounterRequest<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.state == ControllerAcquisitionState::Fresh && self.phase.is_none(),
+                "controller_storage_counter_preparation_spent"
+            );
+            self.file.prepare_counter(counter)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) {
+            counter.refuse();
+            self.refuse();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch) fn post_counter(
+        &mut self,
+        counter: &mut PendingCounterRequest<'_>,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.file.post_counter(counter)
+            } else {
+                self.file.post_counter(counter)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            counter.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch) fn prepare(&mut self) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.state == ControllerAcquisitionState::Fresh
+                    && self.peer.is_some()
+                    && self.continuation.is_some()
+                    && self.phase.is_none(),
+                "controller_storage_acquisition_spent"
+            );
+            self.state = ControllerAcquisitionState::Entered;
+            ensure!(
+                !**self
+                    .continuation
+                    .as_ref()
+                    .expect("actual retained continuation"),
+                "controller_storage_phase_released"
+            );
+            self.file.prepare()?;
+            self.file.check_complete()?;
+            self.file.check_peer_complete(
+                self.peer
+                    .as_deref_mut()
+                    .expect("actual retained Controller peer"),
+            )?;
+            // All fallible validation precedes the first take. No callback or
+            // I/O intervenes before the complete actual phase is installed.
+            self.file.require_checked()?;
+            ensure!(
+                self.peer.is_some() && self.continuation.is_some() && self.phase.is_none(),
+                "controller_storage_acquisition_inputs_missing"
+            );
+            let peer = self
+                .peer
+                .take()
+                .expect("prevalidated actual Controller peer");
+            let continuation = self
+                .continuation
+                .take()
+                .expect("prevalidated actual continuation");
+            let file = self.file.move_checked();
+            self.phase = Some(CurrentControllerStoragePhase {
+                file,
+                peer: PeerFence::Retained(peer),
+                continuation,
+            });
+            self.state = ControllerAcquisitionState::Assembled;
+            self.phase
+                .as_mut()
+                .expect("installed whole Controller phase")
+                .check()
+        }));
+        let owner_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_owner()));
+        let peer_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_peer()));
+        if !matches!(&requested, Ok(Ok(())))
+            || !matches!(&owner_post, Ok(Ok(())))
+            || !matches!(&peer_post, Ok(Ok(())))
+        {
+            self.refuse();
+        }
+        settle_controller_acquisition_posts(requested, owner_post, peer_post)?;
+        self.state = ControllerAcquisitionState::Checked;
+        Ok(())
+    }
+
+    pub(in crate::security_epoch) fn post_owner(&mut self) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.file.post_retained_owner()
+            } else {
+                self.file.post_owner()
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch) fn post_peer(&mut self) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                let PeerFence::Retained(peer) = &mut phase.peer else {
+                    anyhow::bail!("controller_storage_retained_peer_required");
+                };
+                phase.file.post_controller_peer(peer)
+            } else {
+                let peer = self
+                    .peer
+                    .as_deref_mut()
+                    .ok_or_else(|| anyhow::anyhow!("controller_storage_peer_missing"))?;
+                self.file.post_controller_peer(peer)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch) fn require_checked(&mut self) -> Result<()> {
+        if self.state != ControllerAcquisitionState::Checked || self.phase.is_none() {
+            self.refuse();
+            anyhow::bail!("controller_storage_acquisition_not_checked");
+        }
+        Ok(())
+    }
+
+    pub(in crate::security_epoch) fn move_checked(
+        &mut self,
+    ) -> CurrentControllerStoragePhase<'storage, 'role> {
+        if self.state != ControllerAcquisitionState::Checked || self.phase.is_none() {
+            self.refuse();
+            panic!("prevalidated whole Controller phase required");
+        }
+        let phase = self
+            .phase
+            .take()
+            .expect("prevalidated whole Controller phase");
+        self.state = ControllerAcquisitionState::Transferred;
+        phase
+    }
+
+    pub(in crate::security_epoch) fn refuse(&mut self) {
+        self.state = ControllerAcquisitionState::Refused;
+        self.file.refuse();
+        if let Some(peer) = self.peer.as_deref_mut() {
+            peer.refuse();
+        }
+        if let Some(continuation) = self.continuation.as_deref_mut() {
+            *continuation = false;
+        }
+        if let Some(phase) = &mut self.phase {
+            phase.refuse();
+            phase.file.refuse_retained_resources();
+        }
+    }
+}
+
+impl Drop for PendingControllerStorageAcquisition<'_, '_> {
+    fn drop(&mut self) {
+        if self.state != ControllerAcquisitionState::Transferred {
+            self.refuse();
+        }
+    }
+}
+
 const _: () = {
     macro_rules! assert_not_impl {
         ($owner:ty, $bound:path) => {{
@@ -162,6 +394,26 @@ const _: () = {
             let _ = <$owner as Ambiguous<_>>::check;
         }};
     }
+    assert_not_impl!(PendingControllerStorageAcquisition<'static, 'static>, Clone);
+    assert_not_impl!(PendingControllerStorageAcquisition<'static, 'static>, Copy);
+    assert_not_impl!(
+        PendingControllerStorageAcquisition<'static, 'static>,
+        Default
+    );
+    assert_not_impl!(PendingControllerStorageAcquisition<'static, 'static>, Send);
+    assert_not_impl!(PendingControllerStorageAcquisition<'static, 'static>, Sync);
+    assert_not_impl!(
+        PendingControllerStorageAcquisition<'static, 'static>,
+        std::fmt::Debug
+    );
+    assert_not_impl!(
+        PendingControllerStorageAcquisition<'static, 'static>,
+        serde::Serialize
+    );
+    assert_not_impl!(
+        PendingControllerStorageAcquisition<'static, 'static>,
+        serde::Deserialize<'static>
+    );
     assert_not_impl!(PendingControllerStoragePhase<'static>, Clone);
     assert_not_impl!(PendingControllerStoragePhase<'static>, Copy);
     assert_not_impl!(PendingControllerStoragePhase<'static>, Default);
@@ -539,22 +791,27 @@ mod current_acquisition_tests {
 }
 
 impl<'storage> PendingControllerStoragePhase<'storage> {
+    pub(in crate::security_epoch) fn retain_acquisition<'role>(
+        self,
+        stage: EnrolledRoleStage<'role>,
+    ) -> PendingControllerStorageAcquisition<'storage, 'role> {
+        PendingControllerStorageAcquisition {
+            file: self.file.retain_acquisition(stage),
+            peer: Some(self.peer),
+            continuation: Some(self.continuation),
+            phase: None,
+            state: ControllerAcquisitionState::Fresh,
+        }
+    }
+
     pub(in crate::security_epoch) fn acquire<'role>(
         self,
         stage: EnrolledRoleStage<'role>,
     ) -> Result<CurrentControllerStoragePhase<'storage, 'role>> {
-        ensure!(!*self.continuation, "controller_storage_phase_released");
-        let mut file = self.file.acquire(stage)?;
-        file.check()?;
-        self.peer
-            .check_retained_identity(file.controller_stage_after_check()?)?;
-        let mut phase = CurrentControllerStoragePhase {
-            file,
-            peer: PeerFence::Retained(self.peer),
-            continuation: self.continuation,
-        };
-        phase.check()?;
-        Ok(phase)
+        let mut pending = self.retain_acquisition(stage);
+        pending.prepare()?;
+        pending.require_checked()?;
+        Ok(pending.move_checked())
     }
 }
 
@@ -2009,5 +2266,632 @@ mod settlement_boundary_tests {
             method[0].block.to_token_stream().to_string(),
             expected.to_token_stream().to_string()
         );
+    }
+}
+
+#[cfg(test)]
+mod retained_controller_source_tests {
+    use quote::ToTokens as _;
+
+    fn method(source: &str, owner: &str, name: &str) -> syn::ImplItemFn {
+        let mut found = Vec::new();
+        for item in syn::parse_file(source).unwrap().items {
+            let syn::Item::Impl(item) = item else {
+                continue;
+            };
+            if !matches!(&*item.self_ty,syn::Type::Path(p) if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+            {
+                continue;
+            }
+            for member in item.items {
+                if let syn::ImplItem::Fn(f) = member
+                    && f.sig.ident == name
+                {
+                    found.push(f);
+                }
+            }
+        }
+        assert_eq!(found.len(), 1);
+        found.pop().unwrap()
+    }
+
+    fn same(source: &str, owner: &str, name: &str, expected: &str) -> bool {
+        method(source, owner, name)
+            .block
+            .to_token_stream()
+            .to_string()
+            == syn::parse_str::<syn::Block>(expected)
+                .unwrap()
+                .to_token_stream()
+                .to_string()
+    }
+
+    fn preparation_shape(source: &str) -> bool {
+        same(
+            source,
+            "PendingControllerStoragePhase",
+            "retain_acquisition",
+            r#"{
+            PendingControllerStorageAcquisition {file:self.file.retain_acquisition(stage),peer:Some(self.peer),continuation:Some(self.continuation),phase:None,state:ControllerAcquisitionState::Fresh,}
+        }"#,
+        ) && same(
+            source,
+            "PendingControllerStoragePhase",
+            "acquire",
+            r#"{let mut pending=self.retain_acquisition(stage);pending.prepare()?;pending.require_checked()?;Ok(pending.move_checked())}"#,
+        ) && same(
+            source,
+            "PendingControllerStorageAcquisition",
+            "prepare",
+            r#"{
+            let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ensure!(self.state==ControllerAcquisitionState::Fresh && self.peer.is_some() && self.continuation.is_some() && self.phase.is_none(),"controller_storage_acquisition_spent");
+                self.state=ControllerAcquisitionState::Entered;
+                ensure!(!**self.continuation.as_ref().expect("actual retained continuation"),"controller_storage_phase_released");
+                self.file.prepare()?;
+                self.file.check_complete()?;
+                self.file.check_peer_complete(self.peer.as_deref_mut().expect("actual retained Controller peer"),)?;
+                self.file.require_checked()?;
+                ensure!(self.peer.is_some() && self.continuation.is_some() && self.phase.is_none(),"controller_storage_acquisition_inputs_missing");
+                let peer=self.peer.take().expect("prevalidated actual Controller peer");
+                let continuation=self.continuation.take().expect("prevalidated actual continuation");
+                let file=self.file.move_checked();
+                self.phase=Some(CurrentControllerStoragePhase {file,peer:PeerFence::Retained(peer),continuation,});
+                self.state=ControllerAcquisitionState::Assembled;
+                self.phase.as_mut().expect("installed whole Controller phase").check()
+            }));
+            let owner_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_owner()));
+            let peer_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_peer()));
+            if !matches!(&requested,Ok(Ok(()))) || !matches!(&owner_post,Ok(Ok(()))) || !matches!(&peer_post,Ok(Ok(()))) {self.refuse();}
+            settle_controller_acquisition_posts(requested,owner_post,peer_post)?;
+            self.state=ControllerAcquisitionState::Checked;
+            Ok(())
+        }"#,
+        ) && same(
+            source,
+            "PendingControllerStorageAcquisition",
+            "prepare_counter",
+            r#"{
+            let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ensure!(self.state==ControllerAcquisitionState::Fresh && self.phase.is_none(),"controller_storage_counter_preparation_spent");
+                self.file.prepare_counter(counter)
+            }));
+            if !matches!(&requested,Ok(Ok(()))) {counter.refuse();self.refuse();}
+            match requested {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+        }"#,
+        ) && same(
+            source,
+            "PendingControllerStorageAcquisition",
+            "post_counter",
+            r#"{
+            let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(phase)=&mut self.phase {phase.file.post_counter(counter)}else{self.file.post_counter(counter)}
+            }));
+            if !matches!(&posted,Ok(Ok(()))) {counter.refuse();self.refuse();}
+            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+        }"#,
+        ) && same(
+            source,
+            "PendingControllerStorageAcquisition",
+            "move_checked",
+            r#"{
+            if self.state!=ControllerAcquisitionState::Checked || self.phase.is_none(){self.refuse();panic!("prevalidated whole Controller phase required");}
+            let phase=self.phase.take().expect("prevalidated whole Controller phase");self.state=ControllerAcquisitionState::Transferred;phase
+        }"#,
+        )
+    }
+
+    #[test]
+    fn actual_controller_preparation_holds_stage_first_and_installs_whole_before_checks_and_all_posts()
+     {
+        let source = include_str!("initial.rs");
+        assert!(preparation_shape(source));
+        for (owner, name, from, to) in [
+            (
+                "PendingControllerStorageAcquisition",
+                "prepare_counter",
+                "self . file . prepare_counter (counter)",
+                "foreign.prepare_counter(counter)",
+            ),
+            (
+                "PendingControllerStorageAcquisition",
+                "post_counter",
+                "phase . file . post_counter (counter)",
+                "Ok(())",
+            ),
+            (
+                "PendingControllerStoragePhase",
+                "retain_acquisition",
+                "self . file . retain_acquisition (stage)",
+                "foreign.retain_acquisition(stage)",
+            ),
+            (
+                "PendingControllerStoragePhase",
+                "acquire",
+                "pending . prepare ()",
+                "Ok(())",
+            ),
+            (
+                "PendingControllerStorageAcquisition",
+                "prepare",
+                "self . file . check_complete ()",
+                "Ok(())",
+            ),
+            (
+                "PendingControllerStorageAcquisition",
+                "prepare",
+                "check_peer_complete",
+                "post_controller_peer",
+            ),
+            (
+                "PendingControllerStorageAcquisition",
+                "prepare",
+                "self . file . require_checked ()",
+                "Ok(())",
+            ),
+            (
+                "PendingControllerStorageAcquisition",
+                "prepare",
+                "self . post_owner ()",
+                "Ok(())",
+            ),
+            (
+                "PendingControllerStorageAcquisition",
+                "prepare",
+                "self . post_peer ()",
+                "Ok(())",
+            ),
+            (
+                "PendingControllerStorageAcquisition",
+                "prepare",
+                "self . state = ControllerAcquisitionState :: Checked ;",
+                "",
+            ),
+            (
+                "PendingControllerStorageAcquisition",
+                "prepare",
+                "PeerFence :: Retained (peer)",
+                "PeerFence::Current(peer)",
+            ),
+            (
+                "PendingControllerStorageAcquisition",
+                "move_checked",
+                "self . state != ControllerAcquisitionState :: Checked",
+                "false",
+            ),
+        ] {
+            let mut file = syn::parse_file(source).unwrap();
+            let mut selected = 0;
+            for item in &mut file.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(p)if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+                {
+                    continue;
+                }
+                for member in &mut item.items {
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        selected += 1;
+                        let text = f.block.to_token_stream().to_string();
+                        assert_eq!(
+                            text.matches(from).count(),
+                            1,
+                            "actual{owner}::{name} mutation"
+                        );
+                        f.block = syn::parse_str(&text.replacen(from, to, 1)).unwrap();
+                    }
+                }
+            }
+            assert_eq!(selected, 1);
+            assert!(!preparation_shape(&file.to_token_stream().to_string()));
+        }
+    }
+
+    fn negative_and_posts(source: &str, physical: &str) -> bool {
+        same(
+            source,
+            "PendingControllerStorageAcquisition",
+            "refuse",
+            r#"{
+            self.state=ControllerAcquisitionState::Refused;
+            self.file.refuse();
+            if let Some(peer)=self.peer.as_deref_mut(){peer.refuse();}
+            if let Some(continuation)=self.continuation.as_deref_mut(){*continuation=false;}
+            if let Some(phase)=&mut self.phase {phase.refuse();phase.file.refuse_retained_resources();}
+        }"#,
+        ) && same(
+            source,
+            "PendingControllerStorageAcquisition",
+            "drop",
+            r#"{if self.state!=ControllerAcquisitionState::Transferred{self.refuse();}}"#,
+        ) && same(
+            physical,
+            "CurrentPhysicalFilePhase",
+            "refuse_retained_resources",
+            r#"{self.inner.disposition.refuse();self.inner.phase.refuse();}"#,
+        ) && same(
+            source,
+            "PendingControllerStorageAcquisition",
+            "post_owner",
+            r#"{
+            let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(phase)=&mut self.phase {phase.file.post_retained_owner()}else{self.file.post_owner()}
+            }));
+            if !matches!(&posted,Ok(Ok(()))){self.refuse();}
+            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+        }"#,
+        ) && same(
+            source,
+            "PendingControllerStorageAcquisition",
+            "post_peer",
+            r#"{
+            let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(phase)=&mut self.phase {
+                    let PeerFence::Retained(peer)=&mut phase.peer else {anyhow::bail!("controller_storage_retained_peer_required");};
+                    phase.file.post_controller_peer(peer)
+                }else {
+                    let peer=self.peer.as_deref_mut().ok_or_else(||anyhow::anyhow!("controller_storage_peer_missing"))?;
+                    self.file.post_controller_peer(peer)
+                }
+            }));
+            if !matches!(&posted,Ok(Ok(()))){self.refuse();}
+            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+        }"#,
+        )
+    }
+
+    fn fixed_adapters(physical: &str, volume: &str) -> bool {
+        same(
+            physical,
+            "PendingPhysicalAcquisition",
+            "check_complete",
+            r#"{let checked=(||{self.require_checked()?;self.phase.as_mut().expect("checked actual physical phase").check()})();if checked.is_err(){self.refuse();}checked}"#,
+        ) && same(
+            physical,
+            "PendingPhysicalAcquisition",
+            "check_peer_complete",
+            r#"{
+            let checked=(|| {self.require_checked()?;peer.check_retained_identity(self.phase.as_mut().expect("checked actual physical phase").controller_stage_after_check()?,)})();
+            if checked.is_err(){peer.refuse();self.refuse();}checked
+        }"#,
+        ) && same(
+            physical,
+            "PendingPhysicalAcquisition",
+            "post_controller_peer",
+            r#"{
+            let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(phase)=&mut self.phase {phase.post_controller_peer(peer)}else{self.volume.post_controller_peer(peer)}
+            }));
+            if !matches!(&posted,Ok(Ok(()))) {peer.refuse();self.refuse();}
+            match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+        }"#,
+        ) && same(
+            physical,
+            "CurrentPhysicalFilePhase",
+            "post_counter",
+            r#"{self.inner.phase.post_counter(counter)}"#,
+        ) && same(
+            physical,
+            "CurrentPhysicalFilePhase",
+            "post_retained_owner",
+            r#"{self.inner.phase.post_retained_owner()}"#,
+        ) && same(
+            physical,
+            "CurrentPhysicalFilePhase",
+            "post_controller_peer",
+            r#"{self.inner.phase.post_controller_peer(peer)}"#,
+        ) && same(
+            volume,
+            "CurrentVolumePhase",
+            "post_controller_peer",
+            r#"{
+            let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {peer.check_retained_identity(&mut self.reader.stage)}));
+            if !matches!(&posted,Ok(Ok(()))){peer.refuse();self.refuse();}
+            match posted{Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+        }"#,
+        ) && same(
+            volume,
+            "PendingCurrentVolume",
+            "post_controller_peer",
+            r#"{
+            let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(phase)=&mut self.phase {phase.post_controller_peer(peer)}
+                else if let Some(reader)=&mut self.request.reader {peer.check_retained_identity(&mut reader.stage)}
+                else {peer.check_retained_identity(self.request.stage.as_mut().ok_or_else(||anyhow::anyhow!("storage_native_input_stage_missing"))?,)}
+            }));
+            if !matches!(&posted,Ok(Ok(()))){peer.refuse();self.refuse();}
+            match posted{Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+        }"#,
+        )
+    }
+
+    #[test]
+    fn actual_controller_fixed_adapters_keep_positive_guards_separate_from_owed_peer_posts() {
+        let physical = include_str!("preparation/continuity.rs");
+        let volume = include_str!("native_volume.rs");
+        assert!(fixed_adapters(physical, volume));
+        for (in_volume, owner, name, from, to) in [
+            (
+                false,
+                "PendingPhysicalAcquisition",
+                "post_controller_peer",
+                "self . volume . post_controller_peer (peer)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CurrentPhysicalFilePhase",
+                "post_counter",
+                "self . inner . phase . post_counter (counter)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "PendingPhysicalAcquisition",
+                "check_peer_complete",
+                "controller_stage_after_check",
+                "controller_stage",
+            ),
+            (
+                false,
+                "PendingPhysicalAcquisition",
+                "check_complete",
+                "self . require_checked ()",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CurrentPhysicalFilePhase",
+                "post_retained_owner",
+                "self . inner . phase . post_retained_owner ()",
+                "Ok(())",
+            ),
+            (
+                true,
+                "CurrentVolumePhase",
+                "post_controller_peer",
+                "& mut self . reader . stage",
+                "unrelated_stage",
+            ),
+            (
+                true,
+                "CurrentVolumePhase",
+                "post_controller_peer",
+                "peer . refuse () ;",
+                "",
+            ),
+            (
+                true,
+                "PendingCurrentVolume",
+                "post_controller_peer",
+                "self . request . reader",
+                "foreign.reader",
+            ),
+            (
+                true,
+                "PendingCurrentVolume",
+                "post_controller_peer",
+                "self . request . stage",
+                "foreign.stage",
+            ),
+            (
+                true,
+                "PendingCurrentVolume",
+                "post_controller_peer",
+                "self . refuse () ;",
+                "",
+            ),
+        ] {
+            let mut file = syn::parse_file(if in_volume { volume } else { physical }).unwrap();
+            let mut selected = 0;
+            for item in &mut file.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(p)if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+                {
+                    continue;
+                }
+                for member in &mut item.items {
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        selected += 1;
+                        let text = f.block.to_token_stream().to_string();
+                        assert_eq!(
+                            text.matches(from).count(),
+                            1,
+                            "actual{owner}::{name} mutation"
+                        );
+                        f.block = syn::parse_str(&text.replacen(from, to, 1)).unwrap();
+                    }
+                }
+            }
+            assert_eq!(selected, 1);
+            let changed = file.to_token_stream().to_string();
+            assert!(!fixed_adapters(
+                if in_volume { physical } else { &changed },
+                if in_volume { &changed } else { volume }
+            ));
+        }
+    }
+
+    #[test]
+    fn actual_controller_negative_dispatch_reaches_moved_volume_and_independent_posts_without_file_guards()
+     {
+        let source = include_str!("initial.rs");
+        let physical = include_str!("preparation/continuity.rs");
+        assert!(negative_and_posts(source, physical));
+        for (in_physical, owner, name, from, to) in [
+            (
+                false,
+                "PendingControllerStorageAcquisition",
+                "refuse",
+                "phase . file . refuse_retained_resources () ;",
+                "",
+            ),
+            (
+                false,
+                "PendingControllerStorageAcquisition",
+                "refuse",
+                "self . file . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "PendingControllerStorageAcquisition",
+                "refuse",
+                "peer . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "PendingControllerStorageAcquisition",
+                "drop",
+                "self . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "PendingControllerStorageAcquisition",
+                "post_owner",
+                "phase . file . post_retained_owner ()",
+                "Ok(())",
+            ),
+            (
+                false,
+                "PendingControllerStorageAcquisition",
+                "post_peer",
+                "phase . file . post_controller_peer (peer)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "PendingControllerStorageAcquisition",
+                "post_peer",
+                r#"let PeerFence :: Retained (peer) = & mut phase . peer else { anyhow :: bail ! ("controller_storage_retained_peer_required") ; } ;"#,
+                r#"let PeerFence::Current(peer)=&mut phase.peer else {anyhow::bail!("wrong");};"#,
+            ),
+            (
+                true,
+                "CurrentPhysicalFilePhase",
+                "refuse_retained_resources",
+                "self . inner . phase . refuse () ;",
+                "",
+            ),
+        ] {
+            let mut file = syn::parse_file(if in_physical { physical } else { source }).unwrap();
+            let mut selected = 0;
+            for item in &mut file.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(p)if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+                {
+                    continue;
+                }
+                for member in &mut item.items {
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        selected += 1;
+                        let text = f.block.to_token_stream().to_string();
+                        assert_eq!(
+                            text.matches(from).count(),
+                            1,
+                            "actual{owner}::{name} mutation"
+                        );
+                        f.block = syn::parse_str(&text.replacen(from, to, 1)).unwrap();
+                    }
+                }
+            }
+            assert_eq!(selected, 1);
+            let changed = file.to_token_stream().to_string();
+            assert!(!negative_and_posts(
+                if in_physical { source } else { &changed },
+                if in_physical { &changed } else { physical }
+            ));
+        }
+    }
+
+    #[test]
+    fn actual_controller_parent_settlement_preserves_first_error_and_unwind_after_all_results_exist()
+     {
+        #[derive(Debug)]
+        struct Primary(std::sync::Arc<()>);
+        impl std::fmt::Display for Primary {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("foreign formatting forbidden")
+            }
+        }
+        impl std::error::Error for Primary {}
+        let identity = std::sync::Arc::new(());
+        let primary = anyhow::Error::new(Primary(identity.clone()));
+        let result = super::settle_controller_acquisition_posts(
+            Ok(Err(primary)),
+            Err(Box::new(41u32)),
+            Ok(Err(anyhow::anyhow!("later peer refused"))),
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &result.unwrap_err().downcast_ref::<Primary>().unwrap().0,
+            &identity
+        ));
+        let raised = std::panic::catch_unwind(|| {
+            super::settle_controller_acquisition_posts(
+                Err(Box::new(43u32)),
+                Err(Box::new(47u32)),
+                Ok(Ok(())),
+            )
+        });
+        assert_eq!(*raised.unwrap_err().downcast::<u32>().unwrap(), 43);
+        assert!(
+            super::settle_controller_acquisition_posts(Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))).is_ok()
+        );
+        // Every position can be the only failure. Later typed errors or
+        // panics also cannot replace the first actual failure/payload.
+        for first in 0..3 {
+            for panic in [false, true] {
+                for later_kind in 0..3 {
+                    let mut results: [std::thread::Result<anyhow::Result<()>>; 3] =
+                        std::array::from_fn(|_| Ok(Ok(())));
+                    let error = anyhow::Error::new(Primary(identity.clone()));
+                    let error_pointer = error.downcast_ref::<Primary>().unwrap() as *const Primary;
+                    let payload = Box::new(59_u32);
+                    let panic_pointer = &*payload as *const u32;
+                    results[first] = if panic { Err(payload) } else { Ok(Err(error)) };
+                    for later in results.iter_mut().skip(first + 1) {
+                        *later = match later_kind {
+                            0 => Ok(Ok(())),
+                            1 => Ok(Err(anyhow::anyhow!("later refused"))),
+                            _ => Err(Box::new(61_u32)),
+                        };
+                    }
+                    let [requested, owner, peer] = results;
+                    let actual = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        super::settle_controller_acquisition_posts(requested, owner, peer)
+                    }));
+                    if panic {
+                        let Err(payload) = actual else {
+                            panic!("first actual parent panic required");
+                        };
+                        assert_eq!(
+                            payload.downcast_ref::<u32>().unwrap() as *const u32,
+                            panic_pointer
+                        );
+                    } else {
+                        let error = actual
+                            .expect("earlier typed error cannot be displaced")
+                            .unwrap_err();
+                        assert_eq!(
+                            error.downcast_ref::<Primary>().unwrap() as *const Primary,
+                            error_pointer
+                        );
+                    }
+                }
+            }
+        }
     }
 }
