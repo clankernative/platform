@@ -2566,15 +2566,21 @@ mod tests {
         );
         assert_eq!(message, "invalid candidate build binding");
         let value: Value = serde_json::from_str(CANDIDATE).unwrap();
-        let mut unported = value["binding"].clone();
-        unported.as_object_mut().unwrap().remove("ci_artifact");
-        fs::write(&binding, unported.to_string()).unwrap();
+        let mut scoped_only = value["binding"].clone();
+        scoped_only.as_object_mut().unwrap().remove("ci_artifact");
+        fs::write(&binding, scoped_only.to_string()).unwrap();
+        let mut legacy_spec: Value = serde_json::from_str(SPEC).unwrap();
+        legacy_spec["forge"].as_object_mut().unwrap().remove("oidc");
+        fs::write(instance.join("day2.json"), legacy_spec.to_string()).unwrap();
         assert!(
             failure(&candidate_run(&build, 6))
                 .2
                 .starts_with("builds without a qualified SDK release and a checked main artifact")
         );
-        // With a valid binding, the first read is the state bucket's: no gcloud here.
+        // Scoped CI accepts the omitted contract. The first read is the state bucket's: no gcloud here.
+        fs::write(instance.join("day2.json"), SPEC).unwrap();
+        assert!(failure(&candidate_run(&build, 6)).2.contains("gcloud"));
+        // The existing shape still works for a scoped instance that has older bindings.
         fs::write(&binding, value["binding"].to_string()).unwrap();
         assert!(failure(&candidate_run(&build, 6)).2.contains("gcloud"));
         assert!(!output.exists());
