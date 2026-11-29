@@ -487,8 +487,7 @@ impl<'controller> RetainedScheduledBackupAction<'controller> {
                 storage.refuse();
                 root.refuse();
             }
-            let unavailable = settle(requested, checked)?;
-            match unavailable {}
+            settle(requested, checked).map(|unavailable| match unavailable {})
         }
     }
 

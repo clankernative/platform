@@ -102,7 +102,7 @@ impl PendingBackupOperationBirth {
                     .expect("held actual birth directory"),
             )?);
             self.post_directory_data(directory)?;
-            original.remaining()
+            original.remaining().map(|_| ())
         }
         #[cfg(not(target_os = "linux"))]
         {

@@ -1028,9 +1028,10 @@ fn begin_app_backup_source<'peer>(
             hold.check_drained()?;
             observation.check(stage)?;
             owner.check_resources(stage, &mut acquisition)?;
-            owner.channel.receive_idle(
+            let peer = &mut *owner;
+            peer.channel.receive_idle(
                 super::super::peer_idle::PeerChannel::BackupSourceWake,
-                &owner.initial,
+                &peer.initial,
                 sequence,
                 &mut acquisition,
             )
@@ -1039,9 +1040,10 @@ fn begin_app_backup_source<'peer>(
         let notified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             owner.check_resources(stage, &mut acquisition)?;
             hold.check_drained()?;
-            owner.channel.notify_idle(
+            let peer = &mut *owner;
+            peer.channel.notify_idle(
                 super::super::peer_idle::PeerChannel::Storage,
-                &owner.initial,
+                &peer.initial,
                 sequence,
             )
         }));

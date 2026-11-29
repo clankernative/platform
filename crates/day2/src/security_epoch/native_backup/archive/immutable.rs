@@ -7,6 +7,8 @@ use super::{CHUNK, ENTRY_LIMIT, FILE_LIMIT, HistoricalArchive, Identity, hash_te
 use crate::backup_archive::{Manifest, NativeArchiveMember, native_archive_commitment};
 use anyhow::{Context, Result, ensure};
 use day2_capabilities::Digest;
+#[cfg(target_os = "linux")]
+use rustix::fs::{Mode, OFlags};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
