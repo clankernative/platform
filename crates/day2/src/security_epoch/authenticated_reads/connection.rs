@@ -897,12 +897,14 @@ impl CounterConnectionSlot {
                     state: CounterPreparationState::Fresh,
                 }))
             }
-            slot => PendingCounterRequestKind::Unavailable(Box::new(PendingUnavailableCounterRequest {
-                slot,
-                narrow: PendingNativeNarrow::empty(),
-                acquisition: None,
-                state: CounterPreparationState::Fresh,
-            })),
+            slot => {
+                PendingCounterRequestKind::Unavailable(Box::new(PendingUnavailableCounterRequest {
+                    slot,
+                    narrow: PendingNativeNarrow::empty(),
+                    acquisition: None,
+                    state: CounterPreparationState::Fresh,
+                }))
+            }
         };
         PendingCounterRequest { kind }
     }
