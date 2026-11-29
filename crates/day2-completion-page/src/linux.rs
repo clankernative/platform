@@ -471,41 +471,79 @@ impl Drop for ReadyPublication {
 /// native completion, role, original, source, FD or upload getter/constructor.
 pub struct ReceivedData {
     descriptor: OwnedFd,
+    phase: std::cell::Cell<ReceivedPhase>,
 }
 
-/// The existing strict ancillary receiver retains its own PIDFD/credentials.
-/// This consumes ONLY its separate page FD; equality is not authentication.
-/// Arbitrary/malicious older writable aliases cannot violate Rust memory safety:
-/// no received memory is mapped or read through a Rust reference at all.
-pub fn validate_received_data(
-    descriptor: OwnedFd,
-    frame: [u8; FRAME_BYTES],
-    expected: Binding,
-) -> Result<ReceivedData, Error> {
-    let (dev, ino) = file_check(descriptor.as_fd())?;
-    let mut expected_frame = [0; FRAME_BYTES];
-    expected_frame[..HEADER_BYTES].copy_from_slice(&expected.header());
-    expected_frame[HEADER_BYTES..HEADER_BYTES + 8].copy_from_slice(&dev.to_le_bytes());
-    expected_frame[HEADER_BYTES + 8..].copy_from_slice(&ino.to_le_bytes());
-    let mut header = [0; HEADER_BYTES];
-    if frame != expected_frame
-        || pread(&descriptor, &mut header, 0).map_err(|e| io_error(FailureKind::Read, e))?
-            != HEADER_BYTES
-        || header != expected.header()
-    {
-        return Err(Error::invalid(FailureKind::Frame));
-    }
-    let received = ReceivedData { descriptor };
-    received.state_data()?;
-    Ok(received)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceivedPhase {
+    Unvalidated,
+    Refused,
+    Validated,
 }
 
 impl ReceivedData {
+    /// Install the actual page in the SAME outer receiving parent before any
+    /// fallible work. This is only an inert owning move, never authentication.
+    /// The strict ancillary attempt separately retains its original receipt.
+    pub fn capture_data(descriptor: OwnedFd) -> Self {
+        Self {
+            descriptor,
+            phase: std::cell::Cell::new(ReceivedPhase::Unvalidated),
+        }
+    }
+
+    fn begin_validation(&mut self) -> Result<(), Error> {
+        let previous = self.phase.replace(ReceivedPhase::Refused);
+        if previous != ReceivedPhase::Unvalidated {
+            return Err(Error::invalid(FailureKind::State));
+        }
+        Ok(())
+    }
+
+    /// Validate once while retaining the exact descriptor on every Err/panic.
+    /// Equality is not authentication. No received memory is mapped or read
+    /// through a Rust reference, including with malicious writable aliases.
+    pub fn validate_data(
+        &mut self,
+        frame: [u8; FRAME_BYTES],
+        expected: Binding,
+    ) -> Result<(), Error> {
+        self.begin_validation()?;
+        let (dev, ino) = file_check(self.descriptor.as_fd())?;
+        let mut expected_frame = [0; FRAME_BYTES];
+        expected_frame[..HEADER_BYTES].copy_from_slice(&expected.header());
+        expected_frame[HEADER_BYTES..HEADER_BYTES + 8].copy_from_slice(&dev.to_le_bytes());
+        expected_frame[HEADER_BYTES + 8..].copy_from_slice(&ino.to_le_bytes());
+        let mut header = [0; HEADER_BYTES];
+        if frame != expected_frame
+            || pread(&self.descriptor, &mut header, 0)
+                .map_err(|e| io_error(FailureKind::Read, e))?
+                != HEADER_BYTES
+            || header != expected.header()
+        {
+            return Err(Error::invalid(FailureKind::Frame));
+        }
+        self.read_state_data()?;
+        self.phase.set(ReceivedPhase::Validated);
+        Ok(())
+    }
+
     /// One kernel byte-copy, with NO read_exact/retry loop. The fence orders
     /// subsequent local work; this is Linux ABI DATA observation, NOT Rust
     /// release/acquire synchronization or an authenticated Known disposition.
     /// All image/header DATA must already be immutable and verified independently.
+    /// A failed observation is terminal while the exact resource stays owned.
     pub fn state_data(&self) -> Result<StateData, Error> {
+        let previous = self.phase.replace(ReceivedPhase::Refused);
+        if previous != ReceivedPhase::Validated {
+            return Err(Error::invalid(FailureKind::State));
+        }
+        let state = self.read_state_data()?;
+        self.phase.set(ReceivedPhase::Validated);
+        Ok(state)
+    }
+
+    fn read_state_data(&self) -> Result<StateData, Error> {
         let mut byte = [0];
         if pread(&self.descriptor, &mut byte, STATE_OFFSET)
             .map_err(|e| io_error(FailureKind::Read, e))?
@@ -603,6 +641,7 @@ const _: () = {
     assert_not_impl!(ReceivedData, rustix::fd::AsFd);
     assert_not_impl!(ReceivedData, rustix::fd::AsRawFd);
     assert_not_impl!(ReceivedData, std::ops::Deref);
+    assert_not_impl!(ReceivedData, Sync);
 };
 
 #[cfg(all(test, feature = "kernel-qualification"))]
@@ -715,7 +754,8 @@ mod tests {
         let mut pending = FreshPage::create(binding()).unwrap().into_pending_attempt();
         pending.send_pending(left.as_fd()).unwrap();
         let (fd, frame) = packet(right.as_fd());
-        let received = validate_received_data(fd, frame, binding()).unwrap();
+        let mut received = ReceivedData::capture_data(fd);
+        received.validate_data(frame, binding()).unwrap();
         (pending, received)
     }
 
@@ -752,7 +792,10 @@ mod tests {
         first_pending.send_pending(left.as_fd()).unwrap();
         let (first_file, first_actual) = packet(right.as_fd());
         assert_eq!(first_actual, first_envelope);
-        let first_received = validate_received_data(first_file, first_envelope, binding()).unwrap();
+        let mut first_received = ReceivedData::capture_data(first_file);
+        first_received
+            .validate_data(first_envelope, binding())
+            .unwrap();
         assert_eq!(first_received.state_data().unwrap(), StateData::Pending);
 
         let mut second_pending = second.into_pending_attempt();
@@ -760,15 +803,21 @@ mod tests {
         let (second_file, second_actual) = packet(right.as_fd());
         assert_eq!(second_actual, second_envelope);
         let duplicate = rustix::io::fcntl_dupfd_cloexec(&second_file, 0).unwrap();
-        let second_received = validate_received_data(duplicate, second_actual, binding()).unwrap();
+        let mut second_received = ReceivedData::capture_data(duplicate);
+        second_received
+            .validate_data(second_actual, binding())
+            .unwrap();
         assert_eq!(second_received.state_data().unwrap(), StateData::Pending);
         // A later native receiver must authenticate the FULL original
         // envelope. Equal core Binding DATA does not select another file.
         assert_eq!(
-            validate_received_data(second_file, first_envelope, binding())
-                .err()
-                .unwrap()
-                .kind,
+            {
+                let mut received = ReceivedData::capture_data(second_file);
+                received.validate_data(first_envelope, binding())
+            }
+            .err()
+            .unwrap()
+            .kind,
             FailureKind::Frame
         );
         let Publication::Known(mut known) = prepared(first_pending).publish() else {
@@ -861,19 +910,29 @@ mod tests {
         ] {
             let copy = duplicate_cloexec(fd.as_fd());
             file_check(copy.as_fd()).unwrap();
-            let baseline = validate_received_data(copy, frame, binding()).unwrap();
+            let mut baseline = ReceivedData::capture_data(copy);
+            baseline.validate_data(frame, binding()).unwrap();
             assert_eq!(baseline.state_data().unwrap(), StateData::Pending);
             let mut changed = frame;
             changed[index] ^= 1;
-            let failure = validate_received_data(duplicate_cloexec(fd.as_fd()), changed, binding())
-                .err()
-                .unwrap();
+            let failure = {
+                let mut received = ReceivedData::capture_data(duplicate_cloexec(fd.as_fd()));
+                received.validate_data(changed, binding())
+            }
+            .err()
+            .unwrap();
             assert_eq!(failure.kind, FailureKind::Frame);
         }
         for index in 0..10 {
             let copy = duplicate_cloexec(fd.as_fd());
             file_check(copy.as_fd()).unwrap();
-            assert!(validate_received_data(copy, frame, binding()).is_ok());
+            assert!(
+                {
+                    let mut received = ReceivedData::capture_data(copy);
+                    received.validate_data(frame, binding())
+                }
+                .is_ok()
+            );
             let mut other = binding();
             let field = match index {
                 0 => &mut other.controller,
@@ -888,24 +947,42 @@ mod tests {
                 _ => &mut other.destination,
             };
             *field = [33; 32];
-            let failure = validate_received_data(duplicate_cloexec(fd.as_fd()), frame, other)
-                .err()
-                .unwrap();
+            let failure = {
+                let mut received = ReceivedData::capture_data(duplicate_cloexec(fd.as_fd()));
+                received.validate_data(frame, other)
+            }
+            .err()
+            .unwrap();
             assert_eq!(failure.kind, FailureKind::Frame);
         }
-        assert!(validate_received_data(fd, frame, binding()).is_ok());
+        assert!(
+            {
+                let mut received = ReceivedData::capture_data(fd);
+                received.validate_data(frame, binding())
+            }
+            .is_ok()
+        );
         // Corrupt the ACTUAL file header while leaving the frame canonical.
         // Frame-only mutations cannot detect deletion of the file comparison.
         for index in [0, 16, 17, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320] {
             let (valid, frame) = foreign_page(PENDING, SEALS);
-            assert!(validate_received_data(valid, frame, binding()).is_ok());
+            assert!(
+                {
+                    let mut received = ReceivedData::capture_data(valid);
+                    received.validate_data(frame, binding())
+                }
+                .is_ok()
+            );
             let (changed, frame) = foreign_profile(PENDING, SEALS, PAGE_BYTES, Some(index));
             file_check(changed.as_fd()).unwrap();
             assert_eq!(
-                validate_received_data(changed, frame, binding())
-                    .err()
-                    .unwrap()
-                    .kind,
+                {
+                    let mut received = ReceivedData::capture_data(changed);
+                    received.validate_data(frame, binding())
+                }
+                .err()
+                .unwrap()
+                .kind,
                 FailureKind::Frame
             );
         }
@@ -1033,7 +1110,8 @@ mod tests {
     #[cfg_attr(not(feature = "kernel-qualification"), test)]
     fn forged_known_is_only_mechanical_data_not_creator_or_native_completion() {
         let (fd, frame) = foreign_page(KNOWN, SEALS);
-        let data = validate_received_data(fd, frame, binding()).unwrap();
+        let mut data = ReceivedData::capture_data(fd);
+        data.validate_data(frame, binding()).unwrap();
         assert_eq!(data.state_data().unwrap(), StateData::Known);
         // There is no conversion from this observation to a native owner,
         // accepted creator, completed handoff, source loan or upload grant.
@@ -1048,24 +1126,36 @@ mod tests {
             SealFlags::SEAL,
         ] {
             let (fd, frame) = foreign_page(PENDING, SEALS & !missing);
-            assert!(validate_received_data(fd, frame, binding()).is_err());
+            assert!(
+                {
+                    let mut received = ReceivedData::capture_data(fd);
+                    received.validate_data(frame, binding())
+                }
+                .is_err()
+            );
         }
         let (fd, frame) = foreign_page(255, SEALS);
         assert_eq!(
-            validate_received_data(fd, frame, binding())
-                .err()
-                .unwrap()
-                .kind,
+            {
+                let mut received = ReceivedData::capture_data(fd);
+                received.validate_data(frame, binding())
+            }
+            .err()
+            .unwrap()
+            .kind,
             FailureKind::State
         );
         for length in [PAGE_BYTES - 1, PAGE_BYTES + 1] {
             let (fd, frame) = foreign_profile(PENDING, SEALS, length, None);
             assert_eq!(rustix::fs::fstat(&fd).unwrap().st_size, length as i64);
             assert_eq!(
-                validate_received_data(fd, frame, binding())
-                    .err()
-                    .unwrap()
-                    .kind,
+                {
+                    let mut received = ReceivedData::capture_data(fd);
+                    received.validate_data(frame, binding())
+                }
+                .err()
+                .unwrap()
+                .kind,
                 FailureKind::File
             );
         }
@@ -1077,10 +1167,13 @@ mod tests {
                 .contains(rustix::io::FdFlags::CLOEXEC)
         );
         assert_eq!(
-            validate_received_data(not_cloexec, frame, binding())
-                .err()
-                .unwrap()
-                .kind,
+            {
+                let mut received = ReceivedData::capture_data(not_cloexec);
+                received.validate_data(frame, binding())
+            }
+            .err()
+            .unwrap()
+            .kind,
             FailureKind::File
         );
         let writable = rustix::fs::open(
@@ -1090,13 +1183,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            validate_received_data(writable, frame, binding())
-                .err()
-                .unwrap()
-                .kind,
+            {
+                let mut received = ReceivedData::capture_data(writable);
+                received.validate_data(frame, binding())
+            }
+            .err()
+            .unwrap()
+            .kind,
             FailureKind::File
         );
-        assert!(validate_received_data(fd, frame, binding()).is_ok());
+        assert!(
+            {
+                let mut received = ReceivedData::capture_data(fd);
+                received.validate_data(frame, binding())
+            }
+            .is_ok()
+        );
     }
 
     fn backing_identity(inner: &Backing) -> (usize, usize, i32, u64, u64) {
@@ -1544,7 +1646,8 @@ mod tests {
             sockopt::set_socket_passpidfd(&peer, true).unwrap();
             rustix::net::send(&peer, b"S", SendFlags::DONTWAIT | SendFlags::NOSIGNAL).unwrap();
             let (fd, frame) = packet(peer.as_fd());
-            let received = validate_received_data(fd, frame, binding()).unwrap();
+            let mut received = ReceivedData::capture_data(fd);
+            received.validate_data(frame, binding()).unwrap();
             if mode == "producer-late-refusal" {
                 assert_eq!(received.state_data().unwrap(), StateData::Pending);
                 rustix::net::send(&peer, b"P", SendFlags::DONTWAIT | SendFlags::NOSIGNAL).unwrap();
@@ -1572,7 +1675,8 @@ mod tests {
         sockopt::set_socket_passpidfd(&peer, true).unwrap();
         rustix::net::send(&peer, b"S", SendFlags::DONTWAIT | SendFlags::NOSIGNAL).unwrap();
         let (fd, frame) = packet(peer.as_fd());
-        let received = validate_received_data(fd, frame, binding()).unwrap();
+        let mut received = ReceivedData::capture_data(fd);
+        received.validate_data(frame, binding()).unwrap();
         assert_eq!(received.state_data().unwrap(), StateData::Known);
         rustix::net::send(&peer, b"P", SendFlags::DONTWAIT | SendFlags::NOSIGNAL).unwrap();
         ack(peer.as_fd(), b'M');
@@ -1591,6 +1695,122 @@ mod tests {
         }
     }
 
+    #[cfg_attr(not(feature = "kernel-qualification"), test)]
+    fn received_page_failures_and_one_shot_validation_retain_actual_descriptor() {
+        let temp = tempfile::tempdir().unwrap();
+        reaped(child(&temp.path().join("unused"), "received-error-custody"));
+    }
+
+    #[cfg_attr(not(feature = "kernel-qualification"), test)]
+    fn received_page_spend_unwind_retains_actual_descriptor_before_validation() {
+        let temp = tempfile::tempdir().unwrap();
+        reaped(child(
+            &temp.path().join("unused"),
+            "received-unwind-custody",
+        ));
+    }
+
+    // These helpers run only in the same explicit isolated child used for
+    // descriptor-zero/census controls. No concurrent test can recycle a local
+    // numeric FD between its drop and this pathname-only observation.
+    fn received_held(data: &ReceivedData, original: (i32, u64, u64)) {
+        assert_eq!(data.descriptor.as_raw_fd(), original.0);
+        let metadata = rustix::fs::fstat(&data.descriptor).unwrap();
+        assert_eq!((metadata.st_dev, metadata.st_ino), (original.1, original.2));
+    }
+
+    fn received_released(raw: i32) {
+        let error = std::fs::symlink_metadata(format!("/proc/self/fd/{raw}"))
+            .err()
+            .expect("isolated owned descriptor must be closed");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    fn received_error_custody_once() {
+        for cut in 0..5 {
+            let (fd, mut frame) = foreign_page(
+                if cut == 2 { 255 } else { PENDING },
+                if cut == 3 {
+                    SEALS & !SealFlags::FUTURE_WRITE
+                } else {
+                    SEALS
+                },
+            );
+            let metadata = rustix::fs::fstat(&fd).unwrap();
+            let original = (fd.as_raw_fd(), metadata.st_dev, metadata.st_ino);
+            let mut data = ReceivedData::capture_data(fd);
+            received_held(&data, original);
+            if cut == 0 {
+                // Observation cannot promote an unvalidated resource. The
+                // failed access permanently spends it before any page read.
+                assert_eq!(data.state_data().err().unwrap().kind, FailureKind::State);
+            } else if cut == 1 {
+                frame[0] ^= 1;
+            }
+            let result = data.validate_data(frame, binding());
+            if cut == 4 {
+                result.unwrap();
+                assert_eq!(data.state_data().unwrap(), StateData::Pending);
+                assert_eq!(
+                    data.validate_data(frame, binding()).err().unwrap().kind,
+                    FailureKind::State
+                );
+            } else {
+                assert_eq!(
+                    result.err().unwrap().kind,
+                    match cut {
+                        0 | 2 => FailureKind::State,
+                        1 => FailureKind::Frame,
+                        _ => FailureKind::File,
+                    }
+                );
+            }
+            // Independent actual resource post, while the original descriptor
+            // remains owned despite an error. No revalidation can revive it.
+            received_held(&data, original);
+            assert!(matches!(data.phase.get(), ReceivedPhase::Refused));
+            assert_eq!(data.state_data().err().unwrap().kind, FailureKind::State);
+            assert_eq!(
+                data.validate_data(frame, binding()).err().unwrap().kind,
+                FailureKind::State
+            );
+            received_held(&data, original);
+            drop(data);
+            received_released(original.0);
+        }
+    }
+
+    fn received_spend_unwind_once() {
+        let (fd, frame) = foreign_page(PENDING, SEALS);
+        let metadata = rustix::fs::fstat(&fd).unwrap();
+        let original = (fd.as_raw_fd(), metadata.st_dev, metadata.st_ino);
+        let mut data = ReceivedData::capture_data(fd);
+        let marker = Box::new(73_u32);
+        let pointer = std::ptr::from_ref(&*marker);
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Exact production spend primitive, before validation's first
+            // file check. This is NOT a panic after successful validation or
+            // a claim that a kernel I/O call was observed to unwind.
+            data.begin_validation().unwrap();
+            std::panic::panic_any(marker);
+        }))
+        .unwrap_err();
+        assert_eq!(
+            std::ptr::from_ref(&**unwind.downcast_ref::<Box<u32>>().unwrap()),
+            pointer
+        );
+        received_held(&data, original);
+        assert!(matches!(data.phase.get(), ReceivedPhase::Refused));
+        assert_eq!(
+            data.validate_data(frame, binding()).err().unwrap().kind,
+            FailureKind::State
+        );
+        assert_eq!(data.state_data().err().unwrap().kind, FailureKind::State);
+        received_held(&data, original);
+        drop(data);
+        received_released(original.0);
+    }
+
     #[cfg(feature = "kernel-qualification")]
     pub(super) fn verify_kernel_qualification() {
         use std::io::Read;
@@ -1607,7 +1827,7 @@ mod tests {
             "PASS actual_backend\nPASS published_cleanup\nPASS abandonment\nPASS competing_terminal\n",
             "PASS all_binding_fields\nPASS readonly_transfer\nPASS forged_known_data\nPASS seals_and_state\n",
             "PASS failed_send\nPASS twice_replay\nPASS foreign_reader\nPASS producer_death\n",
-            "PASS older_nonatomic_alias\nPASS descriptor_zero_cleanup\nPASS owned_envelope_data\nPASS retained_failed_send\nPASS retained_prepare_unwind\nPASS retained_foreign_reader\nCOMPLETE 18\n"
+            "PASS older_nonatomic_alias\nPASS descriptor_zero_cleanup\nPASS owned_envelope_data\nPASS retained_failed_send\nPASS retained_prepare_unwind\nPASS retained_foreign_reader\nPASS retained_received_errors\nPASS retained_received_spend_unwind\nCOMPLETE 20\n"
         );
         assert_eq!(
             actual,
@@ -1666,7 +1886,7 @@ mod tests {
             file.write_all(bytes).unwrap();
             file.sync_all().unwrap();
         }
-        let cases: [(&str, fn()); 18] = [
+        let cases: [(&str, fn()); 20] = [
             (
                 "actual_backend",
                 actual_selected_rustix_backend_is_bound_to_its_build_script,
@@ -1730,15 +1950,17 @@ mod tests {
             ("retained_failed_send", failed_attempts_retain_actual_backing_and_refuse_every_reentry),
             ("retained_prepare_unwind", failed_prepare_and_unwind_keep_the_preinstalled_owner_and_original_failure),
             ("retained_foreign_reader", foreign_reader_retains_data_while_failed_creator_waits_for_its_own_cleanup),
+            ("retained_received_errors", received_page_failures_and_one_shot_validation_retain_actual_descriptor),
+            ("retained_received_spend_unwind", received_page_spend_unwind_retains_actual_descriptor_before_validation),
         ];
         for (name, case) in cases {
             case();
             writeln!(report, "PASS {name}").unwrap();
             report.sync_all().unwrap();
         }
-        writeln!(report, "COMPLETE 18").unwrap();
+        writeln!(report, "COMPLETE 20").unwrap();
         report.sync_all().unwrap();
-        println!("COMPLETION_KERNEL_COMPLETE 18");
+        println!("COMPLETION_KERNEL_COMPLETE 20");
     }
 
     #[cfg_attr(not(feature = "kernel-qualification"), test)]
@@ -1750,6 +1972,16 @@ mod tests {
         let path =
             std::env::var_os("DAY2_COMPLETION_SOCKET").expect("explicit isolated child path");
         let mode = std::env::var("DAY2_COMPLETION_MODE").expect("explicit child case");
+        if mode == "received-error-custody" {
+            received_error_custody_once();
+            println!("COMPLETION_CHILD_PASS");
+            return;
+        }
+        if mode == "received-unwind-custody" {
+            received_spend_unwind_once();
+            println!("COMPLETION_CHILD_PASS");
+            return;
+        }
         if mode == "descriptor-zero" {
             let (fd, frame) = foreign_page(PENDING, SEALS);
             // SAFETY: Only this isolated test child gives up its own stdin;
@@ -1758,7 +1990,8 @@ mod tests {
             let zero = rustix::io::dup(&fd).unwrap();
             assert_eq!(zero.as_raw_fd(), 0);
             rustix::io::fcntl_setfd(&zero, rustix::io::FdFlags::CLOEXEC).unwrap();
-            let received = validate_received_data(zero, frame, binding()).unwrap();
+            let mut received = ReceivedData::capture_data(zero);
+            received.validate_data(frame, binding()).unwrap();
             assert_eq!(received.state_data().unwrap(), StateData::Pending);
             drop(received);
             println!("COMPLETION_CHILD_PASS");
@@ -1864,7 +2097,8 @@ mod tests {
         }
         if mode.starts_with("reader-") {
             let (fd, frame) = packet(socket.as_fd());
-            let received = validate_received_data(fd, frame, binding()).unwrap();
+            let mut received = ReceivedData::capture_data(fd);
+            received.validate_data(frame, binding()).unwrap();
             assert_eq!(received.state_data().unwrap(), StateData::Pending);
             rustix::net::send(&socket, b"P", SendFlags::DONTWAIT | SendFlags::NOSIGNAL).unwrap();
             wait_state(
