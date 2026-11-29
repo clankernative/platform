@@ -50,7 +50,7 @@
     {
       "source": "crates/day2/src/security_epoch/authenticated_reads/connection.rs",
       "scope": "const",
-      "fingerprint": "sha256:855cc2cc85eec0ba237c76d6a3205f25363b12fffa971e8b22393561ce15244d",
+      "fingerprint": "sha256:1b0f2e6fe2665c32fc09dc8cf97710491368afc2c4dcd559074ed6c51aece8ff",
       "registration": null
     },
     {
@@ -321,7 +321,7 @@
     {
       "source": "crates/day2/src/security_epoch/storage_authority/preparation/continuity.rs",
       "scope": "const",
-      "fingerprint": "sha256:f909a61c61b47abf6f83e1d6e25dd174020790e0e30fa5e8f6f1d5524dc63ee0",
+      "fingerprint": "sha256:d2b0dba82db122575ec8e11395d0397f9b27a5c96507f6e85cb314da3cf8dde5",
       "registration": null
     },
     {
@@ -3242,7 +3242,8 @@
         "pub (in crate :: security_epoch) fn refuse (& mut self)",
         "pub (in crate :: security_epoch) fn release_completed_restored (& mut self , mut tail : CompletedRestoredCounterRead , snapshot : & Digest) -> Result < () >",
         "pub (in crate :: security_epoch) fn request < 'connection > (& 'connection mut self , stage : & mut EnrolledRoleStage < '_ > , policy : & InitialBootstrapPolicy , store : & EpochStore , purpose : NativeRole) -> Result < CounterRequest < 'connection > >",
-        "pub (in crate :: security_epoch) fn restored_controller_request < 'connection > (& 'connection mut self , stage : & mut EnrolledRoleStage < '_ > , policy : & InitialBootstrapPolicy , store : & EpochStore) -> Result < CounterRequest < 'connection > >"
+        "pub (in crate :: security_epoch) fn restored_controller_request < 'connection > (& 'connection mut self , stage : & mut EnrolledRoleStage < '_ > , policy : & InitialBootstrapPolicy , store : & EpochStore) -> Result < CounterRequest < 'connection > >",
+        "pub (in crate :: security_epoch) fn retain_request (& mut self) -> PendingCounterRequest < '_ >"
       ],
       "factories": [
         {
@@ -3278,6 +3279,10 @@
         {
           "owner": "CounterConnectionSlot",
           "signature": "pub (in crate :: security_epoch) fn restored_controller_request < 'connection > (& 'connection mut self , stage : & mut EnrolledRoleStage < '_ > , policy : & InitialBootstrapPolicy , store : & EpochStore) -> Result < CounterRequest < 'connection > >"
+        },
+        {
+          "owner": "CounterConnectionSlot",
+          "signature": "pub (in crate :: security_epoch) fn retain_request (& mut self) -> PendingCounterRequest < '_ >"
         }
       ],
       "proof_uses": [],
@@ -3311,6 +3316,18 @@
         {
           "owner": "CounterConnectionSlot",
           "signature": "pub (in crate :: security_epoch) fn restored_controller_request < 'connection > (& 'connection mut self , stage : & mut EnrolledRoleStage < '_ > , policy : & InitialBootstrapPolicy , store : & EpochStore) -> Result < CounterRequest < 'connection > >"
+        },
+        {
+          "owner": "PendingAdmittedCounterRequest < 'connection >",
+          "signature": "fn assemble_checked (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingAdmittedCounterRequest < 'connection >",
+          "signature": "fn move_checked (& mut self) -> CounterRequest < 'connection >"
+        },
+        {
+          "owner": "PendingCounterRequest < 'connection >",
+          "signature": "pub (in crate :: security_epoch) fn move_checked (& mut self) -> CounterRequest < 'connection >"
         }
       ],
       "material_uses": [
@@ -3380,8 +3397,8 @@
       ],
       "factories": [
         {
-          "owner": "CounterConnectionSlot",
-          "signature": "pub (in crate :: security_epoch) fn request < 'connection > (& 'connection mut self , stage : & mut EnrolledRoleStage < '_ > , policy : & InitialBootstrapPolicy , store : & EpochStore , purpose : NativeRole) -> Result < CounterRequest < 'connection > >"
+          "owner": "PendingAdmittedCounterRequest < 'connection >",
+          "signature": "fn assemble_checked (& mut self) -> Result < () >"
         }
       ],
       "material_uses": [
@@ -3394,6 +3411,141 @@
       "kind": "private_material",
       "consuming_methods": [],
       "destructor": "sha256:7ca28b0da7bf967263b3850e0826ea328bf124eb06bad412919cdb3657afec1c"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/authenticated_reads/connection.rs",
+      "type_name": "PendingAdmittedCounterRequest",
+      "owning_children": [],
+      "methods": [
+        "fn assemble_checked (& mut self) -> Result < () >",
+        "fn move_checked (& mut self) -> CounterRequest < 'connection >",
+        "fn post_clock (& mut self) -> Result < () >",
+        "fn post_owner (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
+        "fn prepare_fields (& mut self , stage : & mut EnrolledRoleStage < '_ > , policy : & InitialBootstrapPolicy , store : & EpochStore , purpose : NativeRole) -> Result < () >",
+        "fn refuse (& mut self)",
+        "fn require_checked (& mut self) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "CounterConnectionSlot",
+          "signature": "pub (in crate :: security_epoch) fn retain_request (& mut self) -> PendingCounterRequest < '_ >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "PendingAdmittedCounterRequest < 'connection >",
+          "signature": "fn assemble_checked (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingAdmittedCounterRequest < 'connection >",
+          "signature": "fn move_checked (& mut self) -> CounterRequest < 'connection >"
+        },
+        {
+          "owner": "PendingAdmittedCounterRequest < 'connection >",
+          "signature": "fn post_clock (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingAdmittedCounterRequest < 'connection >",
+          "signature": "fn post_owner (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "PendingAdmittedCounterRequest < 'connection >",
+          "signature": "fn prepare_fields (& mut self , stage : & mut EnrolledRoleStage < '_ > , policy : & InitialBootstrapPolicy , store : & EpochStore , purpose : NativeRole) -> Result < () >"
+        },
+        {
+          "owner": "PendingAdmittedCounterRequest < 'connection >",
+          "signature": "fn refuse (& mut self)"
+        },
+        {
+          "owner": "PendingAdmittedCounterRequest < 'connection >",
+          "signature": "fn require_checked (& mut self) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/authenticated_reads/connection.rs",
+      "type_name": "PendingCounterRequest",
+      "owning_children": [],
+      "methods": [
+        "pub (in crate :: security_epoch) fn move_checked (& mut self) -> CounterRequest < 'connection >",
+        "fn post_clock (& mut self) -> Result < () >",
+        "fn post_owner (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn post_retained (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn prepare (& mut self , stage : & mut EnrolledRoleStage < '_ > , policy : & InitialBootstrapPolicy , store : & EpochStore , purpose : NativeRole) -> Result < () >",
+        "pub (in crate :: security_epoch) fn refuse (& mut self)",
+        "pub (in crate :: security_epoch) fn require_checked (& mut self) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "CounterConnectionSlot",
+          "signature": "pub (in crate :: security_epoch) fn retain_request (& mut self) -> PendingCounterRequest < '_ >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "PendingCounterRequest < 'connection >",
+          "signature": "fn post_clock (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingCounterRequest < 'connection >",
+          "signature": "fn post_owner (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "PendingCounterRequest < 'connection >",
+          "signature": "pub (in crate :: security_epoch) fn move_checked (& mut self) -> CounterRequest < 'connection >"
+        },
+        {
+          "owner": "PendingCounterRequest < 'connection >",
+          "signature": "pub (in crate :: security_epoch) fn post_retained (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "PendingCounterRequest < 'connection >",
+          "signature": "pub (in crate :: security_epoch) fn prepare (& mut self , stage : & mut EnrolledRoleStage < '_ > , policy : & InitialBootstrapPolicy , store : & EpochStore , purpose : NativeRole) -> Result < () >"
+        },
+        {
+          "owner": "PendingCounterRequest < 'connection >",
+          "signature": "pub (in crate :: security_epoch) fn refuse (& mut self)"
+        },
+        {
+          "owner": "PendingCounterRequest < 'connection >",
+          "signature": "pub (in crate :: security_epoch) fn require_checked (& mut self) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:1169d646b3ba7abd1d642025cf1d60e817816fd415d29237d6c86eb5eaafa44a"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/authenticated_reads/connection.rs",
+      "type_name": "PendingUnavailableCounterRequest",
+      "owning_children": [],
+      "methods": [
+        "fn prepare_fields (& mut self , stage : & mut EnrolledRoleStage < '_ > , store : & EpochStore) -> Result < () >",
+        "fn refuse (& mut self)"
+      ],
+      "factories": [
+        {
+          "owner": "CounterConnectionSlot",
+          "signature": "pub (in crate :: security_epoch) fn retain_request (& mut self) -> PendingCounterRequest < '_ >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "PendingUnavailableCounterRequest < '_ >",
+          "signature": "fn prepare_fields (& mut self , stage : & mut EnrolledRoleStage < '_ > , store : & EpochStore) -> Result < () >"
+        },
+        {
+          "owner": "PendingUnavailableCounterRequest < '_ >",
+          "signature": "fn refuse (& mut self)"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
     },
     {
       "source": "crates/day2/src/security_epoch/authenticated_reads/connection.rs",
@@ -23428,7 +23580,8 @@
         "pub (in crate :: security_epoch :: storage_authority) fn prepare_scheduled_backup_root (& mut self , directory : & File , anchor : & DirectoryIdentity) -> Result < PendingBackupRoot >",
         "pub (super) fn retire_restore_native (mut self) -> Result < crate :: security_epoch :: native_enrollment :: RetainedControllerNative < 'role > >",
         "pub (super) fn post_retained_owner (& mut self) -> Result < () >",
-        "pub (super) fn refuse (& mut self)"
+        "pub (super) fn refuse (& mut self)",
+        "pub (super) fn post_counter (& mut self , counter : & mut PendingCounterRequest < '_ >) -> Result < () >"
       ],
       "factories": [
         {
@@ -23450,10 +23603,6 @@
         {
           "owner": "NativeVolumeContinuity",
           "signature": "pub (super) fn begin_initial < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
-        },
-        {
-          "owner": "NativeVolumeContinuity",
-          "signature": "pub (super) fn begin_current < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
         },
         {
           "owner": "PendingCurrentVolume < 'volume , 'role >",
@@ -23524,6 +23673,10 @@
         {
           "owner": "CurrentVolumePhase < '_ , '_ >",
           "signature": "pub (super) fn refuse (& mut self)"
+        },
+        {
+          "owner": "CurrentVolumePhase < '_ , '_ >",
+          "signature": "pub (super) fn post_counter (& mut self , counter : & mut PendingCounterRequest < '_ >) -> Result < () >"
         }
       ],
       "proof_uses": [],
@@ -23562,7 +23715,6 @@
         "pub (super) fn begin_initial < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >",
         "fn begin_phase < 'volume , 'role > (& 'volume mut self , mut stage : EnrolledRoleStage < 'role > , purpose : StagePurpose) -> Result < CurrentVolumePhase < 'volume , 'role > >",
         "fn finish_begin < 'volume , 'role > (& 'volume mut self , result : Result < ProviderReader < 'role > >) -> Result < CurrentVolumePhase < 'volume , 'role > >",
-        "pub (super) fn begin_current < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >",
         "pub (super) fn retain_current < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> PendingCurrentVolume < 'volume , 'role >"
       ],
       "factories": [
@@ -23591,10 +23743,6 @@
         {
           "owner": "NativeVolumeContinuity",
           "signature": "pub (super) fn begin_initial < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
-        },
-        {
-          "owner": "NativeVolumeContinuity",
-          "signature": "pub (super) fn begin_current < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
         },
         {
           "owner": "NativeVolumeContinuity",
@@ -23711,10 +23859,12 @@
       ],
       "methods": [
         "pub (super) fn move_checked (& mut self) -> CurrentVolumePhase < 'volume , 'role >",
-        "fn post_owner (& mut self) -> Result < () >",
         "pub (super) fn prepare (& mut self) -> Result < () >",
         "pub (super) fn refuse (& mut self)",
-        "pub (super) fn require_checked (& mut self) -> Result < () >"
+        "pub (super) fn require_checked (& mut self) -> Result < () >",
+        "pub (super) fn post_counter (& mut self , counter : & mut PendingCounterRequest < '_ >) -> Result < () >",
+        "pub (super) fn post_owner (& mut self) -> Result < () >",
+        "pub (super) fn prepare_counter (& mut self , counter : & mut PendingCounterRequest < '_ >) -> Result < () >"
       ],
       "factories": [
         {
@@ -23723,10 +23873,6 @@
         }
       ],
       "material_uses": [
-        {
-          "owner": "PendingCurrentVolume < 'volume , 'role >",
-          "signature": "fn post_owner (& mut self) -> Result < () >"
-        },
         {
           "owner": "PendingCurrentVolume < 'volume , 'role >",
           "signature": "pub (super) fn move_checked (& mut self) -> CurrentVolumePhase < 'volume , 'role >"
@@ -23742,6 +23888,18 @@
         {
           "owner": "PendingCurrentVolume < 'volume , 'role >",
           "signature": "pub (super) fn require_checked (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "pub (super) fn post_counter (& mut self , counter : & mut PendingCounterRequest < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "pub (super) fn post_owner (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "pub (super) fn prepare_counter (& mut self , counter : & mut PendingCounterRequest < '_ >) -> Result < () >"
         }
       ],
       "proof_uses": [],
@@ -24806,6 +24964,14 @@
         {
           "owner": "PendingPhysicalFilePhase < 'file >",
           "signature": "pub (in crate :: security_epoch :: storage_authority) fn acquire < 'role > (self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentPhysicalFilePhase < 'file , 'role > >"
+        },
+        {
+          "owner": "PendingPhysicalAcquisition < 'file , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn move_checked (& mut self) -> CurrentPhysicalFilePhase < 'file , 'role >"
+        },
+        {
+          "owner": "PendingPhysicalAcquisition < 'file , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn prepare (& mut self) -> Result < () >"
         }
       ],
       "material_uses": [
@@ -24882,10 +25048,6 @@
       ],
       "factories": [
         {
-          "owner": "PendingPhysicalFilePhase < 'file >",
-          "signature": "pub (in crate :: security_epoch :: storage_authority) fn acquire < 'role > (self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentPhysicalFilePhase < 'file , 'role > >"
-        },
-        {
           "owner": "PendingPreparedFilePhase < 'file >",
           "signature": "fn acquire_phase < 'role > (self , stage : EnrolledRoleStage < 'role > , initial : bool) -> Result < CurrentPreparedFilePhase < 'file , 'role > >"
         },
@@ -24904,6 +25066,10 @@
         {
           "owner": "PreparedFileContinuity",
           "signature": "pub (crate) fn begin_initial_phase < 'file , 'role > (& 'file mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentPreparedFilePhase < 'file , 'role > >"
+        },
+        {
+          "owner": "PendingPhysicalAcquisition < 'file , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn prepare (& mut self) -> Result < () >"
         }
       ],
       "material_uses": [
@@ -24956,10 +25122,65 @@
     },
     {
       "source": "crates/day2/src/security_epoch/storage_authority/preparation/continuity.rs",
+      "type_name": "PendingPhysicalAcquisition",
+      "owning_children": [],
+      "methods": [
+        "pub (in crate :: security_epoch :: storage_authority) fn move_checked (& mut self) -> CurrentPhysicalFilePhase < 'file , 'role >",
+        "pub (in crate :: security_epoch :: storage_authority) fn post_counter (& mut self , counter : & mut PendingCounterRequest < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch :: storage_authority) fn post_owner (& mut self) -> Result < () >",
+        "pub (in crate :: security_epoch :: storage_authority) fn prepare (& mut self) -> Result < () >",
+        "pub (in crate :: security_epoch :: storage_authority) fn prepare_counter (& mut self , counter : & mut PendingCounterRequest < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch :: storage_authority) fn refuse (& mut self)",
+        "pub (in crate :: security_epoch :: storage_authority) fn require_checked (& mut self) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "PendingPhysicalFilePhase < 'file >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn retain_acquisition < 'role > (self , stage : EnrolledRoleStage < 'role >) -> PendingPhysicalAcquisition < 'file , 'role >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "PendingPhysicalAcquisition < 'file , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn move_checked (& mut self) -> CurrentPhysicalFilePhase < 'file , 'role >"
+        },
+        {
+          "owner": "PendingPhysicalAcquisition < 'file , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn post_counter (& mut self , counter : & mut PendingCounterRequest < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "PendingPhysicalAcquisition < 'file , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn post_owner (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingPhysicalAcquisition < 'file , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn prepare (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingPhysicalAcquisition < 'file , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn prepare_counter (& mut self , counter : & mut PendingCounterRequest < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "PendingPhysicalAcquisition < 'file , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn refuse (& mut self)"
+        },
+        {
+          "owner": "PendingPhysicalAcquisition < 'file , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn require_checked (& mut self) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:9f585223e2436188722302813d4f9deca4df7f984cf4c7253f1a436835a067cd"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/storage_authority/preparation/continuity.rs",
       "type_name": "PendingPhysicalFilePhase",
       "owning_children": [],
       "methods": [
-        "pub (in crate :: security_epoch :: storage_authority) fn acquire < 'role > (self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentPhysicalFilePhase < 'file , 'role > >"
+        "pub (in crate :: security_epoch :: storage_authority) fn acquire < 'role > (self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentPhysicalFilePhase < 'file , 'role > >",
+        "pub (in crate :: security_epoch :: storage_authority) fn retain_acquisition < 'role > (self , stage : EnrolledRoleStage < 'role >) -> PendingPhysicalAcquisition < 'file , 'role >"
       ],
       "factories": [
         {
@@ -24971,6 +25192,10 @@
         {
           "owner": "PendingPhysicalFilePhase < 'file >",
           "signature": "pub (in crate :: security_epoch :: storage_authority) fn acquire < 'role > (self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentPhysicalFilePhase < 'file , 'role > >"
+        },
+        {
+          "owner": "PendingPhysicalFilePhase < 'file >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn retain_acquisition < 'role > (self , stage : EnrolledRoleStage < 'role >) -> PendingPhysicalAcquisition < 'file , 'role >"
         }
       ],
       "proof_uses": [],
@@ -25016,6 +25241,22 @@
       "consuming_methods": [
         "acquire_authenticated"
       ]
+    },
+    {
+      "source": "crates/day2/src/security_epoch/storage_authority/preparation/continuity.rs",
+      "type_name": "PhysicalFileInputs",
+      "owning_children": [],
+      "methods": [],
+      "factories": [
+        {
+          "owner": "PendingPhysicalFilePhase < 'file >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn retain_acquisition < 'role > (self , stage : EnrolledRoleStage < 'role >) -> PendingPhysicalAcquisition < 'file , 'role >"
+        }
+      ],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
     },
     {
       "source": "crates/day2/src/security_epoch/storage_authority/preparation/continuity.rs",
