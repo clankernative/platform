@@ -773,7 +773,7 @@ impl Drop for PendingEpochRead {
 }
 
 const _: () = {
-    macro_rules! no_trait {
+    macro_rules! assert_not_impl {
         ($bound:path) => {{
             trait Ambiguous<A> {
                 fn check() {}
@@ -783,16 +783,16 @@ const _: () = {
             let _ = <PendingEpochRead as Ambiguous<_>>::check;
         }};
     }
-    no_trait!(Clone);
-    no_trait!(Copy);
-    no_trait!(Default);
-    no_trait!(std::fmt::Debug);
-    no_trait!(serde::Serialize);
-    no_trait!(serde::Deserialize<'static>);
-    no_trait!(Send);
-    no_trait!(Sync);
-    no_trait!(AsRef<Budget>);
-    no_trait!(std::borrow::Borrow<Budget>);
+    assert_not_impl!(Clone);
+    assert_not_impl!(Copy);
+    assert_not_impl!(Default);
+    assert_not_impl!(std::fmt::Debug);
+    assert_not_impl!(serde::Serialize);
+    assert_not_impl!(serde::Deserialize<'static>);
+    assert_not_impl!(Send);
+    assert_not_impl!(Sync);
+    assert_not_impl!(AsRef<Budget>);
+    assert_not_impl!(std::borrow::Borrow<Budget>);
 };
 
 pub(super) fn read(port: &mut impl Port, names: &Names) -> Result<EpochObservation> {

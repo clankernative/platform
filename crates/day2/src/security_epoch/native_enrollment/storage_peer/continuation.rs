@@ -176,7 +176,7 @@ impl Drop for RetainedPeerIdentityAttempt {
 }
 
 const _: () = {
-    macro_rules! no_trait {
+    macro_rules! assert_not_impl {
         ($bound:path) => {{
             trait Ambiguous<A> {
                 fn check() {}
@@ -186,16 +186,16 @@ const _: () = {
             let _ = <RetainedPeerIdentityAttempt as Ambiguous<_>>::check;
         }};
     }
-    no_trait!(Clone);
-    no_trait!(Copy);
-    no_trait!(Default);
-    no_trait!(std::fmt::Debug);
-    no_trait!(serde::Serialize);
-    no_trait!(serde::Deserialize<'static>);
-    no_trait!(Send);
-    no_trait!(Sync);
-    no_trait!(AsRef<NativeAcquisition>);
-    no_trait!(std::borrow::Borrow<NativeAcquisition>);
+    assert_not_impl!(Clone);
+    assert_not_impl!(Copy);
+    assert_not_impl!(Default);
+    assert_not_impl!(std::fmt::Debug);
+    assert_not_impl!(serde::Serialize);
+    assert_not_impl!(serde::Deserialize<'static>);
+    assert_not_impl!(Send);
+    assert_not_impl!(Sync);
+    assert_not_impl!(AsRef<NativeAcquisition>);
+    assert_not_impl!(std::borrow::Borrow<NativeAcquisition>);
 };
 
 /// A single sent wakeup and the same retained peer. No role, clock, file or
