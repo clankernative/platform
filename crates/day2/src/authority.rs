@@ -16,6 +16,9 @@ pub struct Policy {
     pub version: u32,
     #[serde(default)]
     pub admins: BTreeSet<String>,
+    /// Instance-approved people with the same application permissions as owners.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub org_admins: BTreeSet<String>,
     pub operations: BTreeMap<String, OperationPolicy>,
     #[serde(default)]
     pub constraints: BTreeMap<String, BTreeMap<String, TextConstraint>>,
@@ -141,8 +144,16 @@ pub struct Change<'a> {
 }
 
 impl Policy {
+    pub(crate) fn is_admin(&self, actor: &str) -> bool {
+        self.admins.contains(actor) || self.org_admins.contains(actor)
+    }
+
+    pub(crate) fn administrators(&self) -> impl Iterator<Item = &String> {
+        self.admins.union(&self.org_admins)
+    }
+
     /// [`admits`], plus the [`OWNERS`] entry: an actor who is one of this
-    /// policy's own `admins` and an [`individual`] person.
+    /// policy's app or organization administrators and an [`individual`] person.
     ///
     /// It is a method so the owners always come from the policy that is making
     /// the decision. The caller passes the app's active document, read in the
@@ -150,7 +161,7 @@ impl Policy {
     /// immediately and never resolves against another application's owners.
     pub(crate) fn admits_owners(&self, entries: &BTreeSet<String>, actor: &str) -> bool {
         admits(entries, actor)
-            || (entries.contains(OWNERS) && self.admins.contains(actor) && individual(actor))
+            || (entries.contains(OWNERS) && self.is_admin(actor) && individual(actor))
     }
 
     fn owned_fields(&self) -> Result<BTreeMap<&str, &str>> {
@@ -364,6 +375,7 @@ impl Policy {
     /// [`Policy::validate`] because the hosted domain belongs to the
     /// installation, not to the policy or the artifact.
     pub fn validate_domains(&self, hosted_domain: Option<&str>) -> Result<()> {
+        validate_org_admins(&self.org_admins, hosted_domain)?;
         for policy in self.operations.values() {
             for entry in policy
                 .actors
@@ -399,7 +411,7 @@ impl Policy {
                     && match &rule.may_act_as {
                         ActAs::Actors { actors } => actors.contains(effective),
                         ActAs::AnyHuman => {
-                            !self.admins.contains(effective)
+                            !self.is_admin(effective)
                                 && !operators.contains(effective)
                                 && !effective.starts_with("app:")
                                 && !effective.starts_with("svc:")
@@ -414,7 +426,7 @@ impl Policy {
     }
 
     /// Whether `operation` grants `actor`, by name, by a `domain:` entry, or by
-    /// [`OWNERS`] resolved against this policy's own `admins`.
+    /// [`OWNERS`] resolved against this policy's active administrators.
     ///
     /// This policy is the app's active document, read in the decision's own
     /// transaction, so an owner added or removed by `day2 platform owners` is
@@ -443,7 +455,7 @@ impl Policy {
         ensure!(grant.read, crate::error::Failure::Forbidden);
         Ok(match &grant.rows {
             Rows::All => RowFilter::All,
-            Rows::OwnerOrAdmin { .. } if self.admins.contains(actor) => RowFilter::All,
+            Rows::OwnerOrAdmin { .. } if self.is_admin(actor) => RowFilter::All,
             Rows::OwnerOrAdmin { field } => RowFilter::Owner {
                 field: field.clone(),
                 actor: actor.to_string(),
@@ -466,8 +478,7 @@ impl Policy {
     fn check_row(&self, rows: &Rows, actor: &str, value: &Value) -> Result<()> {
         if let Rows::OwnerOrAdmin { field } = rows {
             ensure!(
-                self.admins.contains(actor)
-                    || value.get(field).and_then(Value::as_str) == Some(actor),
+                self.is_admin(actor) || value.get(field).and_then(Value::as_str) == Some(actor),
                 crate::error::Failure::Forbidden
             );
         }
@@ -631,6 +642,21 @@ pub const DOMAIN_PREFIX: &str = "domain:";
 /// `domain:`, it names a set, so it is never a principal: it cannot be an
 /// owner, a member, either side of a delegation, or who acted.
 pub const OWNERS: &str = "owners";
+
+pub(crate) fn validate_org_admins(
+    admins: &BTreeSet<String>,
+    hosted_domain: Option<&str>,
+) -> Result<()> {
+    ensure!(admins.len() <= OWNER_BUDGET, "organization admin budget");
+    for admin in admins {
+        valid_actor(admin)?;
+        ensure!(
+            individual(admin) && hosted_domain.is_some_and(|domain| in_domain(admin, domain)),
+            "organization admins must be people at the verified domain"
+        );
+    }
+    Ok(())
+}
 
 /// The most administrators (owners) one application's policy may name.
 pub(crate) const OWNER_BUDGET: usize = 512;
@@ -967,6 +993,7 @@ mod owners_tests {
         Policy {
             row_owners: Default::default(),
             version: 1,
+            org_admins: Default::default(),
             admins: set(values),
             operations: BTreeMap::new(),
             constraints: BTreeMap::new(),
@@ -1054,6 +1081,54 @@ mod owners_tests {
         let nobody = admins(&[]);
         assert!(nobody.admits_owners(&mixed, "alice"));
         assert!(nobody.admits_owners(&mixed, "newhire@wonderly.com"));
+    }
+
+    #[test]
+    fn organization_admins_pass_only_owner_grants_and_are_protected_from_broad_delegation() {
+        let admin = "it@wonderly.com";
+        let mut policy = admins(&["owner@wonderly.com"]);
+        policy.org_admins.insert(admin.into());
+        policy.delegations.insert(
+            "gateway".into(),
+            DelegationRule {
+                authenticated: set(&["svc:gateway"]),
+                may_act_as: ActAs::AnyHuman,
+                paths: set(&["gateway"]),
+            },
+        );
+        assert!(policy.validate_domains(Some("wonderly.com")).is_ok());
+        assert!(policy.validate_domains(None).is_err());
+        assert!(policy.admits_owners(&set(&["owners"]), admin));
+        assert!(!policy.admits_owners(&set(&["somebody@wonderly.com"]), admin));
+        assert!(!policy.admins.contains(admin));
+        assert!(
+            policy
+                .may_act_as("svc:gateway", admin, "gateway", &BTreeSet::new())
+                .is_err()
+        );
+        assert!(
+            policy
+                .may_act_as(
+                    "svc:gateway",
+                    "employee@wonderly.com",
+                    "gateway",
+                    &BTreeSet::new()
+                )
+                .is_ok()
+        );
+        for invalid in [
+            "it@other.example",
+            "it@tools.iam.gserviceaccount.com",
+            "IT@wonderly.com",
+            "group:it@wonderly.com",
+            "domain:wonderly.com",
+        ] {
+            policy.org_admins = set(&[invalid]);
+            assert!(
+                policy.validate_domains(Some("wonderly.com")).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

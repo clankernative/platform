@@ -186,7 +186,7 @@ fn selected(
         runtime.check_binding(db)?;
         let active = crate::authority_state::current(db)?;
         active.document.validate(runtime.artifact())?;
-        let members = active.policy()?.admins.clone();
+        let members = active.policy()?.administrators().cloned().collect();
         Ok(Admins {
             enabled: active.document.enabled,
             artifact: active.artifact_id,

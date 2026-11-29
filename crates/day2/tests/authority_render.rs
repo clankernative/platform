@@ -32,6 +32,7 @@ fn artifact() -> Result<LoadedArtifact> {
 fn admins() -> RenderedAuthority {
     RenderedAuthority {
         admins: BTreeSet::from([ADA.to_owned(), CI.to_owned()]),
+        org_admins: BTreeSet::new(),
     }
 }
 
@@ -470,7 +471,15 @@ fn rendering_refuses_a_contract_without_audiences_and_unusable_admins() -> Resul
     ] {
         let error = format!(
             "{:#}",
-            rendered(&admitted, &RenderedAuthority { admins }, &BTreeMap::new()).unwrap_err()
+            rendered(
+                &admitted,
+                &RenderedAuthority {
+                    admins,
+                    org_admins: BTreeSet::new()
+                },
+                &BTreeMap::new()
+            )
+            .unwrap_err()
         );
         ensure!(error.contains(refused), "{refused}: {error}");
     }
@@ -497,7 +506,7 @@ fn activation_renders_the_authority_an_instance_binding_asks_for() -> Result<()>
         "artifact": directory,
         "readers": [],
         "writers": [],
-        "rendered_authority": {"admins": ["ada@example.com"]},
+        "rendered_authority": {"admins": ["ada@example.com"], "org_admins": ["it@example.com"]},
     });
     let installed = instance(binding.clone(), true)?;
     let document = AuthorityDocument::resolve(&installed, "app", &artifact)?;
@@ -505,12 +514,16 @@ fn activation_renders_the_authority_an_instance_binding_asks_for() -> Result<()>
         artifact.contract(),
         &RenderedAuthority {
             admins: set(&["ada@example.com"]),
+            org_admins: set(&["it@example.com"]),
         },
         &BTreeMap::new(),
     )?;
     ensure!(document.policy.as_ref() == Some(&expected.policy));
     ensure!(document.readers == expected.readers && document.writers == expected.writers);
     ensure!(document.hosted_domain.as_deref() == Some("example.com"));
+    ensure!(document.authorize_audit("it@example.com").is_ok());
+    ensure!(document.authorize_audit("unknown@example.com").is_err());
+    ensure!(document.policy.as_ref().unwrap().admins == set(&["ada@example.com"]));
 
     let error = format!("{:#}", instance(binding.clone(), false).unwrap_err());
     ensure!(

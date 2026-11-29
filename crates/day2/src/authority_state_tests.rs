@@ -1121,6 +1121,7 @@ fn document() -> AuthorityDocument {
         policy: Some(Policy {
             row_owners: Default::default(),
             version: 1,
+            org_admins: Default::default(),
             admins: BTreeSet::from(["auditor".into()]),
             delegations: Default::default(),
             operations: BTreeMap::from([
@@ -1786,6 +1787,7 @@ fn owners_entries_pass_membership_and_stay_within_it_for_resource_grants() -> Re
     doc.writers.insert(service.into());
     let policy = doc.policy.as_mut().unwrap();
     policy.admins = BTreeSet::from(["ada@wonderly.com".into(), service.into()]);
+    policy.org_admins.insert("it@wonderly.com".into());
     for operation in policy.operations.values_mut() {
         operation.actors = BTreeSet::from([OWNERS.into()]);
     }
@@ -1793,6 +1795,10 @@ fn owners_entries_pass_membership_and_stay_within_it_for_resource_grants() -> Re
 
     doc.authorize(&write, "ada@wonderly.com")?;
     doc.authorize(&read, "ada@wonderly.com")?;
+    doc.authorize(&write, "it@wonderly.com")?;
+    doc.authorize(&read, "it@wonderly.com")?;
+    doc.authorize_audit("it@wonderly.com")?;
+    assert!(doc.authorize_audit("newhire@wonderly.com").is_err());
     // Domain membership is the outer gate, not an operation grant.
     for refused in ["newhire@wonderly.com", service, "alice", "owners"] {
         assert!(doc.authorize(&write, refused).is_err(), "{refused}");

@@ -197,7 +197,7 @@ pub fn abandon(
         let active = crate::authority_state::current(tx)?;
         ensure!(
             runtime.operators()?.contains(operator.name())
-                || active.policy()?.admins.contains(operator.name()),
+                || active.policy()?.is_admin(operator.name()),
             "recovery_operator_required"
         );
         let decision = Decision {
@@ -302,7 +302,7 @@ pub(crate) fn abandon_orphaned_requests(
     let active = crate::authority_state::current(tx)?;
     ensure!(
         runtime.operators()?.contains(operator.name())
-            || active.policy()?.admins.contains(operator.name()),
+            || active.policy()?.is_admin(operator.name()),
         "recovery_operator_required"
     );
     let decision = Decision {

@@ -34,12 +34,13 @@ pub const VARIABLES: [&str; 3] = ["image", "artifact_id", "security_requirements
 /// set either: the release's native admission; the release-profile switches, with which the stack would ignore the
 /// release inputs (the platform deploys only the direct single-app profile); the workload name, from which a deploy
 /// derives `day2-<id>`; and the security shell contract, a root the platform does not render yet.
-pub const OWNED: [&str; 5] = [
+pub const OWNED: [&str; 6] = [
     "security_requirements",
     "release_managed",
     "rolling_deploys",
     "workload_name",
     "security_shell_contract",
+    "org_admins",
 ];
 
 /// Pin the direct release profile and derived workload identity at OpenTofu's highest

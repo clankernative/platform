@@ -34,7 +34,7 @@ use crate::{
     artifact::{Artifact, EndpointBinding, ScheduleBinding},
     authority::{
         DOMAIN_PREFIX, Mode, ModelGrant, OWNER_BUDGET, OWNERS, OperationPolicy, Policy, Rows,
-        TextConstraint, in_domain, individual, valid_actor,
+        TextConstraint, in_domain, individual, valid_actor, validate_org_admins,
     },
     schema::{Kind, Record, Schema},
 };
@@ -50,6 +50,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(deny_unknown_fields)]
 pub struct RenderedAuthority {
     pub admins: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub org_admins: BTreeSet<String>,
 }
 
 impl RenderedAuthority {
@@ -58,6 +60,7 @@ impl RenderedAuthority {
     /// domain, so anyone else could never run an Owners operation. A service
     /// account may join them, as an administrator only.
     pub fn validate(&self, hosted_domain: &str) -> Result<()> {
+        validate_org_admins(&self.org_admins, Some(hosted_domain))?;
         ensure!(
             self.admins.len() <= OWNER_BUDGET,
             "rendered authority admin budget"
@@ -251,6 +254,7 @@ pub fn render(contract: &Artifact, inputs: &Inputs<'_>) -> Result<Rendered> {
         row_owners: contract.schema.owners.clone(),
         version: 1,
         admins: inputs.authority.admins.clone(),
+        org_admins: inputs.authority.org_admins.clone(),
         operations,
         constraints: text_constraints(&contract.schema),
         delegations: BTreeMap::new(),
@@ -309,6 +313,7 @@ pub(crate) fn check(contract: &Artifact) -> Result<()> {
             hosted_domain: DOMAIN,
             authority: &RenderedAuthority {
                 admins: BTreeSet::from([format!("owner@{DOMAIN}")]),
+                org_admins: BTreeSet::new(),
             },
             schedules: &schedules,
             ingress: &ingress,

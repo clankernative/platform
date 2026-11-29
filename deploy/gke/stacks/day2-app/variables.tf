@@ -207,6 +207,20 @@ variable "admins" {
   }
 }
 
+variable "org_admins" {
+  description = "Organization administrators declared by the instance. They have effective app-owner permissions and do not become app owners."
+  type        = list(string)
+  nullable    = false
+  default     = []
+
+  validation {
+    condition = length(var.org_admins) <= 512 && alltrue([
+      for actor in var.org_admins : can(regex("^[^\\s@:]+@[^\\s@]+$", actor)) && lower(actor) == actor && endswith(actor, "@${var.hosted_domain}")
+    ])
+    error_message = "org_admins must contain at most 512 lowercase addresses at hosted_domain."
+  }
+}
+
 variable "security_requirements" {
   description = "Optional operator-reviewed native day2 security Requirements object for this exact artifact. Passed unchanged into app authority; native admission validates its evidence and executing runtime. Null preserves existing installations."
   type        = any

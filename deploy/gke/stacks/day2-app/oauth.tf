@@ -79,7 +79,7 @@ resource "terraform_data" "oauth_admission" {
         local.oauth_selection.apps[var.app_id].artifact == "artifacts/${var.artifact_id}" &&
         length(local.oauth_selection.apps[var.app_id].readers) == 0 && length(local.oauth_selection.apps[var.app_id].writers) == 0 &&
         !contains(keys(local.oauth_selection.apps[var.app_id]), "authority") &&
-        jsonencode(local.oauth_selection.apps[var.app_id].rendered_authority) == jsonencode({ admins = sort(distinct(var.admins)) }) &&
+        jsonencode(local.oauth_selection.apps[var.app_id].rendered_authority) == jsonencode(local.rendered_authority) &&
         local.oauth_selection.apps[var.app_id].edge == { origin = var.edge_origin, iap_audience = local.iap_audience } &&
         local.oauth_selection.security_shell == { origin = local.shell_origin, iap_audience = local.shell_audience } &&
         local.oauth_selection.oauth_shell_transport.service_account == local.shell_service_account &&

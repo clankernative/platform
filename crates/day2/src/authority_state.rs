@@ -208,15 +208,11 @@ impl AuthorityDocument {
                 bindings.clear();
                 continue;
             };
-            let admins = &self
-                .policy
-                .as_ref()
-                .context("missing_authority_policy")?
-                .admins;
+            let policy = self.policy.as_ref().context("missing_authority_policy")?;
             bindings.retain(|_, grant| {
                 grant.actors.retain(|actor| {
                     covers(&approved.actors, actor)
-                        && covered(&self.readers, &self.writers, operation, actor, admins)
+                        && covered(&self.readers, &self.writers, operation, actor, policy)
                 });
                 grant.actions.retain(|action| {
                     if action.is_write() {
@@ -351,7 +347,7 @@ impl AuthorityDocument {
                         &self.writers,
                         operation,
                         actor,
-                        &policy.admins
+                        policy
                     )),
                     "resource_actors_exceed_membership"
                 );
@@ -387,19 +383,16 @@ impl AuthorityDocument {
 
     /// Whether `actor` may read this application's platform audit log.
     ///
-    /// Hard-coded to the application's owners: the `admins` of its activated
-    /// policy, while it is enabled. There is deliberately no grant, list or
-    /// policy field that extends this to anyone else. A missing policy has no
-    /// owners and so admits nobody. Membership (`readers`/`writers`) is neither
-    /// required nor sufficient; the audit is about the application, not a use
-    /// of it.
+    /// Requires an app owner or organization admin in the enabled app's
+    /// activated policy. Membership (`readers`/`writers`) is neither required
+    /// nor sufficient for access to the platform audit.
     pub fn authorize_audit(&self, actor: &str) -> Result<()> {
         ensure!(
             self.enabled
                 && self
                     .policy
                     .as_ref()
-                    .is_some_and(|policy| policy.admins.contains(actor)),
+                    .is_some_and(|policy| policy.is_admin(actor)),
             Failure::Forbidden
         );
         Ok(())
@@ -489,7 +482,7 @@ fn member(
 /// is within membership only where membership names that same domain, and the
 /// [`OWNERS`] entry only while every owner it currently admits is a member.
 ///
-/// `admins` are the policy's current administrators. Membership stays the
+/// Membership stays the
 /// outer gate on every request regardless; this keeps an activated grant from
 /// naming more than membership allows, so adding an owner who is not a member
 /// is refused while such a grant exists, and removing one never is.
@@ -498,11 +491,11 @@ fn covered(
     writers: &BTreeSet<String>,
     operation: &Operation,
     entry: &str,
-    admins: &BTreeSet<String>,
+    policy: &Policy,
 ) -> bool {
     if entry == OWNERS {
-        return admins
-            .iter()
+        return policy
+            .administrators()
             .filter(|admin| individual(admin))
             .all(|admin| member(readers, writers, operation, admin));
     }

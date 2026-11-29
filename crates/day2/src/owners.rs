@@ -172,7 +172,7 @@ pub fn check(
     crate::authority::valid_actor(actor)?;
     runtime.sql_read(|tx| {
         let active = active_in(tx, runtime)?;
-        if !active.document.enabled || !active.policy()?.admins.contains(actor) {
+        if !active.document.enabled || !active.policy()?.is_admin(actor) {
             return Ok(false);
         }
         authorize_in(tx, runtime, actor, permission)?;

@@ -20,6 +20,7 @@ InstanceSpec :: {
 	people : Str,
 	domain : Str,
 	operators : List(Str),
+	org_admins : List(Str),
 	apps : List(SpecApp),
 }.{
 
@@ -106,6 +107,7 @@ InstanceSpec :: {
 		people_domain : Str,
 		apps_domain : Str,
 		operators : List(Str),
+		org_admins : List(Str),
 
 		## The service account the instance applies its roots and maintains its apps as. The instance's bootstrap
 		## creates it; the platform only names it.
@@ -174,6 +176,7 @@ InstanceSpec :: {
 			people_domain: spec.people,
 			apps_domain: spec.domain,
 			operators: spec.operators,
+			org_admins: spec.org_admins,
 			apply_identity,
 			instance_repository: "${spec.org}/day2-instance",
 			ci_repository: "${spec.org}/day2-ci",
@@ -321,11 +324,9 @@ trim_directory = |value| {
 checked : Str -> Try(InstanceSpec, [BadJson(Str)])
 checked = |raw| {
 	root = JsonValue.parse(raw)?
-	exact(
-		root,
-		"day2.json",
-		["kind", "version", "installation", "platform", "gcp", "forge", "domains", "operators", "apps"],
-	)?
+	fields = ["kind", "version", "installation", "platform", "gcp", "forge", "domains", "operators", "apps"]
+	has_org_admins = root.get("org_admins").is_ok()
+	exact(root, "day2.json", if has_org_admins fields.append("org_admins") else fields)?
 	kind = text(root, "kind")?
 	if kind != "instance" {
 		return Err(BadJson("kind must be instance"))
@@ -409,6 +410,19 @@ checked = |raw| {
 	if !ascending(operators) {
 		return Err(BadJson("operators must be sorted and unique"))
 	}
+	org_admins = if has_org_admins {
+		strings(root.get("org_admins")?.array().map_err(|_| BadJson("org_admins must be an array"))?, "org_admins", [])?
+	} else {
+		[]
+	}
+	if org_admins.len() > 512 or !ascending(org_admins) {
+		return Err(BadJson("org_admins must be sorted and unique, with at most 512 people"))
+	}
+	for admin in org_admins {
+		if !valid_email(admin, people) {
+			return Err(BadJson("org_admins must be lowercase addresses at domains.people"))
+		}
+	}
 	app_pairs = root.get("apps")?.object().map_err(|_| BadJson("apps must be an object"))?
 	if app_pairs.is_empty() or app_pairs.len() > 128 {
 		return Err(BadJson("apps must bind 1 to 128 apps"))
@@ -435,6 +449,7 @@ checked = |raw| {
 			people,
 			domain,
 			operators,
+			org_admins,
 			apps,
 		},
 	)
@@ -678,6 +693,17 @@ sample =
 	\\"verification":4,"schedules":"enabled"},
 	\\"home":{"sdk":"sha256:98fb0ae80067840dd056a3c71ddfb482c756ce9475ec34a572cd8698c733f848","delivery":"manual","extension":null,
 	\\"owners":["kay@example.com","lin@example.com"],"size":"large","verification":6,"schedules":"paused"}}}
+
+expect match InstanceSpec.from_json(
+	sample.replace_first("\"apps\":{\"go\":", "\"org_admins\":[\"it@example.com\"],\"apps\":{\"go\":"),
+) {
+	Ok(spec) => spec.derived().org_admins == ["it@example.com"]
+	Err(_) => Bool.False
+}
+
+expect InstanceSpec.from_json(
+	sample.replace_first("\"apps\":{\"go\":", "\"org_admins\":[\"it@other.example\"],\"apps\":{\"go\":"),
+).is_err()
 
 expect match InstanceSpec.from_json(sample) {
 	Ok(spec) => {

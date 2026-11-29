@@ -264,6 +264,7 @@ impl Fixture {
                 policy: crate::authority::Policy {
                     row_owners: Default::default(),
                     version: 1,
+                    org_admins: Default::default(),
                     admins: Default::default(),
                     operations: Default::default(),
                     constraints: Default::default(),

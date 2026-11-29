@@ -843,8 +843,7 @@ pub(crate) fn operator(runtime: &Runtime, operator: &LocalOperator) -> Result<()
         || runtime.sql_read(|db| {
             Ok(authority_state::current(db)?
                 .policy()?
-                .admins
-                .contains(operator.name()))
+                .is_admin(operator.name()))
         })?;
     ensure!(allowed, "rollout_operator_required");
     Ok(())

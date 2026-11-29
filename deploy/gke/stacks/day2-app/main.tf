@@ -49,6 +49,11 @@ locals {
   instance_path = "${local.root_dir}/instance.json"
   state_dir     = "${local.root_dir}/.state"
 
+  rendered_authority = merge(
+    { admins = sort(distinct(var.admins)) },
+    length(var.org_admins) == 0 ? {} : { org_admins = sort(distinct(var.org_admins)) },
+  )
+
   # Shape: platform/crates/day2/src/artifact.rs (Instance, AppBinding, Edge,
   # IdentityProvider) and day2-capabilities/src/runtime.rs (RuntimeProfile).
   # Every struct denies unknown fields; do not add keys here.
@@ -65,7 +70,7 @@ locals {
         # The rendered authority derives membership from the artifact.
         readers            = []
         writers            = []
-        rendered_authority = { admins = sort(distinct(var.admins)) }
+        rendered_authority = local.rendered_authority
         runtime = {
           kind = var.rolling_deploys ? "linux_sqlite_rwo_v1" : "linux_sqlite_single_v1"
           resources = {
