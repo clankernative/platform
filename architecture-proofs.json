@@ -299,7 +299,7 @@
     {
       "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
       "scope": "const",
-      "fingerprint": "sha256:18e0752114f360bad2de4eda6005c1954776149159f0ace5204bbe5e9d14cdeb",
+      "fingerprint": "sha256:cd2322597da824d4fd33f4adb4f017f9a3edf42988e9fddcf46912b2ff0ee64e",
       "registration": null
     },
     {
@@ -10156,7 +10156,8 @@
         "pub (in crate :: security_epoch :: native_enrollment) fn serving_statement (& mut self) -> Result < Statement >",
         "pub (in crate :: security_epoch :: native_enrollment) fn sign_protected_restore_message (& mut self , message : & ProtectedRestoreMessage < '_ >) -> Result < String >",
         "pub (in crate :: security_epoch :: native_enrollment) fn sign_serving_message (& mut self , body : Body) -> Result < Message >",
-        "pub (in crate :: security_epoch) fn storage (& mut self) -> Result < EnrolledStorageStage < '_ , 'role > >"
+        "pub (in crate :: security_epoch) fn storage (& mut self) -> Result < EnrolledStorageStage < '_ , 'role > >",
+        "pub (in crate :: security_epoch) fn refuse (& mut self)"
       ],
       "factories": [
         {
@@ -10424,6 +10425,10 @@
         {
           "owner": "SameEnrolledOwner",
           "signature": "pub (in crate :: security_epoch) fn meet_current_read_view (& mut self , stage : & mut EnrolledRoleStage < '_ > , actual : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "EnrolledRoleStage < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn refuse (& mut self)"
         }
       ],
       "proof_uses": [],
@@ -23342,6 +23347,48 @@
     },
     {
       "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+      "type_name": "CurrentVolumeOwner",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/authentication_store.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "authentication_store"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/restore_approval.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "restore_approval"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/scheduled_backup.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "scheduled_backup"
+          }
+        }
+      ],
+      "methods": [],
+      "factories": [
+        {
+          "owner": "NativeVolumeContinuity",
+          "signature": "fn finish_begin < 'volume , 'role > (& 'volume mut self , result : Result < ProviderReader < 'role > >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
+        },
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "pub (super) fn prepare (& mut self) -> Result < () >"
+        }
+      ],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
       "type_name": "CurrentVolumePhase",
       "owning_children": [
         {
@@ -23379,7 +23426,9 @@
         "pub (super) fn controller_stage (& mut self) -> Result < & mut EnrolledRoleStage < 'role > >",
         "pub (super) fn controller_stage_after_file_check (& mut self) -> Result < & mut EnrolledRoleStage < 'role > >",
         "pub (in crate :: security_epoch :: storage_authority) fn prepare_scheduled_backup_root (& mut self , directory : & File , anchor : & DirectoryIdentity) -> Result < PendingBackupRoot >",
-        "pub (super) fn retire_restore_native (mut self) -> Result < crate :: security_epoch :: native_enrollment :: RetainedControllerNative < 'role > >"
+        "pub (super) fn retire_restore_native (mut self) -> Result < crate :: security_epoch :: native_enrollment :: RetainedControllerNative < 'role > >",
+        "pub (super) fn post_retained_owner (& mut self) -> Result < () >",
+        "pub (super) fn refuse (& mut self)"
       ],
       "factories": [
         {
@@ -23396,15 +23445,23 @@
         },
         {
           "owner": "NativeVolumeContinuity",
-          "signature": "pub (super) fn begin_current < 'volume , 'role > (& 'volume mut self , mut stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
-        },
-        {
-          "owner": "NativeVolumeContinuity",
           "signature": "pub (super) fn begin_first_holder < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
         },
         {
           "owner": "NativeVolumeContinuity",
           "signature": "pub (super) fn begin_initial < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
+        },
+        {
+          "owner": "NativeVolumeContinuity",
+          "signature": "pub (super) fn begin_current < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
+        },
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "pub (super) fn move_checked (& mut self) -> CurrentVolumePhase < 'volume , 'role >"
+        },
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "pub (super) fn prepare (& mut self) -> Result < () >"
         }
       ],
       "material_uses": [
@@ -23459,6 +23516,14 @@
         {
           "owner": "CurrentVolumePhase < '_ , 'role >",
           "signature": "pub (super) fn retire_restore_native (mut self) -> Result < crate :: security_epoch :: native_enrollment :: RetainedControllerNative < 'role > >"
+        },
+        {
+          "owner": "CurrentVolumePhase < '_ , '_ >",
+          "signature": "pub (super) fn post_retained_owner (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "CurrentVolumePhase < '_ , '_ >",
+          "signature": "pub (super) fn refuse (& mut self)"
         }
       ],
       "proof_uses": [],
@@ -23493,11 +23558,12 @@
       ],
       "methods": [
         "pub (super) fn begin_authenticated < 'volume , 'role > (& 'volume mut self , mut stage : EnrolledRoleStage < 'role > , authentication : ProviderEpochReads , trace : & BootstrapTiming) -> Result < CurrentVolumePhase < 'volume , 'role > >",
-        "pub (super) fn begin_current < 'volume , 'role > (& 'volume mut self , mut stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >",
         "pub (super) fn begin_first_holder < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >",
         "pub (super) fn begin_initial < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >",
         "fn begin_phase < 'volume , 'role > (& 'volume mut self , mut stage : EnrolledRoleStage < 'role > , purpose : StagePurpose) -> Result < CurrentVolumePhase < 'volume , 'role > >",
-        "fn finish_begin < 'volume , 'role > (& 'volume mut self , result : Result < ProviderReader < 'role > >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
+        "fn finish_begin < 'volume , 'role > (& 'volume mut self , result : Result < ProviderReader < 'role > >) -> Result < CurrentVolumePhase < 'volume , 'role > >",
+        "pub (super) fn begin_current < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >",
+        "pub (super) fn retain_current < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> PendingCurrentVolume < 'volume , 'role >"
       ],
       "factories": [
         {
@@ -23520,15 +23586,19 @@
         },
         {
           "owner": "NativeVolumeContinuity",
-          "signature": "pub (super) fn begin_current < 'volume , 'role > (& 'volume mut self , mut stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
-        },
-        {
-          "owner": "NativeVolumeContinuity",
           "signature": "pub (super) fn begin_first_holder < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
         },
         {
           "owner": "NativeVolumeContinuity",
           "signature": "pub (super) fn begin_initial < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
+        },
+        {
+          "owner": "NativeVolumeContinuity",
+          "signature": "pub (super) fn begin_current < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
+        },
+        {
+          "owner": "NativeVolumeContinuity",
+          "signature": "pub (super) fn retain_current < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> PendingCurrentVolume < 'volume , 'role >"
         }
       ],
       "proof_uses": [],
@@ -23615,6 +23685,72 @@
     },
     {
       "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+      "type_name": "PendingCurrentVolume",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/authentication_store.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "authentication_store"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/restore_approval.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "restore_approval"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/scheduled_backup.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "scheduled_backup"
+          }
+        }
+      ],
+      "methods": [
+        "pub (super) fn move_checked (& mut self) -> CurrentVolumePhase < 'volume , 'role >",
+        "fn post_owner (& mut self) -> Result < () >",
+        "pub (super) fn prepare (& mut self) -> Result < () >",
+        "pub (super) fn refuse (& mut self)",
+        "pub (super) fn require_checked (& mut self) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "NativeVolumeContinuity",
+          "signature": "pub (super) fn retain_current < 'volume , 'role > (& 'volume mut self , stage : EnrolledRoleStage < 'role >) -> PendingCurrentVolume < 'volume , 'role >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "fn post_owner (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "pub (super) fn move_checked (& mut self) -> CurrentVolumePhase < 'volume , 'role >"
+        },
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "pub (super) fn prepare (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "pub (super) fn refuse (& mut self)"
+        },
+        {
+          "owner": "PendingCurrentVolume < 'volume , 'role >",
+          "signature": "pub (super) fn require_checked (& mut self) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:563dd5ef510ab47509dbddb191c03a874f896d2d4ff626d0f8d17f9f7a543107"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
       "type_name": "PendingProfileBorrow",
       "owning_children": [
         {
@@ -23644,7 +23780,8 @@
         "fn enter (& mut self , profile : & ProfileFile , acquisition : & mut NativeAcquisition) -> Result < ProfileBorrowFailure >",
         "fn install_duplicate (& mut self , profile : & ProfileFile) -> Result < () >",
         "fn refuse (& self)",
-        "fn take_checked (& mut self) -> Result < ProfileFile >"
+        "fn move_checked (& mut self) -> ProfileFile",
+        "fn require_checked (& self) -> Result < () >"
       ],
       "factories": [
         {
@@ -23666,18 +23803,84 @@
           "signature": "fn refuse (& self)"
         },
         {
-          "owner": "PendingProfileBorrow",
-          "signature": "fn take_checked (& mut self) -> Result < ProfileFile >"
-        },
-        {
           "owner": "ProfileFile",
           "signature": "fn borrow_descriptor_retained (& mut self , acquisition : & mut NativeAcquisition , pending : & mut PendingProfileBorrow) -> Result < () >"
+        },
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn move_checked (& mut self) -> ProfileFile"
+        },
+        {
+          "owner": "PendingProfileBorrow",
+          "signature": "fn require_checked (& self) -> Result < () >"
         }
       ],
       "proof_uses": [],
       "kind": "private_material",
       "consuming_methods": [],
       "destructor": "sha256:cfdc3b1b112f0d3142366ede35313c4e27c8add1f354efb2c95316544cd4331e"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+      "type_name": "PendingProviderRequest",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/authentication_store.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "authentication_store"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/restore_approval.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "restore_approval"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/scheduled_backup.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "scheduled_backup"
+          }
+        }
+      ],
+      "methods": [
+        "fn move_checked (& mut self) -> ProviderReader < 'role >",
+        "fn new (stage : EnrolledRoleStage < 'role >) -> Self",
+        "fn prepare (& mut self , policy : & InitialBootstrapPolicy , store : & EpochStore , profile : & PersistentDiskSelection , admitted_profile : & mut ProfileFile) -> Result < () >",
+        "fn refuse (& mut self)",
+        "fn require_checked (& mut self) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "PendingProviderRequest < 'role >",
+          "signature": "fn new (stage : EnrolledRoleStage < 'role >) -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "PendingProviderRequest < 'role >",
+          "signature": "fn move_checked (& mut self) -> ProviderReader < 'role >"
+        },
+        {
+          "owner": "PendingProviderRequest < 'role >",
+          "signature": "fn prepare (& mut self , policy : & InitialBootstrapPolicy , store : & EpochStore , profile : & PersistentDiskSelection , admitted_profile : & mut ProfileFile) -> Result < () >"
+        },
+        {
+          "owner": "PendingProviderRequest < 'role >",
+          "signature": "fn refuse (& mut self)"
+        },
+        {
+          "owner": "PendingProviderRequest < 'role >",
+          "signature": "fn require_checked (& mut self) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:199bf4013bcbcc1b215e432ec24fcd8004f1eb836c92b54779e7002ee4cefc38"
     },
     {
       "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
@@ -23746,7 +23949,6 @@
       ],
       "methods": [
         "fn admit (acquisition : & mut NativeAcquisition) -> Result < (PersistentDiskSelection , Self) >",
-        "fn borrow_descriptor (& mut self , acquisition : & mut NativeAcquisition) -> Result < Self >",
         "fn borrow_descriptor_retained (& mut self , acquisition : & mut NativeAcquisition , pending : & mut PendingProfileBorrow) -> Result < () >",
         "fn check (& mut self , acquisition : & mut NativeAcquisition) -> Result < () >",
         "fn check_named (& mut self , named : & File) -> Result < () >",
@@ -23758,16 +23960,12 @@
           "signature": "fn install_duplicate (& mut self , profile : & ProfileFile) -> Result < () >"
         },
         {
-          "owner": "PendingProfileBorrow",
-          "signature": "fn take_checked (& mut self) -> Result < ProfileFile >"
-        },
-        {
           "owner": "ProfileFile",
           "signature": "fn admit (acquisition : & mut NativeAcquisition) -> Result < (PersistentDiskSelection , Self) >"
         },
         {
-          "owner": "ProfileFile",
-          "signature": "fn borrow_descriptor (& mut self , acquisition : & mut NativeAcquisition) -> Result < Self >"
+          "owner": "PendingProfileBorrow",
+          "signature": "fn move_checked (& mut self) -> ProfileFile"
         }
       ],
       "material_uses": [
@@ -23778,10 +23976,6 @@
         {
           "owner": "PendingProfileBorrow",
           "signature": "fn install_duplicate (& mut self , profile : & ProfileFile) -> Result < () >"
-        },
-        {
-          "owner": "ProfileFile",
-          "signature": "fn borrow_descriptor (& mut self , acquisition : & mut NativeAcquisition) -> Result < Self >"
         },
         {
           "owner": "ProfileFile",
@@ -23796,8 +23990,108 @@
           "signature": "fn check_named (& mut self , named : & File) -> Result < () >"
         },
         {
+          "owner": "PendingProviderRequest < 'role >",
+          "signature": "fn prepare (& mut self , policy : & InitialBootstrapPolicy , store : & EpochStore , profile : & PersistentDiskSelection , admitted_profile : & mut ProfileFile) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+      "type_name": "ProviderReader",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/authentication_store.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "authentication_store"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/restore_approval.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "restore_approval"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/storage_authority/native_volume/scheduled_backup.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
+            "module": "scheduled_backup"
+          }
+        }
+      ],
+      "methods": [
+        "fn acquire (mut stage : EnrolledRoleStage < 'role > , policy : & InitialBootstrapPolicy , store : & EpochStore , timings : Timings , purpose : StagePurpose) -> Result < Self >",
+        "fn acquire_authenticated (mut stage : EnrolledRoleStage < 'role > , policy : & InitialBootstrapPolicy , store : & EpochStore , timings : Timings , mut authentication : ProviderEpochReads , bootstrap : BootstrapTiming , purpose : StagePurpose) -> Result < Self >",
+        "fn acquire_material (& mut self) -> Result < AcquiredProviderAuthentication >",
+        "fn check (& mut self) -> Result < () >",
+        "fn get (& mut self , read : StorageMetadataRead) -> Result < Value >",
+        "fn observe_provider (& mut self) -> Result < String >",
+        "fn observe_provider_inner (& mut self) -> Result < String >",
+        "fn refusal_guard (& self) -> Result < Option < RefusalGuard > >"
+      ],
+      "factories": [
+        {
+          "owner": "PendingProviderRequest < 'role >",
+          "signature": "fn move_checked (& mut self) -> ProviderReader < 'role >"
+        },
+        {
+          "owner": "PendingProviderRequest < 'role >",
+          "signature": "fn prepare (& mut self , policy : & InitialBootstrapPolicy , store : & EpochStore , profile : & PersistentDiskSelection , admitted_profile : & mut ProfileFile) -> Result < () >"
+        },
+        {
           "owner": "ProviderReader < 'role >",
-          "signature": "fn request (mut stage : EnrolledRoleStage < 'role > , policy : & InitialBootstrapPolicy , store : & EpochStore , profile : & PersistentDiskSelection , admitted_profile : & mut ProfileFile) -> Result < Self >"
+          "signature": "fn acquire (mut stage : EnrolledRoleStage < 'role > , policy : & InitialBootstrapPolicy , store : & EpochStore , timings : Timings , purpose : StagePurpose) -> Result < Self >"
+        },
+        {
+          "owner": "ProviderReader < 'role >",
+          "signature": "fn acquire_authenticated (mut stage : EnrolledRoleStage < 'role > , policy : & InitialBootstrapPolicy , store : & EpochStore , timings : Timings , mut authentication : ProviderEpochReads , bootstrap : BootstrapTiming , purpose : StagePurpose) -> Result < Self >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "NativeVolumeContinuity",
+          "signature": "fn finish_begin < 'volume , 'role > (& 'volume mut self , result : Result < ProviderReader < 'role > >) -> Result < CurrentVolumePhase < 'volume , 'role > >"
+        },
+        {
+          "owner": "NativeVolumeResources",
+          "signature": "fn check_current (& mut self , reader : & mut ProviderReader < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "NativeVolumeResources",
+          "signature": "fn check_directory (& mut self , reader : & mut ProviderReader < '_ > , directory : & File , identity : & DirectoryIdentity) -> Result < () >"
+        },
+        {
+          "owner": "NativeVolumeResources",
+          "signature": "fn check_durability_profile (& mut self , reader : & mut ProviderReader < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "ProviderReader < 'role >",
+          "signature": "fn acquire_material (& mut self) -> Result < AcquiredProviderAuthentication >"
+        },
+        {
+          "owner": "ProviderReader < 'role >",
+          "signature": "fn check (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "ProviderReader < 'role >",
+          "signature": "fn get (& mut self , read : StorageMetadataRead) -> Result < Value >"
+        },
+        {
+          "owner": "ProviderReader < 'role >",
+          "signature": "fn observe_provider (& mut self) -> Result < String >"
+        },
+        {
+          "owner": "ProviderReader < 'role >",
+          "signature": "fn observe_provider_inner (& mut self) -> Result < String >"
+        },
+        {
+          "owner": "ProviderReader < 'role >",
+          "signature": "fn refusal_guard (& self) -> Result < Option < RefusalGuard > >"
         }
       ],
       "proof_uses": [],
