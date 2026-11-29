@@ -2853,28 +2853,45 @@ mod retained_controller_source_tests {
         // Every position can be the only failure. Later typed errors or
         // panics also cannot replace the first actual failure/payload.
         for first in 0..3 {
-            for panic in [false,true] {
+            for panic in [false, true] {
                 for later_kind in 0..3 {
-                    let mut results:[std::thread::Result<anyhow::Result<()>>;3]=std::array::from_fn(|_|Ok(Ok(())));
-                    let error=anyhow::Error::new(Primary(identity.clone()));
-                    let error_pointer=error.downcast_ref::<Primary>().unwrap() as *const Primary;
-                    let payload=Box::new(59_u32);let panic_pointer=&*payload as *const u32;
-                    results[first]=if panic{Err(payload)}else{Ok(Err(error))};
-                    for later in results.iter_mut().skip(first+1) {
-                        *later=match later_kind {0=>Ok(Ok(())),1=>Ok(Err(anyhow::anyhow!("later refused"))),_=>Err(Box::new(61_u32))};
+                    let mut results: [std::thread::Result<anyhow::Result<()>>; 3] =
+                        std::array::from_fn(|_| Ok(Ok(())));
+                    let error = anyhow::Error::new(Primary(identity.clone()));
+                    let error_pointer = error.downcast_ref::<Primary>().unwrap() as *const Primary;
+                    let payload = Box::new(59_u32);
+                    let panic_pointer = &*payload as *const u32;
+                    results[first] = if panic { Err(payload) } else { Ok(Err(error)) };
+                    for later in results.iter_mut().skip(first + 1) {
+                        *later = match later_kind {
+                            0 => Ok(Ok(())),
+                            1 => Ok(Err(anyhow::anyhow!("later refused"))),
+                            _ => Err(Box::new(61_u32)),
+                        };
                     }
-                    let [requested,owner,peer]=results;
-                    let actual=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||super::settle_controller_acquisition_posts(requested,owner,peer)));
+                    let [requested, owner, peer] = results;
+                    let actual = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        super::settle_controller_acquisition_posts(requested, owner, peer)
+                    }));
                     if panic {
-                        let Err(payload)=actual else {panic!("first actual parent panic required");};
-                        assert_eq!(payload.downcast_ref::<u32>().unwrap() as *const u32,panic_pointer);
-                    }else {
-                        let error=actual.expect("earlier typed error cannot be displaced").unwrap_err();
-                        assert_eq!(error.downcast_ref::<Primary>().unwrap() as *const Primary,error_pointer);
+                        let Err(payload) = actual else {
+                            panic!("first actual parent panic required");
+                        };
+                        assert_eq!(
+                            payload.downcast_ref::<u32>().unwrap() as *const u32,
+                            panic_pointer
+                        );
+                    } else {
+                        let error = actual
+                            .expect("earlier typed error cannot be displaced")
+                            .unwrap_err();
+                        assert_eq!(
+                            error.downcast_ref::<Primary>().unwrap() as *const Primary,
+                            error_pointer
+                        );
                     }
                 }
             }
         }
-
     }
 }
