@@ -491,6 +491,115 @@ fn verification_rejects_stale_tampered_and_incomplete_releases() -> Result<()> {
 }
 
 #[test]
+fn a_deploy_promotes_only_a_release_of_the_current_pin() -> Result<()> {
+    let source = source("1.2");
+    let package = pack_with(TEST_KEY, &source, &Files::new())?;
+    let served = downloads(&package);
+    // The same release verify reports for its sources.
+    assert_eq!(
+        promoted(Some(&binding()), &served)?,
+        Some(verify(&binding(), &source, &served)?)
+    );
+    assert_eq!(promoted(None, &Files::new())?, None);
+    assert!(error(promoted(None, &served)).contains("chrome_extension_unpinned"));
+    assert!(
+        error(promoted(Some(&binding()), &Files::new())).contains("chrome_extension_downloads")
+    );
+
+    // A release packed before the Platform injected the key and update URL, which
+    // its source declared wherever the author wrote them, is the same identity.
+    let key = signing_key(TEST_KEY.as_bytes())?;
+    let public_key = subject_public_key_info(key.public().as_ref());
+    let mut declared = source.clone();
+    declared.insert(
+        "manifest.json".into(),
+        manifest_with(
+            "1.2",
+            json!({"key": STANDARD.encode(&public_key), "update_url": UPDATE_URL}),
+        ),
+    );
+    let earlier = Files::from([
+        (
+            "reminders.crx".into(),
+            signed(&key, &public_key, &zip(&declared)?, &SystemRandom::new())?,
+        ),
+        (UPDATE_MANIFEST.into(), package.update_manifest.clone()),
+    ]);
+    assert_eq!(
+        promoted(Some(&binding()), &earlier)?.map(|release| release.version),
+        Some("1.2".to_owned())
+    );
+    let mut keyless = source.clone();
+    keyless.insert(
+        "manifest.json".into(),
+        manifest_with("1.2", json!({"update_url": UPDATE_URL})),
+    );
+    let unnamed = Files::from([
+        (
+            "reminders.crx".into(),
+            signed(&key, &public_key, &zip(&keyless)?, &SystemRandom::new())?,
+        ),
+        (UPDATE_MANIFEST.into(), package.update_manifest.clone()),
+    ]);
+    assert!(error(promoted(Some(&binding()), &unnamed)).contains("chrome_extension_key"));
+
+    // A rotated key, or a moved host, makes every earlier release unpromotable.
+    let rotated = Binding {
+        id: OTHER_ID.into(),
+        ..binding()
+    };
+    assert!(error(promoted(Some(&rotated), &served)).contains("chrome_extension_identity"));
+    let moved = Binding {
+        update_url: "https://elsewhere.example.com/downloads/updates.xml".into(),
+        ..binding()
+    };
+    let message = error(promoted(Some(&moved), &served));
+    assert!(
+        message.contains("chrome_extension_update_url") && message.contains("elsewhere"),
+        "{message}"
+    );
+    let elsewhere = pack(
+        &moved,
+        &source,
+        &Files::new(),
+        TEST_KEY.as_bytes(),
+        &SystemRandom::new(),
+    )?;
+    assert!(
+        error(promoted(Some(&binding()), &downloads(&elsewhere)))
+            .contains("chrome_extension_update_url")
+    );
+
+    // The update manifest, the signature and the archive's format are all checked.
+    let mut wrong_xml = served.clone();
+    wrong_xml.insert(UPDATE_MANIFEST.into(), elsewhere.update_manifest.clone());
+    assert!(
+        error(promoted(Some(&binding()), &wrong_xml)).contains("chrome_extension_update_manifest")
+    );
+    let mut tampered = served.clone();
+    let crx = tampered.get_mut("reminders.crx").expect("crx");
+    let index = crx.len() - 40;
+    crx[index] ^= 0x20;
+    assert!(error(promoted(Some(&binding()), &tampered)).contains("invalid signature"));
+    let chrome = Binding {
+        id: CHROME_PACKED_ID.into(),
+        ..binding()
+    };
+    let foreign = Files::from([
+        ("reminders.crx".into(), unwrap_base64(CHROME_PACKED_CRX)),
+        (UPDATE_MANIFEST.into(), package.update_manifest.clone()),
+    ]);
+    assert!(
+        error(promoted(Some(&chrome), &foreign)).contains("chrome_extension_archive"),
+        "a package Chrome packed is not a release of any sources"
+    );
+    let mut extra = served;
+    extra.insert("notes.xml".into(), b"<x/>".to_vec());
+    assert!(error(promoted(Some(&binding()), &extra)).contains("chrome_extension_downloads"));
+    Ok(())
+}
+
+#[test]
 fn apps_without_a_pin_publish_no_downloads() {
     assert!(verify_unpinned(&Files::new()).is_ok());
     for name in ["tool.crx", UPDATE_MANIFEST, "notes.xml"] {

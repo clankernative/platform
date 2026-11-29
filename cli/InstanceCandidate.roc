@@ -58,7 +58,7 @@ InstanceCandidate :: [].{
 				zone : Str,
 				apply_identity : Str,
 				build_host : Str,
-				apps : List({ id : Str, sdk : Str, verification : U64 }),
+				apps : List(InstanceSource.AppNames),
 				app_ci : Try(InstanceSource.AppCiNames, [Null]),
 			},
 			[Null],
@@ -75,7 +75,7 @@ InstanceCandidate :: [].{
 					zone: names.gcp_zone,
 					apply_identity: names.apply_identity,
 					build_host: names.build_host.name,
-					apps: names.apps.map(|entry| { id: entry.id, sdk: entry.sdk, verification: entry.verification }),
+					apps: InstanceSource.apps(names),
 					app_ci: InstanceSource.app_ci_names(names),
 				})
 			}
@@ -233,6 +233,23 @@ expect match (InstanceSpec.from_json(sample), built(written)) {
 										and rendered.contains("\"commit\":\"${commit}\"")
 	}
 	_ => Bool.False
+}
+
+# Each app names the Chrome extension day2.json pins for it, with the derived CRX filename and update URL, or null:
+# a build answers only with an artifact serving exactly that release.
+expect {
+	pinned = sample.replace_first("\"extension\":null", "\"extension\":\"aenkglomgaiikbngepnbfminfpfgmape\"")
+	match (InstanceSpec.from_json(sample), InstanceSpec.from_json(pinned), built(written)) {
+		(Ok(unpinned), Ok(spec), Ok(action)) => {
+			extension =
+				"{\"crx\":\"links.crx\",\"id\":\"aenkglomgaiikbngepnbfminfpfgmape\",\"update_url\":\"https://links.apps.example.com/downloads/updates.xml\"}"
+			InstanceCandidate.request(Ok(spec), action)
+				.contains("\"apps\":[{\"extension\":${extension},\"id\":\"links\"")
+				and InstanceCandidate.request(Ok(unpinned), action)
+					.contains("\"apps\":[{\"extension\":null,\"id\":\"links\"")
+		}
+		_ => Bool.False
+	}
 }
 
 # The build host's commands read no spec, so their request names no instance, only the job.

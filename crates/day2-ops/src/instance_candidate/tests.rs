@@ -153,7 +153,12 @@ fn artifact_archive(files: &[(&str, u32, &[u8])]) -> Vec<u8> {
         header.set_entry_type(tar::EntryType::Regular);
         header.set_size(data.len() as u64);
         header.set_mode(*mode);
-        header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        if name.len() <= 100 {
+            header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+        } else {
+            // Longer names split into the ustar prefix, as the artifact's public-downloads blobs need.
+            header.set_path(name).unwrap();
+        }
         header.set_cksum();
         builder.append(&header, *data).unwrap();
     }
@@ -177,6 +182,11 @@ fn checked_artifact() -> Vec<u8> {
         ),
         (&format!("{ARTIFACT}/verification.json"), 0o444, b"{}\n"),
     ])
+}
+
+/// Where a build records the pin the synthetic artifact's downloads were checked against.
+fn extension_uri() -> String {
+    format!("gs://{BUCKET}/day2/app-releases/links/extensions/{ARTIFACT}.json")
 }
 
 fn hex(index: u64) -> String {
@@ -617,6 +627,8 @@ struct World {
     binding: Value,
     /// App CI's names, set for a build with forge.oidc.
     app_ci: Option<crate::instance_source::app_ci::AppCi>,
+    /// The extension day2.json pins for `links`.
+    pin: Option<day2::chrome_extension::Binding>,
 }
 
 impl World {
@@ -703,6 +715,7 @@ impl World {
             inputs,
             binding,
             app_ci: None,
+            pin: None,
         };
         world.route_checked(COMMIT);
         world
@@ -749,11 +762,13 @@ impl World {
                     id: "links".into(),
                     sdk: self.sdk(),
                     verification: 4,
+                    extension: self.pin.clone(),
                 },
                 App {
                     id: "notes".into(),
                     sdk: day2::digest(b"another release"),
                     verification: 6,
+                    extension: None,
                 },
             ],
             app_ci: self.app_ci.clone(),
@@ -953,6 +968,9 @@ fn a_new_commit_is_built_on_the_build_host_and_both_records_are_created() -> Res
                 "read {}",
                 world.uri("checked-inputs", &format!("{}.json", &world.inputs[7..]))
             ),
+            // The downloaded artifact's public downloads, checked against the pin before the build host is used.
+            format!("read {}", extension_uri()),
+            format!("write {} from record.json if 0", extension_uri()),
             format!("put {log} from build.log"),
             format!(
                 "write {} from record.json if 0",
@@ -963,6 +981,14 @@ fn a_new_commit_is_built_on_the_build_host_and_both_records_are_created() -> Res
                 world.uri("candidates", &format!("{COMMIT}.json"))
             ),
         ]
+    );
+    // The app pins no extension, and the artifact serves no downloads.
+    assert_eq!(
+        world.object(&extension_uri()).unwrap(),
+        format!(
+            "{{\"app\": \"links\", \"artifact_id\": \"{ARTIFACT}\", \"extension\": null, \"version\": 1}}\n"
+        )
+        .into_bytes()
     );
     // The build host's job directory: created, filled, run, emptied, removed.
     let remote = format!("/tmp/day2-build-{}", hex(1));
@@ -3092,7 +3118,13 @@ fn write_protect_removes_write_bits_and_refuses_links() -> Result<()> {
 /// With forge.oidc: the binding names the app's derived repository, and app CI's run 41, attempt 2, stored the
 /// checked artifact and its receipt for COMMIT.
 fn app_ci_world() -> World {
+    app_ci_world_serving(checked_artifact())
+}
+
+/// As `app_ci_world`, for a checked artifact with these bytes.
+fn app_ci_world_serving(artifact: Vec<u8>) -> World {
     let mut world = World::new();
+    world.artifact = artifact;
     world.archive = source_archive(None, &[]);
     assert_eq!(source_inputs(&world.archive, "app").unwrap(), world.inputs);
     let prefix = format!("{SERVER}/api/v1/repos/tools/links");
@@ -3215,7 +3247,10 @@ fn with_forge_oidc_a_build_never_writes_the_earlier_provenance() -> Result<()> {
     let candidate_uri = world.uri("candidates", &format!("{COMMIT}.json"));
     assert_eq!(
         writes,
-        [format!("write {candidate_uri} from record.json if 0")]
+        [
+            format!("write {} from record.json if 0", extension_uri()),
+            format!("write {candidate_uri} from record.json if 0")
+        ]
     );
     let written: Value = serde_json::from_slice(&world.object(&candidate_uri).unwrap())?;
     assert_eq!(written["ci_artifact"]["version"], 2);
@@ -3269,5 +3304,248 @@ fn scoped_ci_builds_without_repository_workflow_files() -> Result<()> {
     let mut tampered = record.clone();
     tampered["ci_artifact"]["commit"] = json!(OTHER);
     assert!(record::check(&tampered, "links", &scope()).is_err());
+    Ok(())
+}
+
+const LINKS_CRX: &str = "\
+43723234030000004502000012ac040aa60230820122300d06092a864886f70d01010105000382010f003082010a0282\
+0101009fefd507d25bb7bc03f5cb8772c3dcb409c7b0f45846e723ca1a700b1233fafc67077df176bd7477fb814158bb\
+54ba97c27d05404849133ea41e25ab718aca79a1d1f1e3aa6d93d6639889b7a74e09f927bef53c5c8dd5e5718796b5e2\
+89650f93f2ecaa374c4c1f68328f13dbe6cebdeb5a251b999966fe73f6c6235b0326ae3de8bfb4005d63e06cf8dd265f\
+3ec61e2b0b0e8abbb4385131ce5665c830d392023a8bc7a702f7e96016e10c03595856718df839f00b73a925b361ccf4\
+2b72974912a9d9bf91ab247e061a3b77c93a0003dc9aeab06b70546d1f2f0faa55eaa74e1e4f281321bfb4aa5b8b159d\
+911a00db18ccc873e21ac72546462a808a376102030100011280028a60f43fd481b474c179d6d2031fb75891256881ef\
+dea7c2856bf0fadab250c96b67dc50d496b08defb8757d2caa1ab5d0311be6e3f4b3397c7937a842002690c80d0b721f\
+159a9151b8e75fc0dfe2ab45f188192fcb279020fa5da5522631eb654eaf87850cd5a6ab8a46e1d509b047af81c979d2\
+fa5f2fa3527c066b4b287c7bf13f29a7a7ace3b3b5c42dc47b17f6efa590118dd496cff21a5fdb9572d51d8479b510e6\
+192f0b843926cc0c18264dce60e36b59b34f7906b4f205d1b47305b3d266ccd87e996ee3367ec7a9b1f715c5f2912cd0\
+f54487a017a3a85304bfbeac65f1e73811f71ad516e6c6ee1b0ee2192b4a87028dc31caa4620432978293882f104120a\
+1004da6bec6088a1d64fd15c8d5f56c0f4504b03040a000000000000002100f7cc32fc20020000200200000d0000006d\
+616e69666573742e6a736f6e7b0a2020226b6579223a20224d494942496a414e42676b71686b69473977304241514546\
+41414f43415138414d49494243674b43415145416e2b2f5642394a6274377744396375486373506374416e4873505259\
+5275636a796870774378497a2b76786e4233337864723130642f754251566937564c7158776e30465145684a457a366b\
+486957726359724b6561485238654f71625a50575935694a7436644f43666b6e7676553858493356355847486c725869\
+695755506b2f4c73716a644d5442396f4d6f3854322b624f766574614a52755a6d57622b632f6247493173444a713439\
+364c2b304146316a34477a3433535a66507359654b77734f697275304f4645787a6c5a6c794444546b6749366938656e\
+417666705942626844414e5a57465a786a6667353841747a7153577a59637a304b334b5853524b7032622b527179522b\
+42686f3764386b36414150636d7571776133425562523876443670563671644f486b386f4579472f744b706269785764\
+6b526f4132786a4d794850694773636c526b597167496f335951494441514142222c0a2020227570646174655f75726c\
+223a202268747470733a2f2f6c696e6b732e617070732e6578616d706c652e636f6d2f646f776e6c6f6164732f757064\
+617465732e786d6c222c0a2020226d616e69666573745f76657273696f6e223a20332c0a2020226e616d65223a20224c\
+696e6b73222c0a20202276657273696f6e223a2022312e30220a7d0a504b010214030a000000000000002100f7cc32fc\
+20020000200200000d0000000000000000000000a481000000006d616e69666573742e6a736f6e504b05060000000001\
+0001003b0000004b0200000000\
+";
+
+/// The synthetic extension day2.json pins for `links`: the core suite's test signing key.
+fn links_pin() -> day2::chrome_extension::Binding {
+    day2::chrome_extension::Binding {
+        id: "aenkglomgaiikbngepnbfminfpfgmape".into(),
+        crx: "links.crx".into(),
+        update_url: "https://links.apps.example.com/downloads/updates.xml".into(),
+    }
+}
+
+/// Its release 1.0, as `day2 instance extension pack` wrote it: the CRX signed
+/// in crates/day2's suite (`LINKS_CRX`, signed bytes only) and its update manifest.
+fn links_release() -> day2::chrome_extension::Files {
+    let crx = (0..LINKS_CRX.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&LINKS_CRX[at..at + 2], 16).unwrap())
+        .collect();
+    let updates = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+        <gupdate xmlns=\"http://www.google.com/update2/response\" protocol=\"2.0\">\n  \
+        <app appid=\"aenkglomgaiikbngepnbfminfpfgmape\">\n    \
+        <updatecheck codebase=\"https://links.apps.example.com/downloads/links.crx\" version=\"1.0\" />\n  \
+        </app>\n</gupdate>\n";
+    BTreeMap::from([
+        ("links.crx".to_owned(), crx),
+        ("updates.xml".to_owned(), updates.as_bytes().to_vec()),
+    ])
+}
+
+/// A checked artifact whose contract serves `downloads` publicly.
+fn artifact_serving(downloads: &day2::chrome_extension::Files) -> Vec<u8> {
+    let catalog: BTreeMap<&str, Value> = downloads
+        .iter()
+        .map(|(name, bytes)| {
+            let media_type = if name.ends_with(".crx") {
+                "application/x-chrome-extension"
+            } else {
+                "application/xml; charset=utf-8"
+            };
+            let file = json!({"digest": day2::digest(bytes), "media_type": media_type, "bytes": bytes.len()});
+            (name.as_str(), file)
+        })
+        .collect();
+    let contract = json!({"artifact": 1, "public_downloads": catalog}).to_string();
+    let mut files = vec![
+        (
+            format!("{ARTIFACT}/artifact.json"),
+            0o444,
+            contract.into_bytes(),
+        ),
+        (
+            format!("{ARTIFACT}/worker"),
+            0o555,
+            b"\x7fELF synthetic worker".to_vec(),
+        ),
+        (
+            format!("{ARTIFACT}/verification.json"),
+            0o444,
+            b"{}\n".to_vec(),
+        ),
+    ];
+    for bytes in downloads.values() {
+        let blob = format!(
+            "{ARTIFACT}/public-downloads/{}.bin",
+            &day2::digest(bytes)[7..]
+        );
+        files.push((blob, 0o444, bytes.clone()));
+    }
+    let entries: Vec<(&str, u32, &[u8])> = files
+        .iter()
+        .map(|(name, mode, bytes)| (name.as_str(), *mode, bytes.as_slice()))
+        .collect();
+    artifact_archive(&entries)
+}
+
+#[test]
+fn a_build_answers_only_with_an_artifact_serving_the_release_day2_json_pins() -> Result<()> {
+    let mut world = app_ci_world_serving(artifact_serving(&links_release()));
+    world.pin = Some(links_pin());
+    let (receipt, _) = world.build(COMMIT, "candidate.json")?;
+    assert_eq!(receipt["outcome"], "built");
+    let checked: Value = serde_json::from_slice(&world.object(&extension_uri()).unwrap())?;
+    assert_eq!(
+        checked,
+        json!({"version": 1, "app": "links", "artifact_id": ARTIFACT, "extension": links_pin()})
+    );
+    let (receipt, steps) = world.build(COMMIT, "stored.json")?;
+    assert_eq!(
+        (receipt["outcome"].clone(), steps),
+        (
+            json!("stored"),
+            vec!["stored".to_owned(), "record".to_owned()]
+        )
+    );
+
+    // Once the pin changes, no candidate whose artifact serves the earlier release is answered, stored or reused.
+    world.fake.route(
+        &format!("{SERVER}/api/v1/repos/tools/links/archive/{OTHER}.tar.gz"),
+        vec![bytes(world.archive.clone())],
+    );
+    let rotated = day2::chrome_extension::Binding {
+        id: "mannldagfnengdmfogklaghjlifalmep".into(),
+        ..links_pin()
+    };
+    let moved = day2::chrome_extension::Binding {
+        update_url: "https://go.apps.example.com/downloads/updates.xml".into(),
+        ..links_pin()
+    };
+    for pin in [Some(rotated.clone()), Some(moved), None] {
+        world.pin = pin;
+        let message = error(world.build(COMMIT, "again.json"));
+        assert!(
+            message
+                .contains("serves the release of another extension than day2.json pins for links"),
+            "{message}"
+        );
+        let message = error(world.build(OTHER, "other.json"));
+        assert!(message.contains("another extension"), "{message}");
+    }
+
+    // A fresh build of the same artifact is refused before the build host is used, and records nothing.
+    for (pin, served, expected) in [
+        (Some(rotated), links_release(), "chrome_extension_identity"),
+        (None, links_release(), "chrome_extension_unpinned"),
+        (
+            Some(links_pin()),
+            BTreeMap::new(),
+            "chrome_extension_downloads",
+        ),
+    ] {
+        let mut fresh = app_ci_world_serving(artifact_serving(&served));
+        fresh.pin = pin;
+        let message = error(fresh.build(COMMIT, "candidate.json"));
+        assert!(
+            message.contains(expected)
+                && message.contains(&format!("artifact {ARTIFACT} does not serve")),
+            "{message}"
+        );
+        assert!(fresh.host.0.borrow().calls.is_empty());
+        assert!(fresh.store.0.borrow().objects.is_empty());
+    }
+
+    // A pin's CRX is always the app's own.
+    world.pin = Some(day2::chrome_extension::Binding {
+        crx: "go.crx".into(),
+        ..links_pin()
+    });
+    assert_eq!(
+        error(world.build(COMMIT, "named.json")),
+        "the extension day2.json pins for links must be released as links.crx"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_candidate_built_before_the_extension_check_is_checked_once_from_app_ci() -> Result<()> {
+    let mut world = app_ci_world_serving(artifact_serving(&links_release()));
+    world.pin = Some(links_pin());
+    world.build(COMMIT, "candidate.json")?;
+    let recorded = world.object(&extension_uri()).unwrap();
+    let artifact = format!(
+        "{}/{}-4/41/2/artifact.tar.gz",
+        &world.sdk()[7..],
+        &world.inputs[7..]
+    );
+    let held = ("exampleco-tools-links-ci".to_owned(), artifact);
+
+    // Without a record, a stored candidate is checked from the archive app CI still holds, and recorded.
+    world.store.0.borrow_mut().objects.remove(&extension_uri());
+    let (receipt, _) = world.build(COMMIT, "stored.json")?;
+    assert_eq!(receipt["outcome"], "stored");
+    assert_eq!(world.object(&extension_uri()).unwrap(), recorded);
+    let reads = world.fake.0.borrow().reads.clone();
+    assert_eq!(
+        reads.last().unwrap(),
+        &(held.0.clone(), held.1.clone(), Some("1".into()))
+    );
+
+    // Once app CI's lifecycle deleted it, the stored candidate cannot be checked and is refused.
+    world.store.0.borrow_mut().objects.remove(&extension_uri());
+    let removed = world.fake.0.borrow_mut().stored.remove(&held).unwrap();
+    assert_eq!(
+        error(world.build(COMMIT, "unchecked.json")),
+        format!(
+            "the stored candidate for {COMMIT} was never checked against the extension day2.json pins for links, \
+             and app CI no longer holds its artifact; push a new commit to main"
+        )
+    );
+
+    // A cached result in that state is kept but not reused: this commit's own checked artifact is built.
+    world.fake.0.borrow_mut().stored.insert(held, removed);
+    let inputs = world.uri("checked-inputs", &format!("{}.json", &world.inputs[7..]));
+    let mut cached: Value = serde_json::from_slice(&world.object(&inputs).unwrap())?;
+    cached["ci_artifact"]["objects"]["artifact"]["generation"] = json!("7");
+    let cached = record::encode(&cached)?;
+    world
+        .store
+        .0
+        .borrow_mut()
+        .objects
+        .insert(inputs.clone(), (cached.clone(), 2));
+    world
+        .store
+        .0
+        .borrow_mut()
+        .objects
+        .remove(&world.uri("candidates", &format!("{COMMIT}.json")));
+    let (receipt, steps) = world.build(COMMIT, "rebuilt.json")?;
+    assert_eq!(receipt["outcome"], "built");
+    assert!(steps.contains(&"native".to_owned()) && !steps.contains(&"reuse".to_owned()));
+    assert_eq!(world.object(&inputs).unwrap(), cached);
+    assert_eq!(world.object(&extension_uri()).unwrap(), recorded);
     Ok(())
 }

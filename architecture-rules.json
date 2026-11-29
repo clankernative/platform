@@ -137,6 +137,7 @@
     "crates/day2-ops/src/ci_workflow/tests.rs",
     "crates/day2-ops/src/infra.rs",
     "crates/day2-ops/src/instance_candidate.rs",
+    "crates/day2-ops/src/instance_candidate/extension.rs",
     "crates/day2-ops/src/instance_candidate/inputs.rs",
     "crates/day2-ops/src/instance_candidate/native.rs",
     "crates/day2-ops/src/instance_candidate/record.rs",

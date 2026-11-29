@@ -34,6 +34,7 @@
 //! directory in place rather than remove it under a running build. Failures
 //! are permanent (exit 6), except the forge reads of `day2 instance source`,
 //! whose transient failures stay retryable (exit 7).
+pub mod extension;
 pub mod inputs;
 pub mod native;
 pub mod record;
@@ -725,6 +726,13 @@ impl Job {
             value["binding"] == self.binding()?.value && value["source_commit"] == self.commit()?,
             "stored candidate does not match the selected source"
         );
+        ensure!(
+            self.promoted(&value, None)?,
+            "the stored candidate for {} was never checked against the extension day2.json pins for {}, \
+             and app CI no longer holds its artifact; push a new commit to main",
+            self.commit()?,
+            self.app
+        );
         self.candidate_generation = generation;
         self.candidate = Some(value);
         self.stored = Some(bytes);
@@ -834,7 +842,16 @@ impl Job {
                 Ok(json!({"found": false}))
             }
             Some((bytes, generation)) => {
-                self.cached = Some(record::decode(&bytes)?);
+                let cached = record::decode(&bytes)?;
+                record::check(&cached, &self.app, &self.instance.scope())?;
+                // A result never checked against the pin, whose artifact app CI no longer holds, is kept but not
+                // reused: this commit's own checked artifact is read from app CI and checked instead.
+                if !self.promoted(&cached, None)? {
+                    self.keep_inputs = true;
+                    self.plan.extend(BUILT);
+                    return Ok(json!({"found": false}));
+                }
+                self.cached = Some(cached);
                 self.inputs_generation = generation;
                 self.plan.extend(["reuse", "record"]);
                 Ok(json!({"found": true}))
@@ -922,9 +939,107 @@ impl Job {
                 instance_source::int(&proof["version"]) == Some(expected),
                 "day2 returned a checked artifact of another provenance"
             );
+            let checked =
+                json!({"artifact_id": proof["receipt"]["artifact_id"], "ci_artifact": proof});
+            let archive = self.work()?.join("ci-artifact.tar.gz");
+            self.promoted(&checked, Some(&archive))?;
             self.proof = Some(proof);
         }
         Ok(value)
+    }
+
+    /// Whether `candidate`'s artifact serves a release of the extension
+    /// day2.json pins for the app now, or nothing when it pins none
+    /// (see [`extension`]). A recorded check is compared with the pin; else the
+    /// checked archive, `archive` or the one app CI still holds for the
+    /// candidate's run, is checked and the outcome recorded. False when there is
+    /// neither a record nor an archive; a mismatch is an error.
+    fn promoted(&mut self, candidate: &Value, archive: Option<&Path>) -> Result<bool> {
+        let pin = self.instance.app(&self.app)?.extension.clone();
+        let artifact_id = candidate["artifact_id"]
+            .as_str()
+            .filter(|id| instance_source::lower_hex(id, 64))
+            .context("invalid release artifact")?
+            .to_owned();
+        let uri = extension::uri(&self.instance.bucket, &self.app, &artifact_id);
+        if let Some((bytes, _)) = self.store.read(&uri)? {
+            extension::check(
+                &record::decode(&bytes)?,
+                &self.app,
+                &artifact_id,
+                pin.as_ref(),
+            )?;
+            return Ok(true);
+        }
+        let archive = match archive {
+            Some(path) => path.to_owned(),
+            None => match self.ci_archive(&candidate["ci_artifact"])? {
+                Some(path) => path,
+                None => return Ok(false),
+            },
+        };
+        let work = self.work()?;
+        let downloads = extension::served(&archive, &candidate["ci_artifact"]["receipt"], &work)?;
+        day2::chrome_extension::promoted(pin.as_ref(), &downloads).with_context(|| {
+            format!(
+                "artifact {artifact_id} does not serve the release of the extension day2.json pins for {}",
+                self.app
+            )
+        })?;
+        let value = extension::checked(&self.app, &artifact_id, pin.as_ref());
+        if let Err(error) = self.write_record(&uri, &value, "0") {
+            // Another build recorded the same check first; its record must agree.
+            let Some((bytes, _)) = self.store.read(&uri)? else {
+                return Err(error);
+            };
+            extension::check(
+                &record::decode(&bytes)?,
+                &self.app,
+                &artifact_id,
+                pin.as_ref(),
+            )?;
+        }
+        Ok(true)
+    }
+
+    /// The checked archive app CI still holds for a candidate's run, at the
+    /// generation its provenance records, written into the work directory; none
+    /// for provenance from before app CI, or once app CI's lifecycle deleted it.
+    fn ci_archive(&mut self, provenance: &Value) -> Result<Option<PathBuf>> {
+        let Some(names) = &self.instance.app_ci else {
+            return Ok(None);
+        };
+        if instance_source::int(&provenance["version"]) != Some(instance_source::app_ci::VERSION) {
+            return Ok(None);
+        }
+        let bucket = names
+            .buckets
+            .iter()
+            .find(|bucket| bucket.id == self.app)
+            .map(|bucket| bucket.bucket.clone())
+            .context("the app's CI results bucket")?;
+        let object = &provenance["objects"]["artifact"];
+        let name = object["uri"]
+            .as_str()
+            .and_then(|uri| uri.strip_prefix(&format!("gs://{bucket}/")))
+            .context("the candidate's artifact is not in the app's CI results bucket")?
+            .to_owned();
+        let generation = object["generation"]
+            .as_str()
+            .context("invalid app CI object provenance")?
+            .to_owned();
+        let expected: BlobIdentity =
+            serde_json::from_value(provenance["receipt"]["archive"].clone())
+                .context("invalid app CI receipt fields")?;
+        let storage = &mut self.source.as_mut().context("source effects")?.storage;
+        match storage.object(&bucket, &name, None)? {
+            Some(stored) if stored.generation == generation && stored.size == expected.bytes => {}
+            _ => return Ok(None),
+        }
+        let data = storage.media(&bucket, &name, &generation, expected.bytes, None)?;
+        let path = self.work()?.join("promoted-artifact.tar.gz");
+        instance_source::write_new(&path, &data)?;
+        Ok(Some(path))
     }
 
     /// The binding's release manifest and native evidence through the release

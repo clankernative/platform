@@ -688,7 +688,10 @@ identity's credentials and the forge token of [`instance source`](#source).
   - `checked-inputs/<binding digest>/<inputs hex>.json`: the same shape, for the
     binding and the app's checked source inputs;
   - `builds/<binding digest>/<commit>.log`: the native build's log, or a reuse
-    proof.
+    proof;
+  - `extensions/<artifact ID>.json`: the extension pin an artifact's public
+    downloads passed against (`{"version": 1, "app", "artifact_id",
+    "extension"}`, the pin or null).
 
   A record's bytes are its fields with sorted keys, `", "` and `": "`
   separators, ASCII escapes and a final newline (Python's `json.dumps(value,
@@ -719,6 +722,14 @@ identity's credentials and the forge token of [`instance source`](#source).
     archived and the checked-inputs record is created.
   - A record's `ci_artifact` is the proof it was built from, and `check`,
     deploys and release reads check either version exactly.
+  - Every answer serves the extension day2.json pins for the app now
+    ([Chrome extensions](CHROME-EXTENSIONS.md#deploys)). The checked artifact a
+    build downloads is checked before the build host is used. A stored or cached
+    candidate is compared with its `extensions/` record; without one, it is
+    checked from the archive app CI still holds for its run, and the result is
+    recorded. When app CI no longer holds it, a cached result is not reused
+    (this commit's checked artifact is built), and a stored candidate is
+    refused. A mismatch is always a refusal.
   - With `forge.oidc`, a build writes only version 2 records. A cached
     checked-inputs record of version 1 is kept as it is but never reused or
     written over: the artifact is read from app CI and built again, and only the
@@ -977,7 +988,8 @@ pins the fixture instance's file.
     manifest's `key` and `update_url`, raises the version and packs the release
     with `day2 instance extension pack`. In between, the app's CI fails, so
     merge that change right after the selection; a deploy meanwhile still takes
-    the last checked main commit's stored artifact.
+    the last checked main commit's stored artifact, whose release still names
+    the pinned ID and update URL.
 - **Logic.** The check step passes `/tmp/day2-ci/base` for `pull_request` and
   `--reuse /tmp/day2-ci/reuse` otherwise, that is for the push run
   (`${{ github.event_name == 'pull_request' && '/tmp/day2-ci/base' || '--reuse

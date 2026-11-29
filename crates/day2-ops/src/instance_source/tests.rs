@@ -388,11 +388,13 @@ pub(crate) fn instance(sdk: &str) -> Instance {
                 id: "links".into(),
                 sdk: sdk.into(),
                 verification: 4,
+                extension: None,
             },
             App {
                 id: "notes".into(),
                 sdk: day2::digest(b"another release"),
                 verification: 6,
+                extension: None,
             },
         ],
         app_ci: None,

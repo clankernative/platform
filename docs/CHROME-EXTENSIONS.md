@@ -81,6 +81,37 @@ refuses the change unless:
 
 CI never holds a signing key.
 
+## Deploys
+
+CI checks a release against the pin its workflow carried when it ran. The pin
+can change later with no app commit, for example when the key rotates or
+`domains.apps` changes, and a deploy can take an artifact checked long before.
+So `day2 instance candidate build` answers only with an artifact that serves
+a release of the extension day2.json pins for the app now, or no downloads
+when it pins none. The check needs no sources, and passes any release the
+Platform packed for the pin, whichever SDK packed it:
+
+- the artifact serves exactly `<app>.crx` and `updates.xml`;
+- the CRX3 is signed by the pinned ID;
+- its manifest names that key and the pinned update URL;
+- `updates.xml` is exactly the one for that release's version.
+
+Whether the release packs the current sources is CI's check (above).
+
+The first check of an artifact reads its checked archive. That is the archive
+the build downloads, or, for a stored or cached candidate, the one app CI still
+holds for the candidate's run. The result is recorded once in the state bucket,
+with the pin, at `day2/app-releases/<app>/extensions/<artifact ID>.json`. A
+release passes against only one pin, so a later build compares that record with
+the current pin and reads no archive. If there is neither a record nor an
+archive (app CI deletes results after 30 days), a cached result is not reused
+and the commit's own checked artifact is built instead. A stored candidate in
+that state is refused until a new commit reaches main.
+
+After changing a pin, release the extension for it with `pack` and push that
+release to main before the app deploys again. Until then every build of the
+app is refused, because no candidate serves the pinned release.
+
 ## Serving and installing
 
 The app serves both files anonymously at `/downloads/<filename>` (see
