@@ -46,6 +46,38 @@ pub(in crate::security_epoch) struct CounterConnection {
 pub(in crate::security_epoch) struct CounterRequest<'connection> {
     connection: &'connection mut CounterConnection,
     request: CounterUseGuard,
+    sample_attempt: Option<CounterSampleAttempt>,
+}
+
+struct CounterSampleAttempt {
+    narrow: PendingNativeNarrow,
+    child: Option<NativeAcquisition>,
+    checked: bool,
+}
+
+impl CounterSampleAttempt {
+    fn empty() -> Self {
+        Self {
+            narrow: PendingNativeNarrow::empty(),
+            child: None,
+            checked: false,
+        }
+    }
+    fn refuse(&mut self) {
+        self.checked = false;
+        self.narrow.refuse();
+        if let Some(child) = &mut self.child {
+            child.refuse();
+        }
+    }
+}
+
+impl Drop for CounterSampleAttempt {
+    fn drop(&mut self) {
+        if !self.checked {
+            self.refuse();
+        }
+    }
 }
 
 /// Caller-owned partial warm request. No field reborrows another field of
@@ -173,6 +205,7 @@ impl<'connection> PendingAdmittedCounterRequest<'connection> {
                     valid,
                     completed: false,
                 },
+                sample_attempt: None,
             });
             self.state = CounterPreparationState::Checked;
             Ok(())
@@ -874,7 +907,7 @@ impl CounterConnectionSlot {
 
 impl CounterRequest<'_> {
     fn sample(&mut self, stage: &mut EnrolledRoleStage<'_>) -> Result<Sample> {
-        let result = (|| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ensure!(
                 self.connection.valid.get() && !self.request.completed,
                 "epoch_counter_request_refused"
@@ -885,8 +918,29 @@ impl CounterRequest<'_> {
                 &self.connection.store,
                 self.connection.purpose,
             )?;
-            let actual = stage.narrow_io_acquisition(self.connection.store.max_lease_seconds)?;
-            self.request.acquisition.join_current_view(actual)?;
+            ensure!(
+                self.sample_attempt
+                    .as_ref()
+                    .is_none_or(|attempt| attempt.checked),
+                "epoch_counter_sample_attempt_refused"
+            );
+            // A previous successful attempt may retire only after its whole
+            // old local body succeeded. No failed/uncertain slot is cleared.
+            self.sample_attempt = Some(CounterSampleAttempt::empty());
+            let attempt = self
+                .sample_attempt
+                .as_mut()
+                .expect("installed actual sample attempt");
+            attempt.child = Some(stage.narrow_io_acquisition_retained(
+                self.connection.store.max_lease_seconds,
+                &mut attempt.narrow,
+            )?);
+            self.request.acquisition.join_current_view_retained(
+                attempt
+                    .child
+                    .as_mut()
+                    .expect("installed actual sample child"),
+            )?;
             self.connection.credential.check(
                 &mut self.request.acquisition,
                 self.connection.store.max_lease_seconds,
@@ -896,12 +950,20 @@ impl CounterRequest<'_> {
                 .meet_current_read_view(stage, &mut self.request.acquisition)?;
             self.request.acquisition.sample()?;
             self.connection.owner.check(stage)?;
-            self.request.acquisition.sample()
-        })();
-        if result.is_err() {
+            let sample = self.request.acquisition.sample()?;
+            self.sample_attempt
+                .as_mut()
+                .expect("actual completed sample attempt")
+                .checked = true;
+            Ok(sample)
+        }));
+        if !matches!(&result, Ok(Ok(_))) {
             self.refuse();
         }
-        result
+        match result {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
     }
 
     pub(in crate::security_epoch) fn check(
@@ -1226,6 +1288,9 @@ impl CounterRequest<'_> {
 
     pub(in crate::security_epoch) fn refuse(&mut self) {
         self.request.refuse();
+        if let Some(attempt) = &mut self.sample_attempt {
+            attempt.refuse();
+        }
     }
 
     fn post(
@@ -1335,6 +1400,9 @@ const _: () = {
     local_owner!(CounterConnectionSlot);
     local_owner!(CounterConnection);
     local_owner!(CounterRequest<'static>);
+    local_owner!(CounterSampleAttempt);
+    assert_not_impl!(CounterSampleAttempt, AsRef<NativeAcquisition>);
+    assert_not_impl!(CounterSampleAttempt, std::borrow::Borrow<NativeAcquisition>);
     local_owner!(PendingCounterRequest<'static>);
     local_owner!(PendingAdmittedCounterRequest<'static>);
     local_owner!(PendingUnavailableCounterRequest<'static>);
@@ -2540,132 +2608,10 @@ mod tests {
 
     fn current_read_cap_shape(source: &str, request: bool) -> bool {
         if request {
-            // The request's actual cap propagation now spans the retained
-            // prefix and independently attempted posts before whole transfer.
-            return retained_counter_preparation_shape(source);
+            retained_counter_preparation_shape(source)
+        } else {
+            retained_sample_shape(source, include_str!("../native_clock.rs"))
         }
-        fn path(expression: &syn::Expr, names: &[&str]) -> bool {
-            match (expression, names.split_last()) {
-                (syn::Expr::Path(path), Some((name, []))) => path.path.is_ident(name),
-                (syn::Expr::Field(field), Some((name, parent))) => {
-                    matches!(&field.member, syn::Member::Named(actual) if actual == name)
-                        && path(&field.base, parent)
-                }
-                _ => false,
-            }
-        }
-        fn actual_mut(expression: &syn::Expr, names: &[&str]) -> bool {
-            matches!(expression, syn::Expr::Reference(reference)
-                if reference.mutability.is_some() && path(&reference.expr, names))
-        }
-        fn direct_call(statement: &syn::Stmt) -> Option<&syn::ExprMethodCall> {
-            match statement {
-                syn::Stmt::Expr(syn::Expr::Try(attempt), Some(_)) => match &*attempt.expr {
-                    syn::Expr::MethodCall(call) => Some(call),
-                    _ => None,
-                },
-                _ => None,
-            }
-        }
-        let parsed = syn::parse_file(source).unwrap();
-        let (owner, method, binding) = ("CounterRequest", "sample", "result");
-        let body = parsed.items.iter().find_map(|item| {
-            let syn::Item::Impl(implementation) = item else {
-                return None;
-            };
-            if !matches!(&*implementation.self_ty, syn::Type::Path(path)
-                if path.path.segments.last().is_some_and(|name| name.ident == owner))
-            {
-                return None;
-            }
-            implementation.items.iter().find_map(|item| {
-                let syn::ImplItem::Fn(function) = item else {
-                    return None;
-                };
-                if function.sig.ident != method {
-                    return None;
-                }
-                function.block.stmts.iter().find_map(|statement| {
-                    let syn::Stmt::Local(local) = statement else {
-                        return None;
-                    };
-                    if !matches!(&local.pat, syn::Pat::Ident(name) if name.ident == binding) {
-                        return None;
-                    }
-                    let syn::Expr::Call(call) = &*local.init.as_ref()?.expr else {
-                        return None;
-                    };
-                    let syn::Expr::Paren(parenthesized) = &*call.func else {
-                        return None;
-                    };
-                    let syn::Expr::Closure(closure) = &*parenthesized.expr else {
-                        return None;
-                    };
-                    let syn::Expr::Block(body) = &*closure.body else {
-                        return None;
-                    };
-                    Some(&body.block)
-                })
-            })
-        });
-        let Some(body) = body else {
-            return false;
-        };
-        let (credential, owner, acquisition, lease): (&[&str], &[&str], &[&str], &[&str]) = (
-            &["self", "connection", "credential"],
-            &["self", "connection", "owner"],
-            &["self", "request", "acquisition"],
-            &["self", "connection", "store", "max_lease_seconds"],
-        );
-
-        body.stmts
-            .windows(4)
-            .enumerate()
-            .any(|(index, statements)| {
-                let Some(check) = direct_call(&statements[0]) else {
-                    return false;
-                };
-                let Some(meet) = direct_call(&statements[1]) else {
-                    return false;
-                };
-                let Some(post) = direct_call(&statements[2]) else {
-                    return false;
-                };
-                let Some(final_check) = direct_call(&statements[3]) else {
-                    return false;
-                };
-                let joined = index
-                    .checked_sub(1)
-                    .and_then(|index| direct_call(&body.stmts[index]))
-                    .is_some_and(|call| {
-                        call.method == "join_current_view"
-                            && path(&call.receiver, acquisition)
-                            && call.args.len() == 1
-                            && path(&call.args[0], &["actual"])
-                    });
-                // The request checks its owner then remaining interval; sample
-                // charges an observation, checks its owner, then returns a final
-                // observation. No I/O, conditional or ignored result may intervene.
-                let postchecks = post.method == "sample"
-                    && path(&post.receiver, acquisition)
-                    && post.args.is_empty()
-                    && final_check.method == "check"
-                    && path(&final_check.receiver, owner)
-                    && final_check.args.len() == 1
-                    && path(&final_check.args[0], &["stage"]);
-                joined
-                    && postchecks
-                    && check.method == "check"
-                    && path(&check.receiver, credential)
-                    && check.args.len() == 2
-                    && actual_mut(&check.args[0], acquisition)
-                    && path(&check.args[1], lease)
-                    && meet.method == "meet_current_read_view"
-                    && path(&meet.receiver, owner)
-                    && meet.args.len() == 2
-                    && path(&meet.args[0], &["stage"])
-                    && actual_mut(&meet.args[1], acquisition)
-            })
     }
 
     #[test]
@@ -2822,7 +2768,7 @@ mod tests {
                     let valid = Rc::clone(&self.connection.as_ref().expect("prevalidated counter connection").valid);
                     let connection = self.connection.take().expect("prevalidated actual counter connection");
                     let acquisition = self.acquisition.take().expect("prevalidated actual counter child");
-                    self.request = Some(CounterRequest { connection, request:CounterUseGuard { acquisition, valid, completed:false } });
+                    self.request = Some(CounterRequest { connection, request:CounterUseGuard { acquisition, valid, completed:false }, sample_attempt:None });
                     self.state = CounterPreparationState::Checked;
                     Ok(())
                 }));
@@ -3327,7 +3273,9 @@ mod tests {
                 == 3
             && sample.iter().any(|call| call == "check_current_selection")
             && sample.iter().any(|call| call == "meet_current_read_view")
-            && sample.iter().any(|call| call == "join_current_view")
+            && sample
+                .iter()
+                .any(|call| call == "join_current_view_retained")
             && sample
                 .iter()
                 .all(|call| !call.contains("acquire") && call != "read" && call != "request")
@@ -3352,7 +3300,7 @@ mod tests {
             source.replacen("self.connection.owner.check(stage)?;", "", 1),
             source.replace("stage.check_current_selection(", "stage.check_selection("),
             source.replace(".meet_current_read_view(", ".unchecked_current_read_view("),
-            source.replacen(".join_current_view(", ".join_storage_bootstrap_view(", 1),
+            source.replacen(".join_current_view_retained(", ".join_storage_bootstrap_view(", 1),
             source.replacen("self.stage.capture_same_owner()?", "unavailable_owner()", 1),
             source.replacen(".admit_counter(", ".unqualified_counter(", 1),
             source.replacen(
@@ -3501,5 +3449,244 @@ mod tests {
                 "selected {method} boundary bypass admitted"
             );
         }
+    }
+    fn retained_sample_shape(source: &str, clock: &str) -> bool {
+        let expected = r#"{
+            let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ensure!(self.connection.valid.get() && !self.request.completed,"epoch_counter_request_refused");
+                self.connection.owner.check(stage)?;
+                stage.check_current_selection(&self.connection.policy,&self.connection.store,self.connection.purpose)?;
+                ensure!(self.sample_attempt.as_ref().is_none_or(|attempt|attempt.checked),"epoch_counter_sample_attempt_refused");
+                self.sample_attempt=Some(CounterSampleAttempt::empty());
+                let attempt=self.sample_attempt.as_mut().expect("installed actual sample attempt");
+                attempt.child=Some(stage.narrow_io_acquisition_retained(self.connection.store.max_lease_seconds,&mut attempt.narrow)?);
+                self.request.acquisition.join_current_view_retained(attempt.child.as_mut().expect("installed actual sample child"))?;
+                self.connection.credential.check(&mut self.request.acquisition,self.connection.store.max_lease_seconds)?;
+                self.connection.owner.meet_current_read_view(stage,&mut self.request.acquisition)?;
+                self.request.acquisition.sample()?;
+                self.connection.owner.check(stage)?;
+                let sample=self.request.acquisition.sample()?;
+                self.sample_attempt.as_mut().expect("actual completed sample attempt").checked=true;
+                Ok(sample)
+            }));
+            if !matches!(&result,Ok(Ok(_))) {self.refuse();}
+            match result {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+        }"#;
+        let methods = [
+            (source, "CounterRequest", "sample", expected),
+            (
+                source,
+                "CounterRequest",
+                "refuse",
+                r#"{self.request.refuse();if let Some(attempt)=&mut self.sample_attempt {attempt.refuse();}}"#,
+            ),
+            (
+                source,
+                "CounterSampleAttempt",
+                "empty",
+                r#"{Self{narrow:PendingNativeNarrow::empty(),child:None,checked:false}}"#,
+            ),
+            (
+                source,
+                "CounterSampleAttempt",
+                "refuse",
+                r#"{self.checked=false;self.narrow.refuse();if let Some(child)=&mut self.child {child.refuse();}}"#,
+            ),
+            (
+                source,
+                "CounterSampleAttempt",
+                "drop",
+                r#"{if !self.checked {self.refuse();}}"#,
+            ),
+            (
+                clock,
+                "NativeAcquisition",
+                "join_current_view_retained",
+                r#"{self.join_view_retained(current,AcquisitionScope::Current)}"#,
+            ),
+            (
+                clock,
+                "NativeAcquisition",
+                "join_view",
+                r#"{self.join_view_retained(&mut current,scope)}"#,
+            ),
+            (
+                clock,
+                "NativeAcquisition",
+                "join_view_retained",
+                r#"{
+                let result=(||{
+                    ensure!(self.valid && current.valid && self.scope==scope && current.scope==scope && Rc::ptr_eq(&self.observation,&current.observation)
+                        && self.domain==current.domain && self.process==current.process && self.origin==current.origin && self.deadline<=current.deadline
+                        && self.deadline>self.origin && current.deadline>current.origin && current.deadline-current.origin<=scope.limit(),"epoch_native_current_read_clock_changed");
+                    let sample=current.sample()?;
+                    self.observe(sample.elapsed)?;
+                    self.sample()?;
+                    Ok(())
+                })();
+                if result.is_err(){current.refuse();self.refuse();}
+                result
+            }"#,
+            ),
+        ];
+        methods.into_iter().all(|(text, owner, method, body)| {
+            same_completed_body(&parsed_completed_body(text, owner, method), body)
+        })
+    }
+
+    #[test]
+    fn retained_sample_actual_body_keeps_the_child_until_every_old_check_and_final_real_sample() {
+        use quote::ToTokens as _;
+        let source = include_str!("connection.rs");
+        let clock = include_str!("../native_clock.rs");
+        assert!(retained_sample_shape(source, clock));
+        for (in_clock, owner, method, from, to) in [
+            (
+                false,
+                "CounterRequest",
+                "refuse",
+                "self . request . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "refuse",
+                "if let Some (attempt) = & mut self . sample_attempt { attempt . refuse () ; }",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "sample",
+                "self . sample_attempt = Some (CounterSampleAttempt :: empty ()) ;",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "sample",
+                "self . sample_attempt . as_ref () . is_none_or (| attempt | attempt . checked)",
+                "true",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "sample",
+                "narrow_io_acquisition_retained",
+                "narrow_io_acquisition",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "sample",
+                "self . sample_attempt . as_mut () . expect (\"actual completed sample attempt\") . checked = true ;",
+                "",
+            ),
+            (
+                false,
+                "CounterSampleAttempt",
+                "drop",
+                "self . refuse () ;",
+                "",
+            ),
+            (
+                true,
+                "NativeAcquisition",
+                "join_view_retained",
+                "self . deadline <= current . deadline",
+                "true",
+            ),
+            (
+                true,
+                "NativeAcquisition",
+                "join_view_retained",
+                "Rc :: ptr_eq (& self . observation , & current . observation)",
+                "true",
+            ),
+            (
+                true,
+                "NativeAcquisition",
+                "join_view_retained",
+                "current . sample () ?",
+                "Ok::<_,anyhow::Error>(crate::security_epoch::firestore::Sample{domain:self.domain.clone(),elapsed:self.origin})?",
+            ),
+        ] {
+            let mut parsed = syn::parse_file(if in_clock { clock } else { source }).unwrap();
+            let mut selected = 0;
+            for item in &mut parsed.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(p) if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+                {
+                    continue;
+                }
+                for member in &mut item.items {
+                    let syn::ImplItem::Fn(f) = member else {
+                        continue;
+                    };
+                    if f.sig.ident != method {
+                        continue;
+                    }
+                    selected += 1;
+                    let rendered = completed_tokens(f.block.to_token_stream());
+                    assert_eq!(
+                        rendered.matches(from).count(),
+                        1,
+                        "actual {owner}::{method} mutation target"
+                    );
+                    f.block = syn::parse_str(&rendered.replacen(from, to, 1)).unwrap();
+                }
+            }
+            assert_eq!(selected, 1);
+            let changed = parsed.to_token_stream().to_string();
+            assert!(!retained_sample_shape(
+                if in_clock { source } else { &changed },
+                if in_clock { &changed } else { clock }
+            ));
+        }
+    }
+
+    #[test]
+    fn retained_sample_negative_cleanup_and_successful_retirement_use_only_actual_clock_primitives()
+    {
+        use super::CounterSampleAttempt;
+        // Lower clock/negative-resource model only. No CounterConnection,
+        // EnrolledRoleStage, Current, native Source or issuer is constructed.
+        for checked in [false, true] {
+            let mut parent = NativeAcquisition::fixture(
+                Digest::new(b"sample-model"),
+                std::process::id(),
+                Duration::from_secs(10),
+                Duration::from_secs(5),
+            );
+            let child = parent.narrow(5, Duration::from_secs(15)).unwrap();
+            let attempt = CounterSampleAttempt {
+                narrow: super::PendingNativeNarrow::empty(),
+                child: Some(child),
+                checked,
+            };
+            drop(attempt);
+            assert_eq!(parent.sample().is_ok(), checked);
+        }
+        let mut parent = NativeAcquisition::fixture(
+            Digest::new(b"sample-explicit-negative"),
+            std::process::id(),
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        );
+        let child = parent.narrow(5, Duration::from_secs(15)).unwrap();
+        let mut attempt = CounterSampleAttempt {
+            narrow: super::PendingNativeNarrow::empty(),
+            child: Some(child),
+            checked: true,
+        };
+        attempt.refuse();
+        assert!(!attempt.checked);
+        assert!(attempt.child.is_some());
+        assert!(parent.sample().is_err());
+        attempt.refuse();
+        assert!(!attempt.checked && attempt.child.is_some());
     }
 }

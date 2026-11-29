@@ -3,7 +3,7 @@
 
 use super::{
     admission_work::{self, Bytes, Work},
-    native_clock::NativeAcquisition,
+    native_clock::{NativeAcquisition, PendingNativeNarrow},
     transport::{NativeHttp, Route},
 };
 use anyhow::{Result, ensure};
@@ -27,6 +27,8 @@ pub(super) struct CounterMaterial {
     deadline: Duration,
     latest: Duration,
     valid: bool,
+    narrowing: Option<PendingNativeNarrow>,
+    checking: bool,
 }
 
 const _: () = {
@@ -56,21 +58,52 @@ impl CounterMaterial {
         acquisition: &mut NativeAcquisition,
         max_lease_seconds: u32,
     ) -> Result<()> {
-        let result = (|| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Preserve the old primary guard. A failed/uncertain check cannot
+            // retire or overwrite its material-owned child on a later call.
             ensure!(self.valid, "epoch_counter_credential_refused");
+            ensure!(
+                !std::mem::replace(&mut self.checking, true),
+                "epoch_counter_credential_check_spent"
+            );
+            // Only a prior whole successful check leaves valid && !checking.
+            // Its actual child now lives in its request acquisition. Drop that
+            // Transferred bookkeeping before a NEW request's fallible sample,
+            // so an early new failure cannot poison an old successful scope.
+            self.narrowing = None;
             ensure!(
                 acquisition.sample()?.elapsed >= self.latest,
                 "epoch_counter_connection_clock_rewind"
             );
-            *acquisition = acquisition.narrow(max_lease_seconds, self.deadline)?;
+            self.narrowing = Some(PendingNativeNarrow::empty());
+            *acquisition = acquisition.narrow_retained(
+                max_lease_seconds,
+                self.deadline,
+                self.narrowing
+                    .as_mut()
+                    .expect("installed actual credential narrow"),
+            )?;
             self.latest = acquisition.sample()?.elapsed;
             Ok(())
-        })();
-        if result.is_err() {
-            self.valid = false;
-            acquisition.refuse();
+        }));
+        if !matches!(&result, Ok(Ok(()))) {
+            self.refuse_check(acquisition);
+        } else {
+            self.checking = false;
         }
-        result
+        match result {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    fn refuse_check(&mut self, acquisition: &mut NativeAcquisition) {
+        self.valid = false;
+        self.checking = true;
+        acquisition.refuse();
+        if let Some(pending) = &self.narrowing {
+            pending.refuse();
+        }
     }
 
     pub(super) fn authorization(
@@ -343,6 +376,8 @@ impl CredentialMaterial {
                 deadline,
                 latest,
                 valid: true,
+                narrowing: None,
+                checking: false,
             })
         })();
         if result.is_err() {
@@ -683,6 +718,8 @@ mod tests {
             deadline: Duration::from_secs(12),
             latest: Duration::from_secs(9),
             valid: true,
+            narrowing: None,
+            checking: false,
         };
         let mut first = NativeAcquisition::fixture(
             day2_capabilities::Digest::new(b"request-one"),
@@ -722,6 +759,8 @@ mod tests {
             deadline: Duration::from_secs(20),
             latest: Duration::from_secs(9),
             valid: true,
+            narrowing: None,
+            checking: false,
         };
         let request = |name: &[u8], origin| {
             NativeAcquisition::fixture(
@@ -767,6 +806,8 @@ mod tests {
             deadline: Duration::from_secs(12),
             latest: Duration::from_secs(9),
             valid: true,
+            narrowing: None,
+            checking: false,
         };
         material.authorization(&mut read, 5).unwrap();
         stage.exchange_current_views(&mut read).unwrap();
@@ -840,5 +881,197 @@ mod tests {
             .is_err()
         );
         // The accepted timestamp is historical syntax only, never a UTC clock.
+    }
+    fn retained_credential_shape(source: &str) -> bool {
+        use quote::ToTokens as _;
+        let parsed = syn::parse_file(source).unwrap();
+        let methods = [
+            (
+                "check",
+                r#"{
+                let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ensure!(self.valid,"epoch_counter_credential_refused");
+                    ensure!(!std::mem::replace(&mut self.checking,true),"epoch_counter_credential_check_spent");
+                    self.narrowing=None;
+                    ensure!(acquisition.sample()?.elapsed>=self.latest,"epoch_counter_connection_clock_rewind");
+                    self.narrowing=Some(PendingNativeNarrow::empty());
+                    *acquisition=acquisition.narrow_retained(max_lease_seconds,self.deadline,self.narrowing.as_mut().expect("installed actual credential narrow"),)?;
+                    self.latest=acquisition.sample()?.elapsed;
+                    Ok(())
+                }));
+                if !matches!(&result,Ok(Ok(()))) {self.refuse_check(acquisition);} else {self.checking=false;}
+                match result {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+            }"#,
+            ),
+            (
+                "refuse_check",
+                r#"{
+                self.valid=false;self.checking=true;acquisition.refuse();
+                if let Some(pending)=&self.narrowing {pending.refuse();}
+            }"#,
+            ),
+        ];
+        methods.into_iter().all(|(name,expected)| {
+            let found:Vec<_>=parsed.items.iter().filter_map(|item| {
+                let syn::Item::Impl(item)=item else{return None;};
+                if !matches!(&*item.self_ty,syn::Type::Path(path) if path.path.is_ident("CounterMaterial")) {return None;}
+                item.items.iter().find_map(|item|match item {syn::ImplItem::Fn(f) if f.sig.ident==name=>Some(&f.block),_=>None})
+            }).collect();
+            found.len()==1 && found[0].to_token_stream().to_string()==syn::parse_str::<syn::Block>(expected).unwrap().to_token_stream().to_string()
+        })
+    }
+
+    #[test]
+    fn material_owned_narrow_installs_before_the_actual_child_and_only_success_retires_bookkeeping()
+    {
+        use quote::ToTokens as _;
+        let source = include_str!("credential_material.rs");
+        assert!(retained_credential_shape(source));
+        for (name, from, to) in [
+            ("check", "self . narrowing = None ;", ""),
+            (
+                "check",
+                "std :: mem :: replace (& mut self . checking , true)",
+                "false",
+            ),
+            (
+                "check",
+                "self . narrowing = Some (PendingNativeNarrow :: empty ()) ;",
+                "",
+            ),
+            ("check", "narrow_retained", "narrow"),
+            (
+                "check",
+                "self . latest = acquisition . sample () ? . elapsed ;",
+                "self.latest=self.latest;",
+            ),
+            (
+                "check",
+                "self . refuse_check (acquisition) ;",
+                "self.checking=false;",
+            ),
+            ("refuse_check", "pending . refuse () ;", ""),
+            ("refuse_check", "acquisition . refuse () ;", ""),
+        ] {
+            let mut parsed = syn::parse_file(source).unwrap();
+            let mut selected = 0;
+            for item in &mut parsed.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(path) if path.path.is_ident("CounterMaterial"))
+                {
+                    continue;
+                }
+                for member in &mut item.items {
+                    let syn::ImplItem::Fn(f) = member else {
+                        continue;
+                    };
+                    if f.sig.ident != name {
+                        continue;
+                    }
+                    selected += 1;
+                    let body = f.block.to_token_stream().to_string();
+                    assert_eq!(
+                        body.matches(from).count(),
+                        1,
+                        "actual {name} mutation target"
+                    );
+                    f.block = syn::parse_str(&body.replacen(from, to, 1)).unwrap();
+                }
+            }
+            assert_eq!(selected, 1);
+            assert!(!retained_credential_shape(
+                &parsed.to_token_stream().to_string()
+            ));
+        }
+    }
+
+    #[test]
+    fn material_owned_narrow_failure_is_retained_and_cannot_be_replaced_by_a_new_original() {
+        // Real lower secret/clock primitives only; no native role/connection.
+        let mut material = CounterMaterial {
+            material: CredentialMaterial::from_bytes(b"controlled-secret".to_vec()).unwrap(),
+            deadline: Duration::from_secs(30),
+            latest: Duration::from_secs(9),
+            valid: true,
+            narrowing: None,
+            checking: false,
+        };
+        let original = |name: &[u8], at| {
+            NativeAcquisition::fixture(
+                Digest::new(name),
+                std::process::id(),
+                Duration::from_secs(at),
+                Duration::from_secs(5),
+            )
+        };
+        let mut current = original(b"retained-material-current", 10);
+        assert!(material.check(&mut current, 0).is_err());
+        assert!(!material.valid && material.checking && material.narrowing.is_some());
+        assert!(current.sample().is_err());
+        let mut later = original(b"retained-material-later", 11);
+        let error = material.check(&mut later, 5).err().unwrap();
+        assert_eq!(error.to_string(), "epoch_counter_credential_refused");
+        assert!(!material.valid && material.checking && material.narrowing.is_some());
+        assert!(later.sample().is_err());
+    }
+
+    #[test]
+    fn material_prefix_rewind_does_not_refuse_a_previous_successful_original() {
+        let mut material = CounterMaterial {
+            material: CredentialMaterial::from_bytes(b"controlled-secret".to_vec()).unwrap(),
+            deadline: Duration::from_secs(30),
+            latest: Duration::from_secs(9),
+            valid: true,
+            narrowing: None,
+            checking: false,
+        };
+        let mut first = NativeAcquisition::fixture(
+            Digest::new(b"material-old-success"),
+            std::process::id(),
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        );
+        material.check(&mut first, 5).unwrap();
+        assert!(material.valid && !material.checking && material.narrowing.is_some());
+        let mut rewound = NativeAcquisition::fixture(
+            Digest::new(b"material-new-rewind"),
+            std::process::id(),
+            Duration::from_secs(9),
+            Duration::from_secs(5),
+        );
+        assert!(material.check(&mut rewound, 5).is_err());
+        assert!(!material.valid && material.checking && material.narrowing.is_none());
+        assert!(rewound.sample().is_err());
+        assert!(first.sample().is_ok());
+    }
+
+    #[test]
+    fn material_post_transfer_negative_cleanup_refuses_the_actual_child_and_shared_parent() {
+        let mut material = CounterMaterial {
+            material: CredentialMaterial::from_bytes(b"controlled-secret".to_vec()).unwrap(),
+            deadline: Duration::from_secs(30),
+            latest: Duration::from_secs(9),
+            valid: true,
+            narrowing: None,
+            checking: false,
+        };
+        let mut current = NativeAcquisition::fixture(
+            Digest::new(b"material-posttake"),
+            std::process::id(),
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        );
+        let mut sibling = current.narrow(5, Duration::from_secs(15)).unwrap();
+        material.check(&mut current, 5).unwrap();
+        assert!(current.sample().is_ok() && sibling.sample().is_ok());
+        // The actual negative-only production cleanup also covers a caught
+        // panic after take/replace: a Transferred pending Drop alone is inert.
+        material.refuse_check(&mut current);
+        assert!(!material.valid && material.checking && material.narrowing.is_some());
+        assert!(current.sample().is_err());
+        assert!(sibling.sample().is_err());
+        assert!(material.authorization(&mut current, 5).is_err());
     }
 }

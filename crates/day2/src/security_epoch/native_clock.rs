@@ -771,6 +771,12 @@ impl NativeAcquisition {
         self.join_view(current, AcquisitionScope::Current)
     }
 
+    /// Borrow the actual held child through caller posts; same checks as the
+    /// consuming wrapper, without extracting a clock or renewing its interval.
+    pub(super) fn join_current_view_retained(&mut self, current: &mut Self) -> Result<()> {
+        self.join_view_retained(current, AcquisitionScope::Current)
+    }
+
     pub(super) fn join_storage_bootstrap_view(&mut self, current: Self) -> Result<()> {
         self.join_view(current, AcquisitionScope::StorageBootstrap)
     }
@@ -780,6 +786,10 @@ impl NativeAcquisition {
     }
 
     fn join_view(&mut self, mut current: Self, scope: AcquisitionScope) -> Result<()> {
+        self.join_view_retained(&mut current, scope)
+    }
+
+    fn join_view_retained(&mut self, current: &mut Self, scope: AcquisitionScope) -> Result<()> {
         let result = (|| {
             ensure!(
                 self.valid
@@ -969,8 +979,19 @@ impl NativeAcquisition {
     /// grants no role or provider authority and cannot extend either deadline.
     pub(super) fn narrow(&mut self, max_lease_seconds: u32, ceiling: Duration) -> Result<Self> {
         let mut pending = PendingNativeNarrow::empty();
+        self.narrow_retained(max_lease_seconds, ceiling, &mut pending)
+    }
+
+    /// The actual affine caller retains failed-child custody through its posts.
+    /// Successful transfer moves the same child; no deadline/cell is renewed.
+    pub(super) fn narrow_retained(
+        &mut self,
+        max_lease_seconds: u32,
+        ceiling: Duration,
+        pending: &mut PendingNativeNarrow,
+    ) -> Result<Self> {
         let _failure = pending.enter(self, None)?;
-        self.construct_pending_narrow(max_lease_seconds, ceiling, &mut pending, None)?;
+        self.construct_pending_narrow(max_lease_seconds, ceiling, pending, None)?;
         pending.take_sampled()
     }
 
@@ -3618,8 +3639,12 @@ mod retained_narrow_source_tests {
         let wrapper = method(source, "NativeAcquisition", "narrow");
         let expected: syn::Block = syn::parse_quote!({
             let mut pending = PendingNativeNarrow::empty();
+            self.narrow_retained(max_lease_seconds, ceiling, &mut pending)
+        });
+        let retained = method(source, "NativeAcquisition", "narrow_retained");
+        let retained_expected: syn::Block = syn::parse_quote!({
             let _failure = pending.enter(self, None)?;
-            self.construct_pending_narrow(max_lease_seconds, ceiling, &mut pending, None)?;
+            self.construct_pending_narrow(max_lease_seconds, ceiling, pending, None)?;
             pending.take_sampled()
         });
         let constructor = method(source, "NativeAcquisition", "construct_pending_narrow");
@@ -3674,6 +3699,8 @@ mod retained_narrow_source_tests {
         let mut writes = ChildWrites { count: 0 };
         syn::visit::Visit::visit_block(&mut writes, &constructor.block);
         wrapper.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
+            && retained.block.to_token_stream().to_string()
+                == retained_expected.to_token_stream().to_string()
             && matches!(take.vis, syn::Visibility::Inherited)
             && constructor.sig.inputs.len() == 5
             && writes.count == 1
@@ -3743,9 +3770,16 @@ mod retained_narrow_source_tests {
         assert!(!fixed_clock_path(&mutate(
             CLOCK,
             "NativeAcquisition",
-            "narrow",
-            "self.construct_pending_narrow(max_lease_seconds,ceiling,&mut pending,None)?",
+            "narrow_retained",
+            "self.construct_pending_narrow(max_lease_seconds,ceiling,pending,None)?",
             "Ok(())?"
+        )));
+        assert!(!fixed_clock_path(&mutate(
+            CLOCK,
+            "NativeAcquisition",
+            "narrow",
+            "self.narrow_retained(max_lease_seconds,ceiling,&mut pending)",
+            "unrelated_retained_clock()"
         )));
         let mut file = syn::parse_file(CLOCK).unwrap();
         let mut changed = 0;
