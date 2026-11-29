@@ -2532,10 +2532,10 @@ mod retained_identity_source_tests {
                 continue;
             }
             for member in item.items {
-                if let syn::ImplItem::Fn(f) = member {
-                    if f.sig.ident == name {
-                        found.push(f.block);
-                    }
+                if let syn::ImplItem::Fn(f) = member
+                    && f.sig.ident == name
+                {
+                    found.push(f.block);
                 }
             }
         }
@@ -2694,17 +2694,17 @@ mod retained_identity_source_tests {
                     continue;
                 }
                 for member in &mut item.items {
-                    if let syn::ImplItem::Fn(f) = member {
-                        if f.sig.ident == name {
-                            count += 1;
-                            let actual = f.block.to_token_stream().to_string();
-                            assert_eq!(
-                                actual.matches(from).count(),
-                                1,
-                                "actual{owner}::{name} mutation"
-                            );
-                            f.block = syn::parse_str(&actual.replacen(from, to, 1)).unwrap();
-                        }
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        count += 1;
+                        let actual = f.block.to_token_stream().to_string();
+                        assert_eq!(
+                            actual.matches(from).count(),
+                            1,
+                            "actual{owner}::{name} mutation"
+                        );
+                        f.block = syn::parse_str(&actual.replacen(from, to, 1)).unwrap();
                     }
                 }
             }

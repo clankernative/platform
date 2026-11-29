@@ -224,7 +224,7 @@ pub(in crate::security_epoch) struct PendingCounterRequest<'connection> {
 
 enum PendingCounterRequestKind<'connection> {
     Admitted(Box<PendingAdmittedCounterRequest<'connection>>),
-    Unavailable(PendingUnavailableCounterRequest<'connection>),
+    Unavailable(Box<PendingUnavailableCounterRequest<'connection>>),
 }
 
 struct PendingAdmittedCounterRequest<'connection> {
@@ -897,12 +897,12 @@ impl CounterConnectionSlot {
                     state: CounterPreparationState::Fresh,
                 }))
             }
-            slot => PendingCounterRequestKind::Unavailable(PendingUnavailableCounterRequest {
+            slot => PendingCounterRequestKind::Unavailable(Box::new(PendingUnavailableCounterRequest {
                 slot,
                 narrow: PendingNativeNarrow::empty(),
                 acquisition: None,
                 state: CounterPreparationState::Fresh,
-            }),
+            })),
         };
         PendingCounterRequest { kind }
     }
@@ -2960,9 +2960,9 @@ mod tests {
                         connection:Some(connection.as_mut()), narrow:PendingNativeNarrow::empty(),
                         acquisition:None, request:None, state:CounterPreparationState::Fresh,
                     })) }
-                    slot => PendingCounterRequestKind::Unavailable(PendingUnavailableCounterRequest {
+                    slot => PendingCounterRequestKind::Unavailable(Box::new(PendingUnavailableCounterRequest {
                         slot,narrow:PendingNativeNarrow::empty(),acquisition:None,state:CounterPreparationState::Fresh,
-                    }),
+                    })),
                 };
                 PendingCounterRequest { kind }
             }"#,
@@ -4380,11 +4380,11 @@ mod tests {
             };
             for item in &mut file.items {
                 if owner == "TOP" {
-                    if let syn::Item::Fn(f) = item {
-                        if f.sig.ident == name {
-                            selected += 1;
-                            rewrite(&mut f.block);
-                        }
+                    if let syn::Item::Fn(f) = item
+                        && f.sig.ident == name
+                    {
+                        selected += 1;
+                        rewrite(&mut f.block);
                     }
                     continue;
                 }
@@ -4396,11 +4396,11 @@ mod tests {
                     continue;
                 }
                 for member in &mut item.items {
-                    if let syn::ImplItem::Fn(f) = member {
-                        if f.sig.ident == name {
-                            selected += 1;
-                            rewrite(&mut f.block);
-                        }
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        selected += 1;
+                        rewrite(&mut f.block);
                     }
                 }
             }

@@ -2284,10 +2284,10 @@ mod retained_controller_source_tests {
                 continue;
             }
             for member in item.items {
-                if let syn::ImplItem::Fn(f) = member {
-                    if f.sig.ident == name {
-                        found.push(f);
-                    }
+                if let syn::ImplItem::Fn(f) = member
+                    && f.sig.ident == name
+                {
+                    found.push(f);
                 }
             }
         }
@@ -2471,17 +2471,17 @@ mod retained_controller_source_tests {
                     continue;
                 }
                 for member in &mut item.items {
-                    if let syn::ImplItem::Fn(f) = member {
-                        if f.sig.ident == name {
-                            selected += 1;
-                            let text = f.block.to_token_stream().to_string();
-                            assert_eq!(
-                                text.matches(from).count(),
-                                1,
-                                "actual{owner}::{name} mutation"
-                            );
-                            f.block = syn::parse_str(&text.replacen(from, to, 1)).unwrap();
-                        }
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        selected += 1;
+                        let text = f.block.to_token_stream().to_string();
+                        assert_eq!(
+                            text.matches(from).count(),
+                            1,
+                            "actual{owner}::{name} mutation"
+                        );
+                        f.block = syn::parse_str(&text.replacen(from, to, 1)).unwrap();
                     }
                 }
             }
@@ -2696,17 +2696,17 @@ mod retained_controller_source_tests {
                     continue;
                 }
                 for member in &mut item.items {
-                    if let syn::ImplItem::Fn(f) = member {
-                        if f.sig.ident == name {
-                            selected += 1;
-                            let text = f.block.to_token_stream().to_string();
-                            assert_eq!(
-                                text.matches(from).count(),
-                                1,
-                                "actual{owner}::{name} mutation"
-                            );
-                            f.block = syn::parse_str(&text.replacen(from, to, 1)).unwrap();
-                        }
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        selected += 1;
+                        let text = f.block.to_token_stream().to_string();
+                        assert_eq!(
+                            text.matches(from).count(),
+                            1,
+                            "actual{owner}::{name} mutation"
+                        );
+                        f.block = syn::parse_str(&text.replacen(from, to, 1)).unwrap();
                     }
                 }
             }
@@ -2794,17 +2794,17 @@ mod retained_controller_source_tests {
                     continue;
                 }
                 for member in &mut item.items {
-                    if let syn::ImplItem::Fn(f) = member {
-                        if f.sig.ident == name {
-                            selected += 1;
-                            let text = f.block.to_token_stream().to_string();
-                            assert_eq!(
-                                text.matches(from).count(),
-                                1,
-                                "actual{owner}::{name} mutation"
-                            );
-                            f.block = syn::parse_str(&text.replacen(from, to, 1)).unwrap();
-                        }
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        selected += 1;
+                        let text = f.block.to_token_stream().to_string();
+                        assert_eq!(
+                            text.matches(from).count(),
+                            1,
+                            "actual{owner}::{name} mutation"
+                        );
+                        f.block = syn::parse_str(&text.replacen(from, to, 1)).unwrap();
                     }
                 }
             }
