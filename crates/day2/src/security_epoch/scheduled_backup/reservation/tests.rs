@@ -80,6 +80,7 @@ fn intent(selected: &EpochStore) -> Intent {
         },
         transport: Transport {
             controller: digest("controller"),
+            issuer: digest("issuer-cohort"),
             connection: digest("connection"),
             requester_nonce: digest("requester-nonce"),
             controller_nonce: digest("controller-nonce"),
@@ -99,7 +100,7 @@ pub(in crate::security_epoch::scheduled_backup) fn ack() -> Vec<u8> {
 }
 
 fn pending(selected: &EpochStore, value: &Intent) -> CreateTurn {
-    let mut turn = CreateTurn::new_data(selected, value.clone()).unwrap();
+    let mut turn = CreateTurn::new_data(selected, &serde_json::to_vec(value).unwrap()).unwrap();
     turn.submit_data().unwrap();
     turn
 }
@@ -271,7 +272,7 @@ fn full_intent_is_bounded_canonical_map_data_not_a_legacy_or_sequence_shape() ->
 fn create_body_is_single_fixed_namespace_create_only_and_complete_intent_is_bound() -> Result<()> {
     let selected = selection();
     let value = intent(&selected);
-    let mut turn = CreateTurn::new_data(&selected, value.clone())?;
+    let mut turn = CreateTurn::new_data(&selected, &serde_json::to_vec(&value)?)?;
     let request = turn.submit_data()?;
     assert_eq!(
         request.as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -320,7 +321,7 @@ fn selection_changes_refuse_before_encoding_instead_of_restamping_the_intent() -
             }
             _ => unreachable!(),
         }
-        assert!(CreateTurn::new_data(&changed, original.clone()).is_err());
+        assert!(CreateTurn::new_data(&changed, &serde_json::to_vec(&original)?).is_err());
     }
     assert_eq!(original, intent(&selected));
     Ok(())
@@ -335,7 +336,7 @@ fn commit_ack_requires_one_map_result_valid_times_and_a_single_submitted_turn() 
     assert_eq!(good.disposition, DispositionData::Created);
     assert!(good.submit_data().is_err());
     assert!(good.observe_commit_data(200, &ack()).is_err());
-    let mut before = CreateTurn::new_data(&selected, value.clone())?;
+    let mut before = CreateTurn::new_data(&selected, &serde_json::to_vec(&value)?)?;
     assert!(before.observe_commit_data(200, &ack()).is_err());
     assert_eq!(before.disposition, DispositionData::Unknown);
     assert!(before.submit_data().is_err());
@@ -381,7 +382,7 @@ fn commit_ack_requires_one_map_result_valid_times_and_a_single_submitted_turn() 
 fn existing_record_is_historical_spent_data_even_after_generation_or_winner_change() -> Result<()> {
     let selected = selection();
     let original = intent(&selected);
-    let mut turn = CreateTurn::new_data(&selected, original.clone())?;
+    let mut turn = CreateTurn::new_data(&selected, &serde_json::to_vec(&original)?)?;
     let doc = stored(&turn.submit_data()?);
     let next = {
         let mut value = original.clone();
@@ -677,7 +678,7 @@ fn replay(p: &Program) -> Run {
             value.transport.requester_nonce = digest(&format!("nonce{step}"));
             value.operation = digest(&format!("operation{step}"));
             value.destination.prefix = format!("app{}/20261122T170000Z", event.scope);
-            let mut turn = CreateTurn::new_data(&selected, value.clone())?;
+            let mut turn = CreateTurn::new_data(&selected, &serde_json::to_vec(&value)?)?;
             let write = turn.submit_data()?;
             let created = provider.create(&write);
             observation.actual_created = Some(created);
@@ -940,4 +941,530 @@ fn unknown_unapplied_result_cannot_retry_or_adopt_a_later_reply_on_the_same_turn
     assert!(decode_spent_document_data(&selected, &value.slot, b"{}").is_err());
     assert!(decode_spent_document_data(&selected, &value.slot, b"null").is_err());
     Ok(())
+}
+
+#[test]
+fn native_turn_input_is_exact_canonical_frozen_intent_and_never_a_resumable_ack() -> Result<()> {
+    let selected = selection();
+    let value = intent(&selected);
+    let bytes = serde_json::to_vec(&value)?;
+    for state in 0..3 {
+        let mut turn = CreateTurn::new_data(&selected, &bytes)?;
+        turn.require_intent_data(&bytes)?;
+        assert!(turn.require_created_data().is_err());
+        if state > 0 {
+            turn.submit_data()?;
+        }
+        if state > 1 {
+            turn.observe_commit_data(200, &ack())?;
+            turn.require_created_data()?;
+        }
+        let mut changed = value.clone();
+        changed.policy_generation = digest("replacement-generation");
+        assert!(
+            turn.require_intent_data(&serde_json::to_vec(&changed)?)
+                .is_err()
+        );
+        assert!(turn.require_intent_data(&bytes).is_err());
+        assert!(turn.require_created_data().is_err());
+        assert!(turn.submit_data().is_err());
+        assert!(turn.observe_commit_data(200, &ack()).is_err());
+    }
+    for bytes in [
+        b"{}".to_vec(),
+        [bytes.clone(), b" ".to_vec()].concat(),
+        vec![b' '; MAX_PAYLOAD + 1],
+    ] {
+        assert!(CreateTurn::new_data(&selected, &bytes).is_err());
+    }
+    let mut turn = CreateTurn::new_data(&selected, &bytes)?;
+    turn.submit_data()?;
+    turn.lose_result_data();
+    assert!(turn.require_created_data().is_err());
+    assert!(turn.observe_commit_data(200, &ack()).is_err());
+    Ok(())
+}
+
+#[test]
+fn source_preconditions_compare_full_selection_and_authority_epoch_artifact_without_restamping()
+-> Result<()> {
+    let selected = selection();
+    let mut value = intent(&selected);
+    value.source.authority = selected.authority_key()?;
+    let bytes = serde_json::to_vec(&value)?;
+    super::super::requester::require_source_selection_data(
+        &bytes,
+        &selected,
+        value.source.epoch,
+        &value.source.artifact,
+    )?;
+    for field in 0..5 {
+        let mut changed = value.clone();
+        match field {
+            0 => changed.source.store = digest("foreign-store"),
+            1 => changed.source.authority = digest("foreign-authority"),
+            2 => changed.source.epoch = 8.try_into()?,
+            3 => changed.source.artifact = digest("foreign-artifact"),
+            _ => changed.slot.scope.app = name("foreign-app"),
+        }
+        assert!(
+            super::super::requester::require_source_selection_data(
+                &serde_json::to_vec(&changed)?,
+                &selected,
+                value.source.epoch,
+                &value.source.artifact
+            )
+            .is_err()
+        );
+    }
+    let mut rotated = selected.clone();
+    rotated.key_set = digest("rotated-key-set");
+    assert_eq!(rotated.authority_key()?, selected.authority_key()?);
+    assert!(
+        super::super::requester::require_source_selection_data(
+            &bytes,
+            &rotated,
+            value.source.epoch,
+            &value.source.artifact
+        )
+        .is_err()
+    );
+    assert_eq!(serde_json::to_vec(&value)?, bytes);
+    Ok(())
+}
+
+mod native_reservation_source_tests {
+    use quote::ToTokens;
+    fn method(source: &str, owner: &str, name: &str) -> syn::ImplItemFn {
+        let file = syn::parse_file(source).unwrap();
+        let mut found = Vec::new();
+        for item in file.items {
+            if let syn::Item::Impl(item) = item
+                && matches!(&*item.self_ty, syn::Type::Path(p)
+                if p.path.segments.last().is_some_and(|s| s.ident == owner))
+            {
+                for member in item.items {
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        found.push(f);
+                    }
+                }
+            }
+        }
+        assert_eq!(found.len(), 1);
+        found.remove(0)
+    }
+    fn body(f: &syn::ImplItemFn) -> String {
+        f.block.to_token_stream().to_string()
+    }
+    fn ordered(text: &str, entries: &[&str]) -> bool {
+        let mut tail = text;
+        for entry in entries {
+            let Some((_, next)) = tail.split_once(entry) else {
+                return false;
+            };
+            tail = next;
+        }
+        true
+    }
+    fn counter_is_fixed(f: &syn::ImplItemFn) -> bool {
+        let b = body(f);
+        // Pin these actual expression trees, including their formatter-owned
+        // trailing separators. Never erase punctuation in arbitrary Rust.
+        let submit: syn::Expr = syn::parse_quote!(pending.submit_attempt_data(
+            &self.connection.store,
+            data.intent,
+            data.action,
+        ));
+        let submit = submit.to_token_stream().to_string();
+        let posts: syn::Expr = syn::parse_quote!(
+            crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+                counter_post,
+                requester_post,
+            ])
+        );
+        let posts = format!("let checked = {}", posts.to_token_stream());
+        f.sig.inputs.len() == 6
+            && f.sig.generics.params.is_empty()
+            && ordered(
+                &b,
+                &[
+                    "permit . require_actual (self , stage , pending , requester , data)",
+                    "self . connection . purpose == NativeRole :: EpochController",
+                    "self . check (stage)",
+                    "requester . check (stage)",
+                    &submit,
+                    "self . check (stage)",
+                    "requester . check (stage)",
+                    "credential . authorization",
+                    "Duration :: from_secs (5)",
+                    "request_with_ceiling (Route :: ScheduledBackupAttemptCommit",
+                    "pending . observe_attempt_data (data . intent , data . action , & bytes)",
+                    "let counter_post = std :: panic :: catch_unwind",
+                    "self . check (stage)",
+                    "let requester_post = std :: panic :: catch_unwind",
+                    "requester . check (stage)",
+                    &posts,
+                    "pending . refuse ()",
+                    "self . refuse ()",
+                    "requester . refuse ()",
+                    "stage . refuse_serving ()",
+                    "match requested",
+                ],
+            )
+            && b.matches("request_with_ceiling").count() == 1
+            && !b.contains("begin_current_request")
+            && !b.contains("narrow_io_acquisition")
+    }
+    #[test]
+    fn actual_native_attempt_send_is_sealed_single_and_keeps_independent_posts_and_original() {
+        let source = include_str!("../../authenticated_reads/connection.rs");
+        let selected = method(source, "CounterRequest", "create_scheduled_backup_attempt");
+        assert!(counter_is_fixed(&selected));
+        for (old, new) in [
+            (
+                "permit.require_actual(self, stage, pending, requester, data)",
+                "Ok(())",
+            ),
+            ("Route::ScheduledBackupAttemptCommit", "Route::EpochCommit"),
+            ("requester.check(stage)", "Ok(())"),
+            (
+                "pending.observe_attempt_data(data.intent, data.action, &bytes)",
+                "Ok(())",
+            ),
+            ("self.check(stage)", "Ok(())"),
+        ] {
+            let old = syn::parse_str::<syn::Expr>(old)
+                .unwrap()
+                .to_token_stream()
+                .to_string();
+            let new = syn::parse_str::<syn::Expr>(new)
+                .unwrap()
+                .to_token_stream()
+                .to_string();
+            let original = body(&selected);
+            assert!(original.contains(&old));
+            let mut changed = selected.clone();
+            changed.block = syn::parse_str(&original.replacen(&old, &new, 1)).unwrap();
+            assert!(!counter_is_fixed(&changed));
+        }
+    }
+    fn capture_root_slot_is_same(f: &syn::ImplItemFn) -> bool {
+        let capture = f
+            .block
+            .stmts
+            .iter()
+            .filter_map(|stmt| {
+                let syn::Stmt::Local(local) = stmt else {
+                    return None;
+                };
+                let syn::Pat::Ident(name) = &local.pat else {
+                    return None;
+                };
+                if name.ident != "capture" {
+                    return None;
+                }
+                let syn::Expr::Struct(value) = &*local.init.as_ref()?.expr else {
+                    return None;
+                };
+                Some(value)
+            })
+            .collect::<Vec<_>>();
+        let [capture] = capture.as_slice() else {
+            return false;
+        };
+        let fields = capture.fields.iter().filter(|field| matches!(&field.member, syn::Member::Named(name) if name == "transfer_resources")).collect::<Vec<_>>();
+        let tail = syn::Stmt::Expr(syn::parse_quote!(Ok(capture)), None);
+        capture.path.is_ident("PendingScheduledBackupCapture")
+            && fields.len() == 1
+            && matches!(&fields[0].expr, syn::Expr::Path(path) if path.qself.is_none() && path.path.is_ident("transfer_resources"))
+            && f.block.stmts.last().is_some_and(|stmt| {
+                stmt.to_token_stream().to_string() == tail.to_token_stream().to_string()
+            })
+    }
+
+    fn storage_is_fixed(source: &str, read_source: &str) -> bool {
+        let begin = method(
+            source,
+            "ActiveControllerStorageContinuity",
+            "begin_pending_scheduled_capture",
+        );
+        let prepare = method(source, "PendingScheduledBackupCapture", "prepare_capture");
+        let reserve = method(source, "PendingScheduledBackupCapture", "reserve_capture");
+        let reserved = method(read_source, "ScheduledBackupReadSlots", "read_reserved");
+        let b = body(&begin);
+        let p = body(&prepare);
+        let r = body(&reserve);
+        let read = body(&reserved);
+        begin.sig.inputs.len() == 7
+            && capture_root_slot_is_same(&begin)
+            && begin.sig.inputs.last().is_some_and(|arg| {
+                let expected: syn::FnArg = syn::parse_quote!(transfer_resources: &'seal mut crate::security_epoch::native_backup::PendingTransferResources);
+                arg.to_token_stream().to_string() == expected.to_token_stream().to_string()
+            })
+            && ordered(&b, &[
+                "let entry_ready = self . valid", "self . valid = false",
+                "let mut capture = PendingScheduledBackupCapture",
+                "counter_preparation : self . counter . retain_request ()",
+                "physical_inputs : Some (self . storage . retain_pending_current_controller ())",
+                "read_slots : retained_reads :: ScheduledBackupReadSlots :: capture_data",
+                "continuation : & mut self . valid", "action_seal : action_permit", "transfer_resources",
+                "capture . prepare_capture (stage , & data) ?", "capture . reserve_capture (data) ?", "Ok (capture)",
+            ])
+            && ordered(&p, &[
+                "self . action_seal . require_entry", "data . action , self . transfer_resources",
+                "self . transfer_resources . begin_data ()", "self . entry_ready",
+                "let stage = outside . take ()", "self . physical_preparation = Some",
+                "ScheduledBackupSourcePrepareLoan :: capture", "physical . prepare_scheduled_backup_source",
+                "physical . prepare ()", "let source_post = std :: panic :: catch_unwind",
+                "self . post_held_source", "let owner_post = std :: panic :: catch_unwind",
+                "let peer_post = std :: panic :: catch_unwind",
+                "settle_scheduled_backup_posts ([source_post , owner_post , peer_post])",
+                "self . refuse ()", "stage . refuse ()",
+                "self . counter_preparation . require_checked () ?",
+                "require_checked () ?", "self . reads . is_none () && self . physical . is_none ()",
+                "self . counter_preparation . move_checked ()", "self . reads = Some (reads)",
+                "move_checked ()", "self . physical = Some (physical)",
+            ])
+            && ordered(&r, &[
+                "let requested = std :: panic :: catch_unwind",
+                "self . read_slots . read_initial", "physical . check_scheduled_backup_root",
+                "self . root . pending . require_confirmed_data", "self . read_slots . check_all",
+                "require_source_selection_data", "self . requester . check (stage)",
+                "self . requester . frozen_intent_data (stage)", "let permit = RootAttemptWritePermit",
+                "reads . create_scheduled_backup_attempt", "self . read_slots . read_reserved",
+                "require_attempt_created_data", "let requester_post = std :: panic :: catch_unwind",
+                "self . requester . check (stage)", "let lineage_post = std :: panic :: catch_unwind",
+                "self . post_held_source (None)", "let root_post = std :: panic :: catch_unwind",
+                "check_scheduled_backup_root", "let physical_post = std :: panic :: catch_unwind",
+                ". check ()", "settle_scheduled_backup_posts ([requester_post , lineage_post , root_post , physical_post])",
+                "self . refuse ()", "match requested", "match posted",
+            ])
+            && ordered(&read, &[
+                "ReadProgress :: InitialChecked", "self . validate_initial (reads , stage) ?",
+                "reads . read_retained", "checked_selection", "self . selected . as_ref () == Some (& choice)",
+                "let posted = catch_unwind", "self . post_all (reads , stage)", "self . refuse ()", "reads . refuse ()",
+                "settle (requested , posted) ?", "ReadProgress :: ReservedChecked",
+            ])
+            && r.matches("create_scheduled_backup_attempt").count() == 1
+            && r.matches("read_initial").count() == 1
+            && r.matches("read_reserved").count() == 1
+            && [&b, &p, &r].iter().all(|code| !code.contains("begin_current_request")
+                && !code.contains("narrow_io_acquisition") && !code.contains(". finish (")
+                && !code.contains("finish_controller_known") && !code.contains("self . valid = true"))
+    }
+
+    fn replace_storage_method(source: &str, owner: &str, changed: syn::ImplItemFn) -> String {
+        let mut file = syn::parse_file(source).unwrap();
+        let mut count = 0;
+        for item in &mut file.items {
+            if let syn::Item::Impl(item) = item
+                && matches!(&*item.self_ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == owner))
+            {
+                for member in &mut item.items {
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == changed.sig.ident
+                    {
+                        *f = changed.clone();
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 1);
+        file.to_token_stream().to_string()
+    }
+
+    #[test]
+    fn actual_storage_reservation_checks_old_state_and_separately_attempts_every_post_before_pending_capture()
+     {
+        let source = include_str!("../../bootstrap/scheduled_backup.rs");
+        let read_source = include_str!("../../bootstrap/scheduled_backup/retained_reads.rs");
+        assert!(storage_is_fixed(source, read_source));
+        let selected = method(
+            source,
+            "ActiveControllerStorageContinuity",
+            "begin_pending_scheduled_capture",
+        );
+        for remove in [false, true] {
+            let mut changed = selected.clone();
+            let capture = changed
+                .block
+                .stmts
+                .iter_mut()
+                .find_map(|stmt| {
+                    let syn::Stmt::Local(local) = stmt else {
+                        return None;
+                    };
+                    let syn::Pat::Ident(name) = &local.pat else {
+                        return None;
+                    };
+                    if name.ident != "capture" {
+                        return None;
+                    }
+                    let syn::Expr::Struct(value) = &mut *local.init.as_mut()?.expr else {
+                        return None;
+                    };
+                    Some(value)
+                })
+                .unwrap();
+            assert_eq!(capture.fields.iter().filter(|field| matches!(&field.member, syn::Member::Named(name) if name == "transfer_resources")).count(), 1);
+            if remove {
+                capture.fields = capture.fields.clone().into_iter().filter(|field| !matches!(&field.member, syn::Member::Named(name) if name == "transfer_resources")).collect();
+            } else {
+                let field = capture.fields.iter_mut().find(|field| matches!(&field.member, syn::Member::Named(name) if name == "transfer_resources")).unwrap();
+                field.expr = syn::parse_quote!(foreign);
+                field.colon_token = Some(Default::default());
+            }
+            assert!(!storage_is_fixed(
+                &replace_storage_method(source, "ActiveControllerStorageContinuity", changed),
+                read_source
+            ));
+        }
+        for (owner, name, old, new) in [
+            (
+                "ActiveControllerStorageContinuity",
+                "begin_pending_scheduled_capture",
+                "capture . prepare_capture",
+                "unrelated",
+            ),
+            (
+                "ActiveControllerStorageContinuity",
+                "begin_pending_scheduled_capture",
+                "capture . reserve_capture",
+                "unrelated",
+            ),
+            (
+                "ActiveControllerStorageContinuity",
+                "begin_pending_scheduled_capture",
+                "PendingScheduledBackupCapture",
+                "unrelated",
+            ),
+            (
+                "PendingScheduledBackupCapture",
+                "prepare_capture",
+                "self . action_seal . require_entry",
+                "unrelated",
+            ),
+            (
+                "PendingScheduledBackupCapture",
+                "prepare_capture",
+                "self . transfer_resources . begin_data",
+                "unrelated",
+            ),
+            (
+                "PendingScheduledBackupCapture",
+                "reserve_capture",
+                "reads . create_scheduled_backup_attempt",
+                "unrelated",
+            ),
+            (
+                "PendingScheduledBackupCapture",
+                "reserve_capture",
+                "self . read_slots . read_reserved",
+                "unrelated",
+            ),
+        ] {
+            let mut changed = method(source, owner, name);
+            let original = body(&changed);
+            assert_eq!(original.matches(old).count(), 1, "actual target {old}");
+            changed.block = syn::parse_str(&original.replacen(old, new, 1)).unwrap();
+            assert!(
+                !storage_is_fixed(&replace_storage_method(source, owner, changed), read_source),
+                "removed {old}"
+            );
+        }
+        for name in [
+            "requester_post",
+            "lineage_post",
+            "root_post",
+            "physical_post",
+        ] {
+            let mut changed = method(source, "PendingScheduledBackupCapture", "reserve_capture");
+            let original = body(&changed);
+            let old = format!("let {name} = std :: panic :: catch_unwind");
+            assert_eq!(original.matches(&old).count(), 1);
+            changed.block =
+                syn::parse_str(&original.replacen(&old, &format!("let {name} = unrelated"), 1))
+                    .unwrap();
+            assert!(!storage_is_fixed(
+                &replace_storage_method(source, "PendingScheduledBackupCapture", changed),
+                read_source
+            ));
+        }
+        for (owner, name) in [
+            (
+                "ActiveControllerStorageContinuity",
+                "begin_pending_scheduled_capture",
+            ),
+            ("PendingScheduledBackupCapture", "prepare_capture"),
+            ("PendingScheduledBackupCapture", "reserve_capture"),
+        ] {
+            for early in [
+                "reads.finish(physical.controller_stage()?)?;",
+                "physical.finish_controller_known()?;",
+                "self.valid=true;",
+            ] {
+                let mut changed = method(source, owner, name);
+                changed
+                    .block
+                    .stmts
+                    .insert(0, syn::parse_str(early).unwrap());
+                assert!(!storage_is_fixed(
+                    &replace_storage_method(source, owner, changed),
+                    read_source
+                ));
+            }
+        }
+        // The OLD initial observation must be checked before the reserved
+        // strong read; selecting only reserve_capture would miss this helper.
+        let mut changed = method(read_source, "ScheduledBackupReadSlots", "read_reserved");
+        let original = body(&changed);
+        let old = "self . validate_initial (reads , stage) ?";
+        assert_eq!(original.matches(old).count(), 1);
+        changed.block = syn::parse_str(&original.replacen(old, "Ok (()) ?", 1)).unwrap();
+        assert!(!storage_is_fixed(
+            source,
+            &replace_storage_method(read_source, "ScheduledBackupReadSlots", changed)
+        ));
+    }
+
+    fn write_seal_is_exact(f: &syn::ImplItemFn) -> bool {
+        let b = body(f);
+        ["reads", "stage", "pending", "requester"]
+            .iter()
+            .all(|name| {
+                b.contains(&format!(
+                    "std :: ptr :: addr_eq (self . {name} , std :: ptr :: from_ref ({name}))"
+                ))
+            })
+            && b.contains("self . intent == day2_capabilities :: Digest :: new (data . intent)")
+            && b.contains("self . action == * data . action")
+    }
+    #[test]
+    fn actual_native_send_seal_binds_every_actual_owner_and_both_frozen_data_commitments() {
+        let source = include_str!("../../bootstrap/scheduled_backup.rs");
+        let selected = method(source, "RootAttemptWritePermit", "require_actual");
+        assert!(write_seal_is_exact(&selected));
+        for name in ["reads", "stage", "pending", "requester"] {
+            let original = body(&selected);
+            let old =
+                format!("std :: ptr :: addr_eq (self . {name} , std :: ptr :: from_ref ({name}))");
+            assert_eq!(original.matches(&old).count(), 1);
+            let mut changed = selected.clone();
+            changed.block = syn::parse_str(&original.replacen(&old, "true", 1)).unwrap();
+            assert!(!write_seal_is_exact(&changed));
+        }
+        for (old, new) in [
+            ("data . intent", "replacement"),
+            ("data . action", "replacement"),
+        ] {
+            let original = body(&selected);
+            assert_eq!(original.matches(old).count(), 1);
+            let mut changed = selected.clone();
+            changed.block = syn::parse_str(&original.replacen(old, new, 1)).unwrap();
+            assert!(!write_seal_is_exact(&changed));
+        }
+    }
 }

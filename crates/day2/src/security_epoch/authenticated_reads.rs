@@ -26,8 +26,8 @@ use zeroize::Zeroizing;
 mod connection;
 mod retained;
 pub(in crate::security_epoch) use connection::{
-    CompletedRestoredCounterRead, CounterConnectionSlot, CounterRequest, PendingCounterRequest,
-    RestoredEpochObservation,
+    CompletedRestoredCounterRead, CounterConnectionSlot, CounterRequest, PendingCounterRead,
+    PendingCounterRequest, RestoredEpochObservation,
 };
 pub(in crate::security_epoch) use retained::ControllerBorrow;
 pub(in crate::security_epoch) use retained::RefusalGuard;

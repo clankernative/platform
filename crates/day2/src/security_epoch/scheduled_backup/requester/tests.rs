@@ -57,12 +57,332 @@ fn submit_wire_is_one_canonical_purpose_and_preserves_the_complete_intent() -> R
 fn offer_data() -> SubmitOfferData {
     SubmitOfferData::new_data(
         digest("actual-controller"),
+        digest("actual-issuer-cohort"),
         digest("actual-job-sender"),
         17,
         (digest("requester-hello"), digest("controller-offer")),
         digest("actual-submitted-original"),
     )
     .unwrap()
+}
+
+#[test]
+fn issuer_cohort_changes_connection_intent_action_and_completion_but_never_reopens_the_slot()
+-> Result<()> {
+    let fixture = Fixture::new()?;
+    let offer = offer_data();
+    let candidate = serde_json::to_vec(&fixture.intent)?;
+    let before = complete_offer_intent_data(&candidate, &offer)?;
+    require_issuer_cohort_data(&before, &offer.issuer)?;
+    let different = digest("same-root different whole certificate generation");
+    assert!(require_issuer_cohort_data(&before, &different).is_err());
+    let mut changed_with_old_connection = offer.clone();
+    changed_with_old_connection.issuer = different.clone();
+    assert!(
+        changed_with_old_connection
+            .require_connection_data(17)
+            .is_err()
+    );
+    assert!(require_submit_offer_data(&before, &changed_with_old_connection).is_err());
+
+    let changed = SubmitOfferData::new_data(
+        offer.controller.clone(),
+        different,
+        offer.job.clone(),
+        17,
+        (
+            offer.requester_nonce.clone(),
+            offer.controller_nonce.clone(),
+        ),
+        offer.original.clone(),
+    )?;
+    changed.require_connection_data(17)?;
+    assert_ne!(changed.connection, offer.connection);
+    let after = complete_offer_intent_data(&candidate, &changed)?;
+    assert!(require_submit_offer_data(&after, &offer).is_err());
+    assert!(require_issuer_cohort_data(&after, &offer.issuer).is_err());
+    require_issuer_cohort_data(&after, &changed.issuer)?;
+    assert_eq!(
+        Intent::decode_data(&before)?.slot.key_data()?,
+        Intent::decode_data(&after)?.slot.key_data()?
+    );
+    assert_ne!(intent_digest_data(&before)?, intent_digest_data(&after)?);
+    assert_ne!(
+        source_action_data(&before, &offer)?,
+        source_action_data(&after, &changed)?
+    );
+    let image = digest("same complete immutable image");
+    let old = completion_binding_data(&before, &image)?;
+    let new = completion_binding_data(&after, &image)?;
+    assert_ne!(old.connection, new.connection);
+    assert_ne!(old.intent, new.intent);
+    assert_eq!(old.original, new.original);
+    assert_eq!(old.operation, new.operation);
+    assert_eq!(old.image, new.image);
+    assert_eq!(old.destination, new.destination);
+    Ok(())
+}
+
+#[test]
+fn completion_projection_binds_all_actual_intent_dimensions_and_the_full_image() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let offer = offer_data();
+    let bytes = complete_offer_intent_data(&serde_json::to_vec(&fixture.intent)?, &offer)?;
+    let intent = Intent::decode_data(&bytes)?;
+    let image = digest("complete immutable file image and inventory");
+    let actual = completion_binding_data(&bytes, &image)?;
+    let raw = |digest: &Digest| -> [u8; 32] {
+        // Independent test decoding pins raw SHA-256 bytes, not a second hash
+        // of the printable digest or a shortened textual representation.
+        let mut bytes = [0; 32];
+        for (index, slot) in bytes.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&digest.as_str()[7 + index * 2..9 + index * 2], 16).unwrap();
+        }
+        bytes
+    };
+    assert_eq!(actual.controller, raw(&offer.controller));
+    assert_eq!(actual.requester, raw(&offer.job));
+    assert_eq!(actual.connection, raw(&offer.connection));
+    assert_eq!(actual.requester_nonce, raw(&offer.requester_nonce));
+    assert_eq!(actual.controller_nonce, raw(&offer.controller_nonce));
+    assert_eq!(actual.original, raw(&offer.original));
+    assert_eq!(actual.operation, raw(&intent.operation));
+    assert_eq!(actual.intent, raw(&intent_digest_data(&bytes)?));
+    assert_eq!(actual.image, raw(&image));
+    assert_eq!(
+        actual.destination,
+        raw(&Digest::of(&(
+            "day2-scheduled-backup-completion-destination-v1",
+            &intent.destination,
+        ))?)
+    );
+    let original: Value = serde_json::from_slice(&bytes)?;
+    let other = digest("different frozen completion dimension");
+    for (path, value) in [
+        ("/operation", json!(other)),
+        ("/policy_generation", json!(other)),
+        ("/admission_generation", json!(other)),
+        ("/cron_job_spec", json!(other)),
+        ("/slot/scope/installation", json!("different-instance")),
+        ("/slot/scope/environment", json!("different-environment")),
+        ("/slot/cron_job_uid", json!(uid(61))),
+        ("/slot/scheduled_at", json!("2026-11-22T18:00:00Z")),
+        ("/requester/cluster", json!(other)),
+        ("/requester/node", json!(other)),
+        ("/requester/namespace_uid", json!(uid(62))),
+        ("/requester/job_uid", json!(uid(63))),
+        ("/requester/pod_uid", json!(uid(64))),
+        ("/requester/ksa_uid", json!(uid(65))),
+        ("/requester/uploader_uid", json!("100000000000000000003")),
+        ("/requester/image", json!(other)),
+        ("/requester/executable", json!(other)),
+        ("/requester/process", json!(other)),
+        ("/source/store", json!(other)),
+        ("/source/authority", json!(other)),
+        ("/source/epoch", json!(8)),
+        ("/source/artifact", json!(other)),
+        ("/transport/controller", json!(other)),
+        ("/transport/connection", json!(other)),
+        ("/transport/requester_nonce", json!(other)),
+        ("/transport/controller_nonce", json!(other)),
+        ("/transport/original", json!(other)),
+        ("/destination/bucket", json!("other-private-bucket")),
+        ("/destination/prefix", json!("calendar/20261122T180000Z")),
+        ("/destination/readers", json!(other)),
+    ] {
+        let mut changed = original.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        let changed = completion_binding_data(&fixture_intent_bytes(changed)?, &image)?;
+        assert_ne!(changed.intent, actual.intent, "{path}");
+        assert!(changed != actual, "{path}");
+    }
+    let mut changed_app = original;
+    changed_app["slot"]["scope"]["app"] = json!("different-app");
+    changed_app["destination"]["prefix"] = json!("different-app/20261122T170000Z");
+    assert!(completion_binding_data(&fixture_intent_bytes(changed_app)?, &image)? != actual);
+    let changed_image = completion_binding_data(&bytes, &other)?;
+    assert_ne!(changed_image.image, actual.image);
+    assert_eq!(changed_image.intent, actual.intent);
+    assert_eq!(changed_image.destination, actual.destination);
+    Ok(())
+}
+
+#[test]
+fn completion_projection_rejects_noncanonical_and_incomplete_intent_instead_of_defaulting()
+-> Result<()> {
+    let fixture = Fixture::new()?;
+    let bytes = serde_json::to_vec(&fixture.intent)?;
+    let image = digest("full immutable image");
+    assert!(completion_binding_data(&bytes, &image).is_ok());
+    let text = String::from_utf8(bytes.clone())?;
+    let duplicate = text.replacen("\"operation\":", "\"operation\":null,\"operation\":", 1);
+    assert_ne!(duplicate, text);
+    for malformed in [
+        duplicate.into_bytes(),
+        [bytes.clone(), b"\n".to_vec()].concat(),
+        vec![b' '; super::super::MAX_PAYLOAD + 1],
+    ] {
+        assert!(completion_binding_data(&malformed, &image).is_err());
+    }
+    let mut missing: Value = serde_json::from_slice(&bytes)?;
+    missing.as_object_mut().unwrap().remove("transport");
+    assert!(completion_binding_data(&serde_json::to_vec(&missing)?, &image).is_err());
+    Ok(())
+}
+
+#[test]
+fn source_action_data_binds_each_frozen_intent_dimension_and_the_stable_slot() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let offer = offer_data();
+    let bytes = complete_offer_intent_data(&serde_json::to_vec(&fixture.intent)?, &offer)?;
+    let baseline = source_action_data(&bytes, &offer)?;
+    let original: Value = serde_json::from_slice(&bytes)?;
+    let other = digest("different source action member");
+    for (path, value) in [
+        ("/operation", json!(other)),
+        ("/policy_generation", json!(other)),
+        ("/admission_generation", json!(other)),
+        ("/cron_job_spec", json!(other)),
+        ("/slot/scope/installation", json!("other-instance")),
+        ("/slot/scope/environment", json!("other-environment")),
+        ("/slot/cron_job_uid", json!(uid(31))),
+        ("/slot/scheduled_at", json!("2026-11-22T18:00:00Z")),
+        ("/requester/cluster", json!(other)),
+        ("/requester/node", json!(other)),
+        ("/requester/namespace_uid", json!(uid(32))),
+        ("/requester/job_uid", json!(uid(33))),
+        ("/requester/pod_uid", json!(uid(34))),
+        ("/requester/ksa_uid", json!(uid(35))),
+        ("/requester/uploader_uid", json!("100000000000000000003")),
+        ("/requester/image", json!(other)),
+        ("/requester/executable", json!(other)),
+        ("/source/store", json!(other)),
+        ("/source/authority", json!(other)),
+        ("/source/epoch", json!(8)),
+        ("/source/artifact", json!(other)),
+        ("/destination/bucket", json!("other-private-bucket")),
+        ("/destination/prefix", json!("calendar/20261122T180000Z")),
+        ("/destination/readers", json!(other)),
+    ] {
+        let mut changed = original.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert_ne!(
+            source_action_data(&fixture_intent_bytes(changed)?, &offer)?,
+            baseline,
+            "{path}"
+        );
+    }
+    let mut app = original.clone();
+    app["slot"]["scope"]["app"] = json!("other-app");
+    app["destination"]["prefix"] = json!("other-app/20261122T170000Z");
+    assert_ne!(
+        source_action_data(&fixture_intent_bytes(app)?, &offer)?,
+        baseline
+    );
+    // A policy generation change is a new action, never a new deduplication slot.
+    let before = Intent::decode_data(&bytes)?.slot.key_data()?;
+    let mut generation = original;
+    generation["policy_generation"] = json!(other);
+    let generation = fixture_intent_bytes(generation)?;
+    assert_eq!(Intent::decode_data(&generation)?.slot.key_data()?, before);
+    assert_ne!(source_action_data(&generation, &offer)?, baseline);
+    Ok(())
+}
+
+#[test]
+fn source_action_data_keeps_the_actual_offer_original_nonces_endpoint_and_process_join()
+-> Result<()> {
+    let fixture = Fixture::new()?;
+    let offer = offer_data();
+    let candidate = serde_json::to_vec(&fixture.intent)?;
+    let bytes = complete_offer_intent_data(&candidate, &offer)?;
+    let baseline = source_action_data(&bytes, &offer)?;
+    let other = digest("different retained offer member");
+    for offer in [
+        SubmitOfferData::new_data(
+            offer.controller.clone(),
+            other.clone(),
+            offer.job.clone(),
+            17,
+            (
+                offer.requester_nonce.clone(),
+                offer.controller_nonce.clone(),
+            ),
+            offer.original.clone(),
+        )?,
+        SubmitOfferData::new_data(
+            other.clone(),
+            offer.issuer.clone(),
+            offer.job.clone(),
+            17,
+            (
+                offer.requester_nonce.clone(),
+                offer.controller_nonce.clone(),
+            ),
+            offer.original.clone(),
+        )?,
+        SubmitOfferData::new_data(
+            offer.controller.clone(),
+            offer.issuer.clone(),
+            other.clone(),
+            17,
+            (
+                offer.requester_nonce.clone(),
+                offer.controller_nonce.clone(),
+            ),
+            offer.original.clone(),
+        )?,
+        SubmitOfferData::new_data(
+            offer.controller.clone(),
+            offer.issuer.clone(),
+            offer.job.clone(),
+            18,
+            (
+                offer.requester_nonce.clone(),
+                offer.controller_nonce.clone(),
+            ),
+            offer.original.clone(),
+        )?,
+        SubmitOfferData::new_data(
+            offer.controller.clone(),
+            offer.issuer.clone(),
+            offer.job.clone(),
+            17,
+            (other.clone(), offer.controller_nonce.clone()),
+            offer.original.clone(),
+        )?,
+        SubmitOfferData::new_data(
+            offer.controller.clone(),
+            offer.issuer.clone(),
+            offer.job.clone(),
+            17,
+            (offer.requester_nonce.clone(), other.clone()),
+            offer.original.clone(),
+        )?,
+        SubmitOfferData::new_data(
+            offer.controller.clone(),
+            offer.issuer.clone(),
+            offer.job.clone(),
+            17,
+            (
+                offer.requester_nonce.clone(),
+                offer.controller_nonce.clone(),
+            ),
+            other,
+        )?,
+    ] {
+        assert!(source_action_data(&bytes, &offer).is_err());
+        let joined = complete_offer_intent_data(&candidate, &offer)?;
+        assert_ne!(source_action_data(&joined, &offer)?, baseline);
+    }
+    for malformed in [
+        b"[]".to_vec(),
+        b"null".to_vec(),
+        vec![b' '; super::super::MAX_PAYLOAD + 1],
+    ] {
+        assert!(source_action_data(&malformed, &offer).is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -74,6 +394,7 @@ fn hello_and_offer_are_strict_canonical_bounded_comparison_data() -> Result<()> 
     assert!(
         SubmitOfferData::new_data(
             offer.controller.clone(),
+            offer.issuer.clone(),
             offer.job.clone(),
             0,
             (
@@ -113,6 +434,7 @@ fn hello_and_offer_are_strict_canonical_bounded_comparison_data() -> Result<()> 
     }
     for field in [
         "controller",
+        "issuer",
         "job",
         "connection",
         "requester_nonce",
@@ -136,6 +458,7 @@ fn hello_and_offer_are_strict_canonical_bounded_comparison_data() -> Result<()> 
             "\"type\":\"offer_backup_v1\",\"type\":\"offer_backup_v1\"",
         ),
         ("\"connection\":", "\"connection\":null,\"connection\":"),
+        ("\"issuer\":", "\"issuer\":null,\"issuer\":"),
     ] {
         assert_eq!(text.matches(before).count(), 1);
         assert!(decode_offer_data(text.replacen(before, after, 1).as_bytes()).is_err());
@@ -215,6 +538,7 @@ fn candidate_intent_binds_every_saved_offer_field_without_changing_other_data() 
     expected.requester.process = offer.job.clone();
     expected.transport = Transport {
         controller: offer.controller.clone(),
+        issuer: offer.issuer.clone(),
         connection: offer.connection.clone(),
         requester_nonce: offer.requester_nonce.clone(),
         controller_nonce: offer.controller_nonce.clone(),
@@ -225,6 +549,7 @@ fn candidate_intent_binds_every_saved_offer_field_without_changing_other_data() 
     for path in [
         ["requester", "process"],
         ["transport", "controller"],
+        ["transport", "issuer"],
         ["transport", "connection"],
         ["transport", "requester_nonce"],
         ["transport", "controller_nonce"],
@@ -357,6 +682,7 @@ impl Fixture {
             },
             transport: Transport {
                 controller: digest("controller"),
+                issuer: digest("issuer-cohort"),
                 connection: digest("connection"),
                 requester_nonce: digest("requester-nonce"),
                 controller_nonce: digest("controller-nonce"),
@@ -374,6 +700,30 @@ impl Fixture {
             intent,
             objects: [namespace, account, cron, job, pod, admission, binding],
         })
+    }
+
+    fn check_pre_observation(&self) -> Result<WorkloadData> {
+        let bytes = self
+            .objects
+            .iter()
+            .map(serde_json::to_vec)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        validate_workload_observation_data(
+            &self.policy,
+            &ReviewedSubject {
+                pod_name: "calendar-backup-123-abc".into(),
+                pod_uid: uid(4),
+            },
+            WorkloadResponses {
+                namespace: &bytes[0],
+                service_account: &bytes[1],
+                cron_job: &bytes[2],
+                job: &bytes[3],
+                pod: &bytes[4],
+                admission: &bytes[5],
+                binding: &bytes[6],
+            },
+        )
     }
 
     fn check(&self) -> Result<WorkloadData> {
@@ -1209,5 +1559,118 @@ fn process_commitments_are_exact_data_and_do_not_select_an_actor_or_original() -
             .is_err()
     );
     assert!(intent_digest_data(b"{\"unsupported\":true}").is_err());
+    Ok(())
+}
+
+#[test]
+fn source_free_pre_observation_reuses_all_actual_workload_checks_and_the_winning_slot() -> Result<()>
+{
+    let good = Fixture::new()?;
+    assert_eq!(good.check_pre_observation()?, good.check()?);
+    for (object, pointer, changed) in [
+        (0, "/metadata/uid", json!(uid(90))),
+        (1, "/metadata/uid", json!(uid(90))),
+        (
+            1,
+            "/metadata/annotations/iam.gke.io~1gcp-service-account",
+            json!("foreign@fixture-project.iam.gserviceaccount.com"),
+        ),
+        (2, "/spec/suspend", json!(true)),
+        (2, "/metadata/uid", json!(uid(90))),
+        (3, "/metadata/ownerReferences/0/uid", json!(uid(90))),
+        (
+            3,
+            "/metadata/annotations/batch.kubernetes.io~1cronjob-scheduled-timestamp",
+            json!("2026-11-22T16:00:00Z"),
+        ),
+        (3, "/spec/backoffLimit", json!(1)),
+        (4, "/metadata/uid", json!(uid(90))),
+        (4, "/metadata/ownerReferences/0/uid", json!(uid(90))),
+        (4, "/spec/serviceAccountName", json!("foreign")),
+        (4, "/status/phase", json!("Succeeded")),
+        (4, "/status/containerStatuses/0/restartCount", json!(1)),
+        (5, "/status/observedGeneration", json!(0)),
+        (5, "/spec/failurePolicy", json!("Ignore")),
+        (6, "/spec/validationActions/0", json!("Audit")),
+    ] {
+        let mut f = Fixture::new()?;
+        let field = f.objects[object]
+            .pointer_mut(pointer)
+            .expect("actual fixture field");
+        assert_ne!(*field, changed);
+        *field = changed;
+        assert!(
+            f.check_pre_observation().is_err(),
+            "pre-observation {object}:{pointer}"
+        );
+        assert!(f.check().is_err(), "full intent {object}:{pointer}");
+    }
+    let data = good.check_pre_observation()?;
+    let mut later = good.intent.clone();
+    later.slot.scheduled_at = "2026-11-22T18:00:00Z".to_owned().try_into()?;
+    assert!(
+        require_observed_workload_data(&good.policy, &serde_json::to_vec(&later)?, &data).is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn actual_pre_observation_and_full_intent_share_one_fixed_workload_collector() -> Result<()> {
+    use quote::ToTokens;
+    fn bodies(source: &str) -> Vec<(String, String)> {
+        syn::parse_file(source)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                syn::Item::Fn(f)
+                    if matches!(
+                        f.sig.ident.to_string().as_str(),
+                        "validate_workload_data" | "validate_workload_observation_data"
+                    ) =>
+                {
+                    Some((
+                        f.sig.ident.to_string(),
+                        f.block.to_token_stream().to_string(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let full: syn::Block = syn::parse_quote!({
+        selected.validate_data()?;
+        let intent = Intent::decode_data(intent_bytes)?;
+        let data = collect_workload_observation_data(selected, runtime_subject, responses)?;
+        require_workload_intent(selected, &intent, &data)?;
+        Ok(data)
+    });
+    let pre: syn::Block = syn::parse_quote!({
+        selected.validate_data()?;
+        collect_workload_observation_data(selected, runtime_subject, responses)
+    });
+    let expected = vec![
+        (
+            "validate_workload_data".to_owned(),
+            full.to_token_stream().to_string(),
+        ),
+        (
+            "validate_workload_observation_data".to_owned(),
+            pre.to_token_stream().to_string(),
+        ),
+    ];
+    let source = include_str!("../requester.rs");
+    assert_eq!(bodies(source), expected);
+    for (from, to) in [
+        (
+            "collect_workload_observation_data(selected, runtime_subject, responses)",
+            "different_collector(selected, runtime_subject, responses)",
+        ),
+        ("require_workload_intent(selected, &intent, &data)?;", ""),
+    ] {
+        let changed = source.replace(from, to);
+        assert_ne!(changed, source);
+        assert_ne!(bodies(&changed), expected);
+    }
     Ok(())
 }

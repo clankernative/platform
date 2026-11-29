@@ -1,9 +1,9 @@
-//! Mechanical snapshot DATA only. There is deliberately no native requester,
-//! authorization constructor, enrolled owner or operational entrypoint here.
-//! A future fixed native driver must retain its genuine source/transaction,
-//! check the real loan around EVERY step, close that transaction before archive
-//! I/O, and retain/close the source Connection before releasing its actual peer.
-//! These components cannot supply any of those permissions or completions.
+//! Mechanical snapshot DATA and one private fixed readonly source consumer.
+//! DATA constructors supply no requester, native authority or completion. The
+//! source adapter requires the actual retained Controller/App/keeper loan,
+//! checks it around every bounded step and closes/posts the source Connection
+//! before archive I/O. Its native Source and requester CREATE gates remain
+//! closed; no caller can turn an image or close witness into an enrolled owner.
 use anyhow::{Context, Result, ensure};
 use rusqlite::{
     Connection, MAIN_DB, Transaction,
@@ -18,7 +18,13 @@ use super::restore_staging::{
 
 mod archive;
 mod files;
+mod source;
 mod standalone;
+pub(in crate::security_epoch) use source::PendingArchiveTransferState;
+pub(in crate::security_epoch) use source::PendingImageBorrow;
+pub(in crate::security_epoch) use source::PendingPageBorrow;
+pub(in crate::security_epoch) use source::PendingTransferResources;
+pub(in crate::security_epoch) use source::{KnownClosedBackupSource, capture as capture_source};
 
 const STEP_PAGES: i32 = 16;
 
@@ -71,7 +77,7 @@ impl MemorySnapshot {
     fn new() -> Result<Self> {
         let mut db = Connection::open_in_memory()?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
-        crate::store::configure_connection(&mut db)?;
+        crate::store::configure_connection_no_wait(&mut db)?;
         db.pragma_update(None, "journal_mode", "MEMORY")?;
         Ok(Self {
             db,
@@ -224,7 +230,7 @@ impl SnapshotImage {
         );
         let mut db = Connection::open_in_memory()?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
-        crate::store::configure_connection(&mut db)?;
+        crate::store::configure_connection_no_wait(&mut db)?;
         db.deserialize_read_exact(MAIN_DB, &self.bytes[..], self.bytes.len(), false)?;
         memory_shape(&db, Some(self.bytes.len()))?;
         require_no_runtime_generation_objects(&db)?;

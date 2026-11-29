@@ -205,6 +205,12 @@ impl Endpoint {
             _ => std::future::pending().await,
         }
     }
+    fn backup_control(&self) -> Result<()> {
+        match self {
+            Self::App(host) => crate::web::native_backup_control(host),
+            _ => Ok(()),
+        }
+    }
     fn install(&self) -> Result<()> {
         #[cfg(test)]
         if super::native_management::simulation_installed() {
@@ -534,6 +540,20 @@ enum ExecutorInstallation {
     Restored(super::native_management::RestoredExecutorGuard),
 }
 
+// Scheduling DATA only. Actual installed rights and native owners are still
+// required inside the fixed endpoint; no zero count is an authority witness.
+fn backup_control_safepoint(
+    draining: bool,
+    admission: bool,
+    pump: bool,
+    app: bool,
+    connections: usize,
+    live: usize,
+    queued: usize,
+) -> bool {
+    !draining && admission && pump && app && connections == 0 && live == 0 && queued == 0
+}
+
 async fn run(
     endpoint: Endpoint,
     listener: TcpListener,
@@ -579,6 +599,8 @@ async fn run(
     let mut live = FuturesUnordered::new();
     let mut shutdown = std::pin::pin!(shutdown);
     let mut draining = false;
+    let mut backup_ticks = timer(|| tokio::time::interval(std::time::Duration::from_millis(5)));
+    backup_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         if draining && connections.is_empty() && live.is_empty() && pump_finished {
             return Ok(());
@@ -601,6 +623,14 @@ async fn run(
                 // available between those distinct lifecycle events.
                 live_receiver.close();
                 while live_receiver.try_recv().is_ok() {}
+            }
+            // Sink TLS may be empty between polls while futures still own
+            // authority. These concrete sets/queue, not TLS, bound this point.
+            // The native App pump executes work synchronously on this thread;
+            // no Runtime frame survives one completed pump poll.
+            _ = readiness(backup_ticks.tick()), if backup_control_safepoint(draining,admission.load(Ordering::Acquire),!pump_finished,matches!(endpoint,Endpoint::App(_)),connections.len(),live.len(),live_receiver.len()) => {
+                // External admission may close after select's guard was read.
+                if admission.load(Ordering::Acquire) && !pump_finished { endpoint.backup_control()?; }
             }
             work = live_receiver.recv(), if !draining && !live_receiver.is_closed() => {
                 if let Some(work) = work { live.push(work.run()); }
@@ -2049,5 +2079,142 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), server).await???;
         assert_eq!(exchange.calls.lock().unwrap().len(), 1);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod backup_control_safepoint_tests {
+    use super::backup_control_safepoint;
+    use quote::ToTokens;
+    use syn::visit::Visit;
+
+    #[test]
+    fn data_idle_predicate_requires_every_retained_work_set_empty() {
+        assert!(backup_control_safepoint(false, true, true, true, 0, 0, 0));
+        for (draining, admission, pump, app, connections, live, queued) in [
+            (true, true, true, true, 0, 0, 0),
+            (false, false, true, true, 0, 0, 0),
+            (false, true, false, true, 0, 0, 0),
+            (false, true, true, false, 0, 0, 0),
+            (false, true, true, true, 1, 0, 0),
+            (false, true, true, true, 0, 1, 0),
+            (false, true, true, true, 0, 0, 1),
+            (false, true, true, true, usize::MAX, usize::MAX, usize::MAX),
+        ] {
+            assert!(!backup_control_safepoint(
+                draining,
+                admission,
+                pump,
+                app,
+                connections,
+                live,
+                queued
+            ));
+        }
+    }
+
+    fn function(source: &str, name: &str) -> syn::ItemFn {
+        let found = syn::parse_file(source)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                syn::Item::Fn(item) if item.sig.ident == name => Some(item),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(found.len(), 1);
+        found.into_iter().next().unwrap()
+    }
+
+    fn loop_guard(source: &str) -> bool {
+        #[derive(Default)]
+        struct Selects(Vec<String>);
+        impl<'ast> Visit<'ast> for Selects {
+            fn visit_macro(&mut self, node: &'ast syn::Macro) {
+                if node
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|part| part.ident == "select")
+                {
+                    self.0.push(node.tokens.to_string());
+                }
+                syn::visit::visit_macro(self, node);
+            }
+        }
+        let run = function(source, "run");
+        let mut selects = Selects::default();
+        selects.visit_block(&run.block);
+        let [actual] = selects.0.as_slice() else {
+            return false;
+        };
+        let expected="backup_control_safepoint(draining,admission.load(Ordering::Acquire),!pump_finished,matches!(endpoint,Endpoint::App(_)),connections.len(),live.len(),live_receiver.len())"
+            .parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        actual.matches(&expected).count() == 1
+            && actual.matches("endpoint . backup_control () ?").count() == 1
+            && actual.contains("readiness (backup_ticks . tick ())")
+            && !actual.contains("ACTIVE_REQUEST")
+    }
+
+    #[test]
+    fn actual_owner_loop_cannot_substitute_empty_tls_or_zero_for_suspended_work() {
+        let source = include_str!("native_http.rs");
+        assert!(loop_guard(source));
+        let normalized = syn::parse_file(source)
+            .unwrap()
+            .to_token_stream()
+            .to_string();
+        let needle="backup_control_safepoint(draining,admission.load(Ordering::Acquire),!pump_finished,matches!(endpoint,Endpoint::App(_)),connections.len(),live.len(),live_receiver.len())"
+            .parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        assert_eq!(normalized.matches(&needle).count(), 1);
+        for old in ["connections.len()", "live.len()", "live_receiver.len()"] {
+            let old = old.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+            assert!(needle.contains(&old));
+            assert!(!loop_guard(&normalized.replacen(
+                &needle,
+                &needle.replace(&old, "0"),
+                1
+            )));
+        }
+    }
+
+    #[test]
+    fn native_app_pump_selects_synchronous_owner_work_instead_of_parked_runtime_tasks() {
+        let source = include_str!("../host_loop.rs");
+        let native = function(source, "run_on_owner");
+        assert!(
+            native
+                .block
+                .to_token_stream()
+                .to_string()
+                .contains("Execution :: OwnerThread")
+        );
+        let parsed = syn::parse_file(source).unwrap();
+        #[derive(Default)]
+        struct OwnerBranches(Vec<syn::ExprIf>);
+        impl<'ast> Visit<'ast> for OwnerBranches {
+            fn visit_expr_if(&mut self, item: &'ast syn::ExprIf) {
+                if item.cond.to_token_stream().to_string()
+                    == "execution == Execution :: OwnerThread"
+                {
+                    self.0.push(item.clone());
+                }
+                syn::visit::visit_expr_if(self, item);
+            }
+        }
+        let mut branches = OwnerBranches::default();
+        branches.visit_file(&parsed);
+        let work = branches
+            .0
+            .iter()
+            .map(|branch| branch.then_branch.to_token_stream().to_string())
+            .filter(|body| body.contains("execute_timed"))
+            .collect::<Vec<_>>();
+        assert_eq!(work.len(), 1);
+        assert!(!work[0].contains("await"));
+        assert!(!work[0].contains("spawn_blocking"));
+        assert!(work[0].contains("continue"));
+        assert!(function(source, "execute_timed").sig.asyncness.is_none());
     }
 }

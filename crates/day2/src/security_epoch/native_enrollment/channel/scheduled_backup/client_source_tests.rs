@@ -488,6 +488,361 @@ fn caught_producer(function: &syn::ImplItemFn, name: &str, expected: &str) -> Op
     }
 }
 
+fn retained_offer_posts(source: &str) -> bool {
+    let Some(function) = method(source, "receive_offer_data") else {
+        return false;
+    };
+    let e = events(&function);
+    let producers = [
+        ("requested", "self.receive_offer_once()"),
+        ("socket_post", "self.check_socket()"),
+        ("packet_post", "self.check_offer_packet()"),
+        ("clock_post", "self.original.remaining().map(|_| ())"),
+    ];
+    let mut prior = None;
+    for (name, expected) in producers {
+        let Some(at) = caught_producer(&function, name, expected) else {
+            return false;
+        };
+        if prior.is_some_and(|p| p >= at) {
+            return false;
+        }
+        prior = Some(at);
+    }
+    let refusal: syn::Expr = syn::parse_quote! {
+        if !matches!(&requested, Ok(Ok(())))
+            || !matches!(&socket_post, Ok(Ok(())))
+            || !matches!(&packet_post, Ok(Ok(())))
+            || !matches!(&clock_post, Ok(Ok(())))
+        {
+            self.refuse();
+        }
+    };
+    let terminal: syn::Expr = syn::parse_quote!(settle_offer(
+        requested,
+        socket_post,
+        packet_post,
+        clock_post
+    ));
+    function.sig.inputs.len() == 1
+        && function.block.stmts.len() == 6
+        && matches!(&function.block.stmts[4], syn::Stmt::Expr(actual, None) if actual.to_token_stream().to_string() == refusal.to_token_stream().to_string())
+        && matches!(&function.block.stmts[5], syn::Stmt::Expr(actual, None) if actual.to_token_stream().to_string() == terminal.to_token_stream().to_string())
+        && e.tries == 0
+        && e.returns == 0
+        && e.assignments.is_empty()
+        && e.functions.iter().all(|name| {
+            [
+                "std :: panic :: catch_unwind",
+                "std :: panic :: AssertUnwindSafe",
+                "settle_offer",
+                "Ok",
+            ]
+            .contains(&name.as_str())
+        })
+        && e.methods.iter().all(|name| {
+            [
+                "receive_offer_once",
+                "check_socket",
+                "check_offer_packet",
+                "remaining",
+                "map",
+                "refuse",
+            ]
+            .contains(&name.as_str())
+        })
+        && e.macros.iter().all(|name| name == "matches")
+        && e.functions
+            .iter()
+            .filter(|name| *name == "std :: panic :: catch_unwind")
+            .count()
+            == 4
+        && ordered(
+            &e.ordered,
+            &[
+                "self.receive_offer_once()",
+                "self.check_socket()",
+                "self.check_offer_packet()",
+                "self.original.remaining()",
+                "settle_offer(requested,socket_post,packet_post,clock_post)",
+            ],
+        )
+}
+
+fn bounded_offer_receive(source: &str) -> bool {
+    let Some(function) = method(source, "receive_offer_once") else {
+        return false;
+    };
+    let e = events(&function);
+    let assignments = [
+        "self.progress=Progress::OfferAttempted",
+        "self.offer_packet=Some(packet)",
+        "self.offer=Some(offer)",
+        "self.progress=Progress::OfferReceived",
+    ]
+    .map(expr);
+    let bytes: syn::Stmt = syn::parse_quote!(let mut bytes = [0_u8; requester::MAX_OFFER_BYTES];);
+    let bound: syn::Stmt = syn::parse_quote!(ensure!(self.progress == Progress::HelloSent && self.offer_packet.is_none() && self.offer.is_none(), "backup_client_offer_spent"););
+    let nonce: syn::Stmt = syn::parse_quote!(ensure!(self.requester_nonce.as_ref() == Some(&offer.requester_nonce), "backup_client_offer_nonce_changed"););
+    let body = function.block.to_token_stream().to_string();
+    let entry: syn::Stmt = syn::parse_quote!(self.check_window()?;);
+    function.sig.inputs.len() == 1
+        && e.assignments == assignments
+        && e.byte_bindings == 1
+        && e.functions.iter().all(|name| {
+            [
+                "net :: recv_pidfd_packet",
+                "IoSliceMut :: new",
+                "Some",
+                "wait",
+                "Err",
+                "requester :: decode_offer_data",
+                "Ok",
+            ]
+            .contains(&name.as_str())
+        })
+        && e.methods.iter().all(|name| {
+            [
+                "check_window",
+                "remaining",
+                "is_none",
+                "as_ref",
+                "ok_or_else",
+                "into",
+                "check_offer_packet",
+                "expect",
+            ]
+            .contains(&name.as_str())
+        })
+        && e.macros
+            .iter()
+            .all(|name| ["ensure", "anyhow :: anyhow"].contains(&name.as_str()))
+        && e.functions
+            .iter()
+            .filter(|name| *name == "net :: recv_pidfd_packet")
+            .count()
+            == 1
+        && e.functions
+            .iter()
+            .filter(|name| *name == "requester :: decode_offer_data")
+            .count()
+            == 1
+        && body.matches(&bytes.to_token_stream().to_string()).count() == 1
+        && body.matches(&bound.to_token_stream().to_string()).count() == 1
+        && body.matches(&nonce.to_token_stream().to_string()).count() == 1
+        && function
+            .block
+            .stmts
+            .first()
+            .is_some_and(|s| s.to_token_stream().to_string() == entry.to_token_stream().to_string())
+        && single_offer_receive(&function)
+        && ordered(
+            &e.ordered,
+            &[
+                "self.progress=Progress::OfferAttempted",
+                "wait(socket, PollFlags::IN, &mut self.original)",
+                "self.original.remaining()",
+                "net::recv_pidfd_packet(socket,&mut [IoSliceMut::new(&mut bytes)])",
+                "self.offer_packet=Some(packet)",
+                "self.check_offer_packet()",
+                "requester::decode_offer_data(&bytes[..count])",
+                "self.offer=Some(offer)",
+                "self.progress=Progress::OfferReceived",
+            ],
+        )
+}
+
+fn single_offer_receive(function: &syn::ImplItemFn) -> bool {
+    let expected: syn::Block = syn::parse_quote!({
+        self.check_window()?;
+        ensure!(
+            self.progress == Progress::HelloSent
+                && self.offer_packet.is_none()
+                && self.offer.is_none(),
+            "backup_client_offer_spent"
+        );
+        self.progress = Progress::OfferAttempted;
+        let mut bytes = [0_u8; requester::MAX_OFFER_BYTES];
+        let socket = self
+            .socket
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("backup_client_socket_missing"))?;
+        wait(socket, PollFlags::IN, &mut self.original)?;
+        self.original.remaining()?;
+        let packet = net::recv_pidfd_packet(socket, &mut [IoSliceMut::new(&mut bytes)])?;
+        self.offer_packet = Some(packet);
+        self.check_offer_packet()?;
+        let count = self
+            .offer_packet
+            .as_ref()
+            .expect("retained Offer packet")
+            .bytes;
+        let offer = requester::decode_offer_data(&bytes[..count])?;
+        ensure!(
+            self.requester_nonce.as_ref() == Some(&offer.requester_nonce),
+            "backup_client_offer_nonce_changed"
+        );
+        self.offer = Some(offer);
+        self.progress = Progress::OfferReceived;
+        Ok(())
+    });
+    function.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
+}
+
+fn packet_resource_only(source: &str) -> bool {
+    let Some(function) = method(source, "check_offer_packet") else {
+        return false;
+    };
+    let expected = syn::parse_str::<syn::Block>(r#"{
+        ensure!(
+            self.process == std::process::id() && self.thread == std::thread::current().id(),
+            "backup_client_packet_owner_changed"
+        );
+        let packet = self.offer_packet.as_ref().ok_or_else(|| anyhow::anyhow!("backup_client_offer_packet_missing"))?;
+        ensure!(packet.bytes > 0 && packet.bytes <= requester::MAX_OFFER_BYTES, "backup_client_offer_packet_bound");
+        ensure!(rustix::io::fcntl_getfd(&packet.process)?.contains(rustix::io::FdFlags::CLOEXEC), "backup_client_offer_pidfd_not_cloexec");
+        let mut polls = [rustix::event::PollFd::new(&packet.process, PollFlags::IN)];
+        ensure!(
+            rustix::event::poll(&mut polls, Some(&rustix::event::Timespec { tv_sec: 0, tv_nsec: 0 }))? == 0
+                && polls[0].revents().is_empty(),
+            "backup_client_offer_process_signalled"
+        );
+        Ok(())
+    }"#).unwrap();
+    let actual = function.block.to_token_stream().to_string();
+    let expected = expected.to_token_stream().to_string();
+    function.sig.inputs.len() == 1 && actual == expected
+}
+
+#[test]
+fn actual_received_packet_check_is_zero_time_resource_observation_never_creator_authentication() {
+    assert!(packet_resource_only(SOURCE));
+    let actual = method(SOURCE, "check_offer_packet")
+        .unwrap()
+        .block
+        .to_token_stream()
+        .to_string();
+    for (old, new) in [
+        ("tv_sec : 0", "tv_sec : 1"),
+        ("packet . process", "foreign_packet . process"),
+        ("FdFlags :: CLOEXEC", "FdFlags :: empty ()"),
+        ("polls [0] . revents () . is_empty ()", "true"),
+        ("packet . bytes <= requester :: MAX_OFFER_BYTES", "true"),
+        (
+            "Ok (())",
+            "ensure!(packet.credentials.user==0,\"not_authentication\"); Ok(())",
+        ),
+    ] {
+        assert!(actual.contains(old));
+        let changed = actual.replace(old, new);
+        assert!(!packet_resource_only(&replace_body(
+            SOURCE,
+            "check_offer_packet",
+            &changed
+        )));
+    }
+    assert!(!packet_resource_only(&replace_body(
+        SOURCE,
+        "check_offer_packet",
+        "{Ok(())}"
+    )));
+}
+
+#[test]
+fn actual_public_offer_keeps_packet_and_socket_through_every_error_or_unwind_post() {
+    assert!(retained_offer_posts(SOURCE));
+    let actual = method(SOURCE, "receive_offer_data")
+        .unwrap()
+        .block
+        .to_token_stream()
+        .to_string();
+    for (old, new) in [
+        ("self . check_socket ()", "unrelated ()"),
+        ("self . check_offer_packet ()", "unrelated ()"),
+        ("self . original . remaining ()", "unrelated ()"),
+        ("let socket_post =", "requested?; let socket_post ="),
+        (
+            "let packet_post =",
+            "drop(self.offer_packet.take()); let packet_post =",
+        ),
+        (
+            "settle_offer (requested , socket_post , packet_post , clock_post)",
+            "settle_offer (packet_post , socket_post , requested , clock_post)",
+        ),
+    ] {
+        assert_eq!(actual.matches(old).count(), 1);
+        assert!(!retained_offer_posts(&replace_body(
+            SOURCE,
+            "receive_offer_data",
+            &actual.replacen(old, new, 1)
+        )));
+    }
+    for name in ["requested", "socket_post", "packet_post", "clock_post"] {
+        let old = expr(&format!("!matches!(&{name}, Ok(Ok(())))"));
+        assert_eq!(actual.matches(&old).count(), 1);
+        assert!(!retained_offer_posts(&replace_body(
+            SOURCE,
+            "receive_offer_data",
+            &actual.replacen(&old, "false", 1)
+        )));
+    }
+    let old = "self . refuse () ;";
+    assert_eq!(actual.matches(old).count(), 1);
+    assert!(!retained_offer_posts(&replace_body(
+        SOURCE,
+        "receive_offer_data",
+        &actual.replacen(old, "", 1)
+    )));
+    let mut removed = method(SOURCE, "receive_offer_data").unwrap();
+    assert!(matches!(
+        &removed.block.stmts[4],
+        syn::Stmt::Expr(syn::Expr::If(_), None)
+    ));
+    removed.block.stmts.remove(4);
+    assert!(!retained_offer_posts(&replace_body(
+        SOURCE,
+        "receive_offer_data",
+        &removed.block.to_token_stream().to_string()
+    )));
+}
+
+#[test]
+fn actual_offer_receive_is_one_bounded_spent_attempt_not_authority_or_an_owner_getter() {
+    assert!(bounded_offer_receive(SOURCE));
+    let actual = method(SOURCE, "receive_offer_once")
+        .unwrap()
+        .block
+        .to_token_stream()
+        .to_string();
+    for (old, new) in [
+        (
+            "wait (socket , PollFlags :: IN , & mut self . original)",
+            "Ok::<(), anyhow::Error>(())",
+        ),
+        ("self . original . remaining ()", "replacement.remaining()"),
+        (
+            "let packet = net :: recv_pidfd_packet",
+            "let packet = retry_receive",
+        ),
+        ("Progress :: HelloSent", "Progress :: OfferReceived"),
+        ("Progress :: OfferAttempted", "Progress :: HelloSent"),
+        ("requester :: MAX_OFFER_BYTES", "65536"),
+        ("self . offer_packet = Some (packet)", "drop(packet)"),
+        ("requester :: decode_offer_data", "unrelated"),
+        (
+            "Some (& offer . requester_nonce)",
+            "Some (& offer . controller_nonce)",
+        ),
+    ] {
+        assert_eq!(actual.matches(old).count(), 1);
+        assert!(!bounded_offer_receive(&replace_body(
+            SOURCE,
+            "receive_offer_once",
+            &actual.replacen(old, new, 1)
+        )));
+    }
+}
+
 fn same_local_original(source: &str) -> bool {
     let Some(window) = method(source, "check_window") else {
         return false;
@@ -589,21 +944,36 @@ fn actual_unadmitted_client_installs_one_fixed_socket_and_spends_hello_before_se
             1,
         );
     assert!(!fixed_hello(&moved));
-    let reset = SOURCE.replacen(
+    // Mutate the real Hello body,
+    // rather than relying on the first loop/break anywhere in the source file.
+    let hello = method(SOURCE, "connect_and_send_hello")
+        .unwrap()
+        .block
+        .to_token_stream()
+        .to_string();
+    assert_eq!(hello.matches("loop {").count(), 1);
+    let reset_body = hello.replacen(
         "loop {",
         "loop { let bytes = vec![0]; self.original = NativeAcquisition::begin(5)?;",
         1,
     );
+    let reset = replace_body(SOURCE, "connect_and_send_hello", &reset_body);
     assert!(!fixed_hello(&reset));
     // A differently flagged duplicate must not hide behind the original exact
     // send. Bind the count of ALL real net::send calls, not just one spelling.
-    let duplicate = SOURCE.replacen(
-        "                    break;",
+    assert_eq!(hello.matches("break ;").count(), 1);
+    let duplicate_body = hello.replacen(
+        "break ;",
         "net::send(socket, &bytes, SendFlags::DONTWAIT)?; break;",
         1,
     );
+    let duplicate = replace_body(SOURCE, "connect_and_send_hello", &duplicate_body);
     assert!(!fixed_hello(&duplicate));
-    let changed = SOURCE.replacen("        loop {", "bytes[0]=0; loop {", 1);
+    let changed = replace_body(
+        SOURCE,
+        "connect_and_send_hello",
+        &hello.replacen("loop {", "bytes[0]=0; loop {", 1),
+    );
     assert!(!fixed_hello(&changed));
     assert!(!fixed_hello(&change_send_arm(
         SOURCE,
@@ -707,7 +1077,7 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
             _ => None,
         })
         .unwrap();
-    assert_eq!(owner.fields.len(), 7);
+    assert_eq!(owner.fields.len(), 9);
     assert!(
         owner
             .fields
@@ -731,6 +1101,9 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
         methods,
         [
             "connect_hello",
+            "receive_offer_data",
+            "receive_offer_once",
+            "check_offer_packet",
             "connect_and_send_hello",
             "check_window",
             "check_socket",

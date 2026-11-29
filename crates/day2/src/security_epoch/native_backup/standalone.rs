@@ -15,7 +15,6 @@ use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
-    time::Duration,
 };
 use zeroize::Zeroizing;
 
@@ -64,8 +63,7 @@ impl StandaloneSnapshot {
         )?;
         crate::store::NativeSqliteKeeper::require_creator_main(&db, &file)?;
         db.pragma_update(None, "temp_store", "MEMORY")?;
-        crate::store::configure_connection(&mut db)?;
-        db.busy_timeout(Duration::ZERO)?;
+        crate::store::configure_connection_no_wait(&mut db)?;
         tree.check_file(Path::new("app.sqlite"), &file, creator)?;
         let current = Cell::new(Identity::of(&file.metadata()?));
         Ok(Self {

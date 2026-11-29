@@ -31,9 +31,74 @@ impl SelfSnapshot {
         acquisition: &mut NativeAcquisition,
         costs: &HashCosts,
     ) -> Result<Self> {
-        let process =
-            crate::security_epoch::NativeProcessObservation::acquire(code, acquisition, costs)?;
-        let namespace = crate::security_epoch::NativeNamespaceObservation::acquire(acquisition)?;
+        let mut process = None;
+        let mut namespace = None;
+        let mut snapshot = None;
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Self::acquire_into(
+                code,
+                acquisition,
+                costs,
+                &mut process,
+                &mut namespace,
+                &mut snapshot,
+            )
+        }));
+        let process_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+                if let Some(snapshot) = &mut snapshot {
+                    snapshot.process.check(acquisition)?;
+                } else if let Some(process) = &mut process {
+                    process.check(acquisition)?;
+                }
+                Ok(())
+            }));
+        let namespace_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+                if let Some(snapshot) = &mut snapshot {
+                    snapshot.namespace.check(acquisition)?;
+                } else if let Some(namespace) = &mut namespace {
+                    namespace.check(acquisition)?;
+                }
+                Ok(())
+            }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            process_post,
+            namespace_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            acquisition.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result?,
+        }
+        Ok(snapshot.take().expect("checked actual snapshot whole"))
+    }
+
+    /// Fixed retained constructor slots, not getters or caller-supplied owner
+    /// DATA. Every successful observation is installed before later work. The
+    /// issuer run root keeps these SAME slots through its actual health post.
+    pub(super) fn acquire_into(
+        code: &Digest,
+        acquisition: &mut NativeAcquisition,
+        costs: &HashCosts,
+        process: &mut Option<crate::security_epoch::NativeProcessObservation>,
+        namespace: &mut Option<crate::security_epoch::NativeNamespaceObservation>,
+        snapshot: &mut Option<Self>,
+    ) -> Result<()> {
+        ensure!(
+            process.is_none() && namespace.is_none() && snapshot.is_none(),
+            "native_issuer_snapshot_destination_occupied"
+        );
+        *process = Some(crate::security_epoch::NativeProcessObservation::acquire(
+            code,
+            acquisition,
+            costs,
+        )?);
+        *namespace = Some(crate::security_epoch::NativeNamespaceObservation::acquire(
+            acquisition,
+        )?);
         let proc = ns::open_root(acquisition)?;
         let root = open_process(&proc, std::process::id(), acquisition)?;
         let data = ProcessData {
@@ -42,17 +107,31 @@ impl SelfSnapshot {
             code: code.clone(),
             boot: boot(acquisition)?,
             namespaces: namespace
+                .as_ref()
+                .expect("installed actual namespace observation")
                 .data()
                 .namespaces
                 .iter()
                 .map(|(k, v)| (k.clone(), (v.device, v.inode)))
                 .collect(),
         };
-        Ok(Self {
+        // Only checked, inert moves after all fallible metadata work.
+        ensure!(
+            process.is_some() && namespace.is_some() && snapshot.is_none(),
+            "native_issuer_snapshot_whole_changed"
+        );
+        let process = process
+            .take()
+            .expect("prevalidated actual process observation");
+        let namespace = namespace
+            .take()
+            .expect("prevalidated actual namespace observation");
+        *snapshot = Some(Self {
             process,
             namespace,
             data,
-        })
+        });
+        Ok(())
     }
 
     pub(super) fn check(&mut self, acquisition: &mut NativeAcquisition) -> Result<()> {

@@ -205,57 +205,47 @@ impl ScheduledJobSender {
         expected_code: &Digest,
         original: &mut NativeAcquisition,
     ) -> Result<Self> {
-        let requested = (|| {
-            ensure!(
-                received.credentials.user == 10001 && received.credentials.group == 10001,
-                "backup_submit_sender_user"
-            );
-            socket_profile(&socket, original)?;
-            let proc = require_proc_view(original)?;
-            let costs = HashCosts::disabled();
-            // This consumes THIS packet's actual SCM_PIDFD. NotVisible is
-            // refused by MessageProcess; there is no host-PID translation.
-            let mut process = MessageProcess::receive(received, expected_code, original, &costs)?;
-            let credentials =
-                nix::sys::socket::getsockopt(&socket, nix::sys::socket::sockopt::PeerCredentials)?;
-            let pid = NonZeroU32::new(u32::try_from(credentials.pid())?)
-                .context("backup_submit_connector_not_visible")?;
-            ensure!(
-                pid.get() == process.data.process
-                    && credentials.uid() == 10001
-                    && credentials.gid() == 10001,
-                "backup_submit_connector_changed"
-            );
-            let connector_fd = File::from(nix::sys::socket::getsockopt(
-                &socket,
-                nix::sys::socket::sockopt::PeerPidfd,
-            )?);
-            require_pidfd(&proc, &process.pidfd, pid, original)?;
-            require_pidfd(&proc, &connector_fd, pid, original)?;
-            let mut connector = process.retain_message_anchor(original, &costs)?;
-            connector.pidfd = connector_fd;
-            MessageProcess::check_same_actor(
-                &mut [&mut process, &mut connector],
-                original,
-                &costs,
-            )?;
-            let cookie = rustix::net::sockopt::socket_cookie(&socket)?;
-            ensure!(cookie != 0, "backup_submit_socket_cookie");
-            let mut sender = Self {
-                process,
-                connector,
-                socket,
-                proc,
-                cookie,
-                refused: false,
-            };
-            sender.check(original)?;
-            Ok(sender)
-        })();
-        if requested.is_err() {
+        let mut pending = PendingJobSender::capture(socket);
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.prepare(received, expected_code, original)
+        }));
+        let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_socket(original)
+        }));
+        let proc_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_proc(original).map(|_| ())
+        }));
+        let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_process(original).map(|_| ())
+        }));
+        let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_connector(original).map(|_| ())
+        }));
+        let raw_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_connector_input(original).map(|_| ())
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            socket_post,
+            proc_post,
+            process_post,
+            connector_post,
+            raw_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            pending.refuse();
             original.refuse();
         }
-        requested
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result?,
+        }
+        let ready = pending.require_checked();
+        if ready.is_err() {
+            pending.refuse();
+            original.refuse();
+        }
+        ready?;
+        Ok(pending.move_checked())
     }
 
     pub(in crate::security_epoch::native_enrollment) fn check(
@@ -302,6 +292,276 @@ impl ScheduledJobSender {
     }
 }
 
+/// Custody of actual successful admissions while the remaining sender is built.
+/// Empty/raw slots are not an admitted actor. No parts, FD, role or callback
+/// getter exists; only the existing fixed receive factory can move a whole out.
+struct PendingJobSender {
+    socket: Rc<File>,
+    proc: Option<File>,
+    process: Option<MessageProcess>,
+    connector: Option<MessageProcess>,
+    connector_input: Option<File>,
+    sender: Option<ScheduledJobSender>,
+    progress: SenderProgress,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SenderProgress {
+    Captured,
+    Preparing,
+    Checked,
+    Transferred,
+    Refused,
+}
+
+// Resource/actor post bookkeeping only. NotEntered is NOT a successful actor
+// post. InActor means its concrete post is independently attempted by the
+// fixed caller, not that it has passed or minted authority.
+enum SenderPostData {
+    NotEntered,
+    ResourceChecked,
+    ActorChecked,
+    InActor,
+}
+
+impl PendingJobSender {
+    fn capture(socket: Rc<File>) -> Self {
+        Self {
+            socket,
+            proc: None,
+            process: None,
+            connector: None,
+            connector_input: None,
+            sender: None,
+            progress: SenderProgress::Captured,
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        received: rustix::net::ReceivedPidfdPacket,
+        expected_code: &Digest,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        ensure!(
+            self.progress == SenderProgress::Captured,
+            "backup_sender_admission_spent"
+        );
+        self.progress = SenderProgress::Preparing;
+        ensure!(
+            received.credentials.user == 10001 && received.credentials.group == 10001,
+            "backup_submit_sender_user"
+        );
+        socket_profile(&self.socket, original)?;
+        self.proc = Some(require_proc_view(original)?);
+        let costs = HashCosts::disabled();
+        // Failed initial raw admission creates no actor; mechanical cleanup
+        // is permitted. EVERY successful owner is installed before later work.
+        self.process = Some(MessageProcess::receive(
+            received,
+            expected_code,
+            original,
+            &costs,
+        )?);
+        let credentials =
+            nix::sys::socket::getsockopt(&self.socket, nix::sys::socket::sockopt::PeerCredentials)?;
+        let pid = NonZeroU32::new(u32::try_from(credentials.pid())?)
+            .context("backup_submit_connector_not_visible")?;
+        ensure!(
+            pid.get()
+                == self
+                    .process
+                    .as_ref()
+                    .expect("installed actual sender")
+                    .data
+                    .process
+                && credentials.uid() == 10001
+                && credentials.gid() == 10001,
+            "backup_submit_connector_changed"
+        );
+        self.connector_input = Some(File::from(nix::sys::socket::getsockopt(
+            &self.socket,
+            nix::sys::socket::sockopt::PeerPidfd,
+        )?));
+        require_pidfd(
+            self.proc.as_ref().expect("installed actual proc"),
+            &self
+                .process
+                .as_ref()
+                .expect("installed actual sender")
+                .pidfd,
+            pid,
+            original,
+        )?;
+        require_pidfd(
+            self.proc.as_ref().expect("installed actual proc"),
+            self.connector_input
+                .as_ref()
+                .expect("installed actual connector input"),
+            pid,
+            original,
+        )?;
+        self.connector = Some(
+            self.process
+                .as_mut()
+                .expect("installed actual sender")
+                .retain_message_anchor(original, &costs)?,
+        );
+        self.connector
+            .as_mut()
+            .expect("installed actual connector")
+            .pidfd = self
+            .connector_input
+            .take()
+            .expect("checked actual connector input");
+        MessageProcess::check_same_actor(
+            &mut [
+                self.process.as_mut().expect("installed actual sender"),
+                self.connector.as_mut().expect("installed actual connector"),
+            ],
+            original,
+            &costs,
+        )?;
+        let cookie = rustix::net::sockopt::socket_cookie(&self.socket)?;
+        ensure!(cookie != 0, "backup_submit_socket_cookie");
+        ensure!(
+            self.proc.is_some()
+                && self.process.is_some()
+                && self.connector.is_some()
+                && self.connector_input.is_none()
+                && self.sender.is_none(),
+            "backup_sender_whole_destination_changed"
+        );
+        // Pure prevalidation above, then only inert whole moves/installation.
+        let proc = self.proc.take().expect("prevalidated actual proc");
+        let process = self.process.take().expect("prevalidated actual sender");
+        let connector = self
+            .connector
+            .take()
+            .expect("prevalidated actual connector");
+        self.sender = Some(ScheduledJobSender {
+            process,
+            connector,
+            socket: Rc::clone(&self.socket),
+            proc,
+            cookie,
+            refused: false,
+        });
+        self.sender
+            .as_mut()
+            .expect("installed whole actual sender")
+            .check(original)?;
+        self.progress = SenderProgress::Checked;
+        Ok(())
+    }
+
+    fn post_socket(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+        socket_profile(&self.socket, original)
+    }
+
+    fn post_proc(&mut self, original: &mut NativeAcquisition) -> Result<SenderPostData> {
+        let proc = self
+            .sender
+            .as_ref()
+            .map(|sender| &sender.proc)
+            .or(self.proc.as_ref());
+        let Some(proc) = proc else {
+            return Ok(SenderPostData::NotEntered);
+        };
+        require_proc_root_view(proc, original)?;
+        Ok(SenderPostData::ResourceChecked)
+    }
+
+    fn post_process(&mut self, original: &mut NativeAcquisition) -> Result<SenderPostData> {
+        let actor = match &mut self.sender {
+            Some(sender) => Some(&mut sender.process),
+            None => self.process.as_mut(),
+        };
+        let Some(actor) = actor else {
+            return Ok(SenderPostData::NotEntered);
+        };
+        actor.check_identity(original, &HashCosts::disabled())?;
+        Ok(SenderPostData::ActorChecked)
+    }
+
+    fn post_connector(&mut self, original: &mut NativeAcquisition) -> Result<SenderPostData> {
+        let actor = match &mut self.sender {
+            Some(sender) => Some(&mut sender.connector),
+            None => self.connector.as_mut(),
+        };
+        let Some(actor) = actor else {
+            return Ok(SenderPostData::NotEntered);
+        };
+        actor.check_identity(original, &HashCosts::disabled())?;
+        Ok(SenderPostData::ActorChecked)
+    }
+
+    fn post_connector_input(&mut self, original: &mut NativeAcquisition) -> Result<SenderPostData> {
+        let Some(input) = &self.connector_input else {
+            return Ok(if self.connector.is_some() || self.sender.is_some() {
+                SenderPostData::InActor
+            } else {
+                SenderPostData::NotEntered
+            });
+        };
+        let proc = self
+            .proc
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("backup_sender_input_proc_missing"))?;
+        let process = self
+            .process
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("backup_sender_input_actor_missing"))?;
+        let pid =
+            NonZeroU32::new(process.data.process).context("backup_sender_input_pid_missing")?;
+        require_pidfd(proc, input, pid, original)?;
+        Ok(SenderPostData::ResourceChecked)
+    }
+
+    fn require_checked(&self) -> Result<()> {
+        ensure!(
+            self.progress == SenderProgress::Checked
+                && self.sender.is_some()
+                && self.process.is_none()
+                && self.connector.is_none()
+                && self.connector_input.is_none()
+                && self.proc.is_none(),
+            "backup_sender_whole_not_checked"
+        );
+        Ok(())
+    }
+
+    fn move_checked(&mut self) -> ScheduledJobSender {
+        self.progress = SenderProgress::Transferred;
+        self.sender
+            .take()
+            .expect("prevalidated actual sender whole")
+    }
+
+    fn refuse(&mut self) {
+        self.progress = SenderProgress::Refused;
+        if let Some(sender) = &mut self.sender {
+            sender.refuse();
+            sender.process.refused = true;
+            sender.connector.refused = true;
+        }
+        if let Some(process) = &mut self.process {
+            process.refused = true;
+        }
+        if let Some(connector) = &mut self.connector {
+            connector.refused = true;
+        }
+    }
+}
+
+impl Drop for PendingJobSender {
+    fn drop(&mut self) {
+        if self.progress != SenderProgress::Transferred {
+            self.refuse();
+        }
+    }
+}
+
 /// Both handles are actual received/connected resources. No DATA constructor,
 /// descriptor getter, role, source grant or signing capability is exposed.
 pub(in crate::security_epoch::native_enrollment) struct ForwardedJobAnchors {
@@ -326,6 +586,8 @@ const _: () = {
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <ForwardedJobAnchors as Ambiguous<_>>::check;
             let _ = <ScheduledJobSender as Ambiguous<_>>::check;
+            let _ = <PendingJobSender as Ambiguous<_>>::check;
+            let _ = <PendingForwardedAnchors as Ambiguous<_>>::check;
         }};
     }
     assert_not_impl!(Clone);
@@ -352,65 +614,61 @@ impl ForwardedJobAnchors {
         original: &mut NativeAcquisition,
         costs: &HashCosts,
     ) -> Result<Self> {
-        let result = (|| {
-            // THIS packet's original kernel PIDFD must still be the retained
-            // forwarder. Rights never replace or impersonate its sender proof.
-            let forwarder = MessageProcess::receive_admitted(
-                received.packet,
-                admitted_forwarder,
-                original,
-                costs,
-            )?;
-            let ReceivedPidfdRights::Two([process, socket]) = received.rights else {
-                anyhow::bail!("backup_forwarded_rights_count")
-            };
-            let socket = File::from(socket);
-            socket_profile(&socket, original)?;
-            let credentials =
-                nix::sys::socket::getsockopt(&socket, nix::sys::socket::sockopt::PeerCredentials)?;
-            let pid = NonZeroU32::new(u32::try_from(credentials.pid())?)
-                .context("backup_forwarded_pid_not_visible")?;
-            let connector =
-                nix::sys::socket::getsockopt(&socket, nix::sys::socket::sockopt::PeerPidfd)?;
-            let process = File::from(process);
-            let connector = File::from(connector);
-            let proc = require_proc_view(original)?;
-            // PIDFD inode equality is NOT a portable same-process proof.
-            // Join actual live kernel PIDFD metadata to the socket's actual
-            // peer in THIS namespace, before a proc/executable observation.
-            require_pidfd(&proc, &process, pid, original)?;
-            require_pidfd(&proc, &connector, pid, original)?;
-            let mut process = MessageProcess::observe(
-                process.into(),
-                KernelPidVisibility::Visible(pid),
-                expected_job_code,
-                original,
-                costs,
-            )?;
-            let mut retained = process.retain_message_anchor(original, costs)?;
-            retained.pidfd = connector;
-            MessageProcess::check_same_actor(&mut [&mut process, &mut retained], original, costs)?;
-            require_process_views(&proc, &process, &retained, original)?;
-            let cookie = rustix::net::sockopt::socket_cookie(&socket)?;
-            ensure!(cookie != 0, "backup_forwarded_socket_cookie");
-            let mut anchors = Self {
-                forwarder,
-                process,
-                connector: retained,
-                socket,
-                proc,
-                cookie,
-                user: credentials.uid(),
-                group: credentials.gid(),
-                refused: false,
-            };
-            anchors.check(original, costs)?;
-            Ok(anchors)
-        })();
-        if result.is_err() {
+        let mut pending = PendingForwardedAnchors::capture(received);
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.prepare(admitted_forwarder, expected_job_code, original, costs)
+        }));
+        let parent_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            admitted_forwarder.check_identity(original, costs)
+        }));
+        let forwarder_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_forwarder(original, costs).map(|_| ())
+        }));
+        let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_socket(original).map(|_| ())
+        }));
+        let proc_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_proc(original).map(|_| ())
+        }));
+        let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_process(original, costs).map(|_| ())
+        }));
+        let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_connector(original, costs).map(|_| ())
+        }));
+        let process_input_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_process_input(original).map(|_| ())
+        }));
+        let connector_input_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_connector_input(original).map(|_| ())
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            parent_post,
+            forwarder_post,
+            socket_post,
+            proc_post,
+            process_post,
+            connector_post,
+            process_input_post,
+            connector_input_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            pending.refuse();
+            admitted_forwarder.refused = true;
             original.refuse();
         }
-        result
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result?,
+        }
+        let ready = pending.require_checked();
+        if ready.is_err() {
+            pending.refuse();
+            admitted_forwarder.refused = true;
+            original.refuse();
+        }
+        ready?;
+        Ok(pending.move_checked())
     }
 
     pub(in crate::security_epoch::native_enrollment) fn check(
@@ -472,7 +730,13 @@ impl ForwardedJobAnchors {
     ) -> Result<ScheduledRuntimeData> {
         let requested = (|| {
             self.check(original, &costs.hashes(Subject::Requester))?;
-            scheduled_runtime::current(policy, &mut self.process, intent, original, costs)
+            scheduled_runtime::current(
+                policy,
+                &mut self.process,
+                scheduled_runtime::WorkloadPurpose::FinalIntent(intent),
+                original,
+                costs,
+            )
         })();
         let checked = self.check(original, &costs.hashes(Subject::Requester));
         if requested.is_err() || checked.is_err() {
@@ -482,6 +746,398 @@ impl ForwardedJobAnchors {
         let value = requested?;
         checked?;
         Ok(value)
+    }
+
+    /// The same real retained anchors and original, before any Source intent
+    /// exists. This returns comparison DATA only; CREATE provenance and the
+    /// future final-intent join remain mandatory and cannot be minted here.
+    pub(in crate::security_epoch::native_enrollment) fn observe_before_source(
+        &mut self,
+        policy: &EnrollmentPolicy,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<ScheduledRuntimeData> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(original, &costs.hashes(Subject::Requester))?;
+            scheduled_runtime::current(
+                policy,
+                &mut self.process,
+                scheduled_runtime::WorkloadPurpose::BeforeSource,
+                original,
+                costs,
+            )
+        }));
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(original, &costs.hashes(Subject::Requester))
+        }));
+        if !matches!(&requested, Ok(Ok(_))) || !matches!(&checked, Ok(Ok(()))) {
+            self.refused = true;
+            original.refuse();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => {
+                let value = result?;
+                match checked {
+                    Err(panic) => std::panic::resume_unwind(panic),
+                    Ok(result) => {
+                        result?;
+                        Ok(value)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// All successful native actors are held here BEFORE later fallible work.
+// Unadmitted packet/rights remain only raw input, never an actor or permission.
+// No callback, descriptor, process, stage or child-owner getter exists.
+struct PendingForwardedAnchors {
+    packet: Option<rustix::net::ReceivedPidfdPacket>,
+    rights: Option<ReceivedPidfdRights>,
+    forwarder: Option<MessageProcess>,
+    process_input: Option<File>,
+    connector_input: Option<File>,
+    socket: Option<File>,
+    proc: Option<File>,
+    process: Option<MessageProcess>,
+    connector: Option<MessageProcess>,
+    anchors: Option<ForwardedJobAnchors>,
+    peer_pid: Option<NonZeroU32>,
+    checked: bool,
+    transferred: bool,
+    refused: bool,
+}
+
+impl PendingForwardedAnchors {
+    fn capture(received: ReceivedPidfdRightsPacket) -> Self {
+        Self {
+            packet: Some(received.packet),
+            rights: Some(received.rights),
+            forwarder: None,
+            process_input: None,
+            connector_input: None,
+            socket: None,
+            proc: None,
+            process: None,
+            connector: None,
+            anchors: None,
+            peer_pid: None,
+            checked: false,
+            transferred: false,
+            refused: false,
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        admitted: &mut MessageProcess,
+        expected_code: &Digest,
+        original: &mut NativeAcquisition,
+        costs: &HashCosts,
+    ) -> Result<()> {
+        ensure!(
+            !self.refused && self.forwarder.is_none() && self.anchors.is_none(),
+            "backup_forwarded_admission_spent"
+        );
+        let packet = self
+            .packet
+            .take()
+            .context("backup_forwarded_packet_missing")?;
+        // Initial failed raw admission exposes no actor. Successful admission
+        // goes straight into the root before rights validation can fail.
+        self.forwarder = Some(MessageProcess::receive_admitted(
+            packet, admitted, original, costs,
+        )?);
+        ensure!(
+            matches!(&self.rights, Some(ReceivedPidfdRights::Two(_))),
+            "backup_forwarded_rights_count"
+        );
+        let ReceivedPidfdRights::Two([process, socket]) =
+            self.rights.take().expect("prevalidated actual rights")
+        else {
+            unreachable!("prevalidated actual rights");
+        };
+        // Both inert moves precede the first profile/socket operation.
+        self.process_input = Some(File::from(process));
+        self.socket = Some(File::from(socket));
+        socket_profile(
+            self.socket.as_ref().expect("installed actual socket"),
+            original,
+        )?;
+        let credentials = nix::sys::socket::getsockopt(
+            self.socket.as_ref().expect("installed actual socket"),
+            nix::sys::socket::sockopt::PeerCredentials,
+        )?;
+        let pid = NonZeroU32::new(u32::try_from(credentials.pid())?)
+            .context("backup_forwarded_pid_not_visible")?;
+        self.peer_pid = Some(pid);
+        self.connector_input = Some(File::from(nix::sys::socket::getsockopt(
+            self.socket.as_ref().expect("installed actual socket"),
+            nix::sys::socket::sockopt::PeerPidfd,
+        )?));
+        self.proc = Some(require_proc_view(original)?);
+        require_pidfd(
+            self.proc.as_ref().expect("installed actual proc"),
+            self.process_input
+                .as_ref()
+                .expect("installed actual process input"),
+            pid,
+            original,
+        )?;
+        require_pidfd(
+            self.proc.as_ref().expect("installed actual proc"),
+            self.connector_input
+                .as_ref()
+                .expect("installed actual connector input"),
+            pid,
+            original,
+        )?;
+        self.process = Some(MessageProcess::observe(
+            self.process_input
+                .take()
+                .expect("checked actual process input")
+                .into(),
+            KernelPidVisibility::Visible(pid),
+            expected_code,
+            original,
+            costs,
+        )?);
+        self.connector = Some(
+            self.process
+                .as_mut()
+                .expect("installed actual process")
+                .retain_message_anchor(original, costs)?,
+        );
+        self.connector
+            .as_mut()
+            .expect("installed actual connector")
+            .pidfd = self
+            .connector_input
+            .take()
+            .expect("checked actual connector input");
+        MessageProcess::check_same_actor(
+            &mut [
+                self.process.as_mut().expect("installed actual process"),
+                self.connector.as_mut().expect("installed actual connector"),
+            ],
+            original,
+            costs,
+        )?;
+        require_process_views(
+            self.proc.as_ref().expect("installed actual proc"),
+            self.process.as_ref().expect("installed actual process"),
+            self.connector.as_ref().expect("installed actual connector"),
+            original,
+        )?;
+        let cookie = rustix::net::sockopt::socket_cookie(
+            self.socket.as_ref().expect("installed actual socket"),
+        )?;
+        ensure!(cookie != 0, "backup_forwarded_socket_cookie");
+        ensure!(
+            self.forwarder.is_some()
+                && self.process.is_some()
+                && self.connector.is_some()
+                && self.socket.is_some()
+                && self.proc.is_some()
+                && self.packet.is_none()
+                && self.rights.is_none()
+                && self.process_input.is_none()
+                && self.connector_input.is_none()
+                && self.anchors.is_none(),
+            "backup_forwarded_whole_destination_changed"
+        );
+        let forwarder = self
+            .forwarder
+            .take()
+            .expect("prevalidated actual forwarder");
+        let process = self.process.take().expect("prevalidated actual process");
+        let connector = self
+            .connector
+            .take()
+            .expect("prevalidated actual connector");
+        let socket = self.socket.take().expect("prevalidated actual socket");
+        let proc = self.proc.take().expect("prevalidated actual proc");
+        self.peer_pid = None;
+        self.anchors = Some(ForwardedJobAnchors {
+            forwarder,
+            process,
+            connector,
+            socket,
+            proc,
+            cookie,
+            user: credentials.uid(),
+            group: credentials.gid(),
+            refused: false,
+        });
+        self.anchors
+            .as_mut()
+            .expect("installed actual whole anchors")
+            .check(original, costs)?;
+        self.checked = true;
+        Ok(())
+    }
+
+    fn post_forwarder(
+        &mut self,
+        original: &mut NativeAcquisition,
+        costs: &HashCosts,
+    ) -> Result<SenderPostData> {
+        let actor = match &mut self.anchors {
+            Some(anchors) => Some(&mut anchors.forwarder),
+            None => self.forwarder.as_mut(),
+        };
+        let Some(actor) = actor else {
+            return Ok(SenderPostData::NotEntered);
+        };
+        actor.check_identity(original, costs)?;
+        Ok(SenderPostData::ActorChecked)
+    }
+
+    fn post_socket(&mut self, original: &mut NativeAcquisition) -> Result<SenderPostData> {
+        let socket = self
+            .anchors
+            .as_ref()
+            .map(|anchors| &anchors.socket)
+            .or(self.socket.as_ref());
+        let Some(socket) = socket else {
+            return Ok(SenderPostData::NotEntered);
+        };
+        socket_profile(socket, original)?;
+        Ok(SenderPostData::ResourceChecked)
+    }
+
+    fn post_proc(&mut self, original: &mut NativeAcquisition) -> Result<SenderPostData> {
+        let proc = self
+            .anchors
+            .as_ref()
+            .map(|anchors| &anchors.proc)
+            .or(self.proc.as_ref());
+        let Some(proc) = proc else {
+            return Ok(SenderPostData::NotEntered);
+        };
+        require_proc_root_view(proc, original)?;
+        Ok(SenderPostData::ResourceChecked)
+    }
+
+    fn post_process(
+        &mut self,
+        original: &mut NativeAcquisition,
+        costs: &HashCosts,
+    ) -> Result<SenderPostData> {
+        let actor = match &mut self.anchors {
+            Some(anchors) => Some(&mut anchors.process),
+            None => self.process.as_mut(),
+        };
+        let Some(actor) = actor else {
+            return Ok(SenderPostData::NotEntered);
+        };
+        actor.check_identity(original, costs)?;
+        Ok(SenderPostData::ActorChecked)
+    }
+
+    fn post_connector(
+        &mut self,
+        original: &mut NativeAcquisition,
+        costs: &HashCosts,
+    ) -> Result<SenderPostData> {
+        let actor = match &mut self.anchors {
+            Some(anchors) => Some(&mut anchors.connector),
+            None => self.connector.as_mut(),
+        };
+        let Some(actor) = actor else {
+            return Ok(SenderPostData::NotEntered);
+        };
+        actor.check_identity(original, costs)?;
+        Ok(SenderPostData::ActorChecked)
+    }
+
+    fn post_process_input(&mut self, original: &mut NativeAcquisition) -> Result<SenderPostData> {
+        let Some(input) = &self.process_input else {
+            return Ok(if self.process.is_some() || self.anchors.is_some() {
+                SenderPostData::InActor
+            } else {
+                SenderPostData::NotEntered
+            });
+        };
+        // A raw FD before its real proc/PID context is not an admitted actor.
+        // It remains sealed in this root through every actual parent post.
+        let (Some(proc), Some(pid)) = (&self.proc, self.peer_pid) else {
+            return Ok(SenderPostData::NotEntered);
+        };
+        require_pidfd(proc, input, pid, original)?;
+        Ok(SenderPostData::ResourceChecked)
+    }
+
+    fn post_connector_input(&mut self, original: &mut NativeAcquisition) -> Result<SenderPostData> {
+        let Some(input) = &self.connector_input else {
+            return Ok(if self.connector.is_some() || self.anchors.is_some() {
+                SenderPostData::InActor
+            } else {
+                SenderPostData::NotEntered
+            });
+        };
+        let (Some(proc), Some(pid)) = (&self.proc, self.peer_pid) else {
+            return Ok(SenderPostData::NotEntered);
+        };
+        require_pidfd(proc, input, pid, original)?;
+        Ok(SenderPostData::ResourceChecked)
+    }
+
+    fn require_checked(&self) -> Result<()> {
+        ensure!(
+            self.checked
+                && !self.refused
+                && !self.transferred
+                && self.peer_pid.is_none()
+                && self.anchors.is_some()
+                && self.forwarder.is_none()
+                && self.process.is_none()
+                && self.connector.is_none()
+                && self.socket.is_none()
+                && self.proc.is_none()
+                && self.packet.is_none()
+                && self.rights.is_none()
+                && self.process_input.is_none()
+                && self.connector_input.is_none(),
+            "backup_forwarded_whole_not_checked"
+        );
+        Ok(())
+    }
+
+    fn move_checked(&mut self) -> ForwardedJobAnchors {
+        self.transferred = true;
+        self.anchors
+            .take()
+            .expect("prevalidated actual whole anchors")
+    }
+
+    fn refuse(&mut self) {
+        self.refused = true;
+        if let Some(anchors) = &mut self.anchors {
+            anchors.refused = true;
+            anchors.forwarder.refused = true;
+            anchors.process.refused = true;
+            anchors.connector.refused = true;
+        }
+        if let Some(actor) = &mut self.forwarder {
+            actor.refused = true;
+        }
+        if let Some(actor) = &mut self.process {
+            actor.refused = true;
+        }
+        if let Some(actor) = &mut self.connector {
+            actor.refused = true;
+        }
+    }
+}
+
+impl Drop for PendingForwardedAnchors {
+    fn drop(&mut self) {
+        if !self.transferred {
+            self.refuse();
+        }
     }
 }
 

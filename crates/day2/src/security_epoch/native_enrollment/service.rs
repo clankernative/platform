@@ -5,7 +5,7 @@ use crate::security_epoch::native_enrollment::{
     birth::{self, IssuerOwner},
     channel::Channel,
     policy::{EnrollmentPolicy, decode_key},
-    process::{MessageProcess, SelfSnapshot},
+    process::{MessageProcess, SelfSnapshot, backup_anchor::ForwardedJobAnchors},
     protocol::{self, Packet, ProcessData, SignedStage, StageData},
     runtime::{self, RuntimeBinding},
 };
@@ -441,7 +441,254 @@ const _: () = {
     assert_not_impl!(ClosingFreeze<'static>, std::ops::Deref);
     assert_not_impl!(ClosingFreeze<'static>, AsRef<std::fs::File>);
     assert_not_impl!(ClosingFreeze<'static>, std::borrow::Borrow<std::fs::File>);
+    assert_not_impl!(IssuerConnectionAttempt, Clone);
+    assert_not_impl!(IssuerConnectionAttempt, Copy);
+    assert_not_impl!(IssuerConnectionAttempt, Default);
+    assert_not_impl!(IssuerConnectionAttempt, Send);
+    assert_not_impl!(IssuerConnectionAttempt, Sync);
+    assert_not_impl!(IssuerConnectionAttempt, std::fmt::Debug);
+    assert_not_impl!(IssuerConnectionAttempt, serde::Serialize);
+    assert_not_impl!(IssuerConnectionAttempt, serde::Deserialize<'static>);
+    assert_not_impl!(IssuerConnectionAttempt, rustix::fd::AsFd);
+    assert_not_impl!(IssuerConnectionAttempt, std::os::fd::AsRawFd);
+    assert_not_impl!(IssuerConnectionAttempt, std::ops::Deref);
+    assert_not_impl!(IssuerConnectionAttempt, AsRef<std::fs::File>);
+    assert_not_impl!(IssuerConnectionAttempt, std::borrow::Borrow<std::fs::File>);
 };
+
+/// The one accepted issuer exchange. Actual admitted sub-observations, raw
+/// receipts and successful actors stay here through request and parent health.
+/// No role/owner/descriptor getter, callback, fresh request or authority exists.
+pub(super) struct IssuerConnectionAttempt {
+    process: Option<crate::security_epoch::NativeProcessObservation>,
+    namespace: Option<crate::security_epoch::NativeNamespaceObservation>,
+    current: Option<SelfSnapshot>,
+    peer: Option<MessageProcess>,
+    hello_raw: Option<rustix::net::ReceivedPidfdPacket>,
+    hello_packet: Option<Packet>,
+    backup_raw: Option<rustix::net::ReceivedPidfdRightsPacket>,
+    backup_packet: Option<Packet>,
+    anchors: Option<ForwardedJobAnchors>,
+    socket: Option<std::rc::Rc<std::fs::File>>,
+    original: Option<super::owner::BackupSubmitOriginal>,
+    hello_attempted: bool,
+    backup_attempted: bool,
+    refused: bool,
+}
+
+impl IssuerConnectionAttempt {
+    fn empty() -> Self {
+        Self {
+            process: None,
+            namespace: None,
+            current: None,
+            peer: None,
+            hello_raw: None,
+            hello_packet: None,
+            backup_raw: None,
+            backup_packet: None,
+            anchors: None,
+            socket: None,
+            original: None,
+            hello_attempted: false,
+            backup_attempted: false,
+            refused: false,
+        }
+    }
+
+    pub(super) fn begin_hello(
+        &mut self,
+        socket: &std::rc::Rc<std::fs::File>,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        ensure!(
+            !self.hello_attempted
+                && !self.refused
+                && self.socket.is_none()
+                && self.original.is_none()
+                && self.hello_raw.is_none()
+                && self.hello_packet.is_none()
+                && self.peer.is_none(),
+            "native_issuer_hello_attempt_spent"
+        );
+        self.hello_attempted = true;
+        self.socket = Some(std::rc::Rc::clone(socket));
+        self.original = Some(super::owner::BackupSubmitOriginal::capture(original)?);
+        Ok(())
+    }
+
+    // The fixed Channel receiver prevalidates the empty slot BEFORE waiting.
+    // No check/callback/drop of another owner intervenes in this inert install.
+    pub(super) fn retain_hello(&mut self, received: rustix::net::ReceivedPidfdPacket) {
+        self.hello_raw = Some(received);
+    }
+
+    pub(super) fn admit_received_hello(
+        &mut self,
+        bytes: &[u8],
+        policy: &EnrollmentPolicy,
+        socket: &std::rc::Rc<std::fs::File>,
+        original: &mut NativeAcquisition,
+        costs: &super::issuer_costs::HashCosts,
+    ) -> Result<Option<super::handshake::Frame>> {
+        self.require_binding(socket, original)?;
+        let packet = protocol::decode(bytes)?;
+        let role = match &packet {
+            Packet::StageHello { role, .. } => *role,
+            Packet::FreezeHello { .. }
+            | Packet::BackupObserveHello { .. }
+            | Packet::RestorePrepareHello { .. }
+            | Packet::RestoreFinishHello { .. }
+            | Packet::RestoreRoleHello { .. } => NativeRole::EpochController,
+            Packet::RestoreAppHello { .. } | Packet::RestoreAppConfirmHello { .. } => {
+                NativeRole::AppHost
+            }
+            _ => anyhow::bail!("native_enrollment_role_order"),
+        };
+        let received = self
+            .hello_raw
+            .take()
+            .context("native_issuer_hello_receipt_missing")?;
+        self.peer = Some(MessageProcess::receive(
+            received,
+            policy.code(role),
+            original,
+            costs,
+        )?);
+        let frame = packet.frame();
+        self.hello_packet = Some(packet);
+        Ok(frame)
+    }
+
+    pub(super) fn begin_backup(
+        &mut self,
+        socket: &std::rc::Rc<std::fs::File>,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        self.require_binding(socket, original)?;
+        ensure!(
+            !self.backup_attempted
+                && !self.refused
+                && self.backup_raw.is_none()
+                && self.backup_packet.is_none()
+                && self.anchors.is_none()
+                && self.peer.is_some(),
+            "native_issuer_backup_attempt_spent"
+        );
+        self.backup_attempted = true;
+        Ok(())
+    }
+
+    pub(super) fn retain_backup(&mut self, received: rustix::net::ReceivedPidfdRightsPacket) {
+        self.backup_raw = Some(received);
+    }
+
+    pub(super) fn admit_received_backup(
+        &mut self,
+        bytes: &[u8],
+        code: &day2_capabilities::Digest,
+        socket: &std::rc::Rc<std::fs::File>,
+        original: &mut NativeAcquisition,
+        costs: &super::issuer_costs::HashCosts,
+    ) -> Result<Option<super::handshake::Frame>> {
+        self.require_binding(socket, original)?;
+        let packet = protocol::decode(bytes)?;
+        ensure!(
+            matches!(packet, Packet::BackupObserveBind { .. }),
+            "native_backup_observation_order"
+        );
+        let received = self
+            .backup_raw
+            .take()
+            .context("native_issuer_backup_receipt_missing")?;
+        self.anchors = Some(ForwardedJobAnchors::receive(
+            received,
+            self.peer
+                .as_mut()
+                .context("native_issuer_controller_missing")?,
+            code,
+            original,
+            costs,
+        )?);
+        let frame = packet.frame();
+        self.backup_packet = Some(packet);
+        Ok(frame)
+    }
+
+    fn require_binding(
+        &mut self,
+        socket: &std::rc::Rc<std::fs::File>,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        ensure!(
+            !self.refused
+                && self
+                    .socket
+                    .as_ref()
+                    .is_some_and(|saved| std::rc::Rc::ptr_eq(saved, socket)),
+            "native_issuer_attempt_channel_changed"
+        );
+        self.original
+            .as_mut()
+            .context("native_issuer_attempt_original_missing")?
+            .check(original)
+    }
+
+    fn post_process(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+        if let Some(current) = &mut self.current {
+            current.process.check(original)?;
+        } else if let Some(process) = &mut self.process {
+            process.check(original)?;
+        }
+        Ok(())
+    }
+
+    fn post_namespace(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+        if let Some(current) = &mut self.current {
+            current.namespace.check(original)?;
+        } else if let Some(namespace) = &mut self.namespace {
+            namespace.check(original)?;
+        }
+        Ok(())
+    }
+
+    fn post_peer(&mut self, original: &mut NativeAcquisition, costs: &Costs) -> Result<()> {
+        if let Some(peer) = &mut self.peer {
+            peer.check_identity(original, &costs.hashes(Subject::Requester))?;
+        }
+        Ok(())
+    }
+
+    fn post_anchors(&mut self, original: &mut NativeAcquisition, costs: &Costs) -> Result<()> {
+        if let Some(anchors) = &mut self.anchors {
+            anchors.check(original, &costs.hashes(Subject::Requester))?;
+        }
+        Ok(())
+    }
+
+    fn post_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+        if let Some(saved) = &mut self.original {
+            saved.check(original)?;
+        } else {
+            original.remaining()?;
+        }
+        Ok(())
+    }
+
+    fn refuse_exchange(&mut self, channel: &mut Channel, original: &mut NativeAcquisition) {
+        self.refused = true;
+        channel.refuse();
+        original.refuse();
+    }
+}
+
+impl Drop for IssuerConnectionAttempt {
+    fn drop(&mut self) {
+        // Negative local retirement only. A successful FREEZE/restore may have
+        // transferred genuine child originals; do NOT poison those on success.
+        self.refused = true;
+    }
+}
 
 pub(super) fn run() -> Result<()> {
     let mut issuer = IssuerOwner::born()?;
@@ -470,42 +717,87 @@ pub(super) fn run() -> Result<()> {
                 recorder.emit(&costs, Outcome::ParentBeforeError),
             );
         }
-        let served = costs.measure(Operation::Serve, || {
-            serve(
-                &mut issuer,
-                &mut enrolled,
-                &mut issuance,
-                &mut channel,
-                &mut acquisition,
-                &costs,
-            )
-        });
-        let checked = (|| {
+        let mut attempt = IssuerConnectionAttempt::empty();
+        let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            costs.measure(Operation::Serve, || {
+                serve(
+                    &mut issuer,
+                    &mut enrolled,
+                    &mut issuance,
+                    &mut channel,
+                    &mut acquisition,
+                    &costs,
+                    &mut attempt,
+                )
+            })
+        }));
+        // Independent request-local posts never re-check the shared parent
+        // under an already-refused request clock.
+        let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            attempt.post_process(&mut acquisition)
+        }));
+        let namespace_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            attempt.post_namespace(&mut acquisition)
+        }));
+        let peer_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            attempt.post_peer(&mut acquisition, &costs)
+        }));
+        let anchors_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            attempt.post_anchors(&mut acquisition, &costs)
+        }));
+        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            attempt.post_original(&mut acquisition)
+        }));
+        let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            channel.post_issuer_resource()
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            process_post,
+            namespace_post,
+            peer_post,
+            anchors_post,
+            original_post,
+            resource_post,
+        ]);
+        // The EXISTING health-only five-second ParentAfter is not a renewed
+        // request. It remains fatal even if an earlier request error is primary.
+        // No request authority/transport work follows this separate health check.
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut check = NativeAcquisition::begin(5)?;
             costs.measure(Operation::ParentAfter, || {
                 issuer
                     .parent
                     .check_identity(&mut check, &costs.hashes(Subject::ParentAfter))
             })
-        })();
-        // Preserve the original connection lifetime THROUGH the post-grant
-        // parent check. Only then close it and end both temporary intervals.
-        drop(channel);
-        drop(acquisition);
-        let outcome = if checked.is_err() {
+        }));
+        let health_failed = !matches!(&checked, Ok(Ok(())));
+        let request_failed = !matches!(&served, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(())));
+        if request_failed || health_failed {
+            attempt.refuse_exchange(&mut channel, &mut acquisition);
+        }
+        let outcome = if health_failed {
             Outcome::ParentAfterError
-        } else if served.is_err() {
+        } else if request_failed {
             Outcome::RequestError
         } else {
             Outcome::Completed
         };
-        work.finish(served.is_ok() && checked.is_ok());
+        work.finish(!request_failed && !health_failed);
+        let settled = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            served, posts, checked,
+        ]);
+        // Actual admitted fields survive all posts AND health. Successful
+        // freeze/restore child originals are not refused by generic Drop.
+        drop(attempt);
+        drop(channel);
+        drop(acquisition);
         let exported = recorder.emit(&costs, outcome);
-        if checked.is_err() {
-            return preserve_error(checked, exported);
-        }
-        if exported.is_err() {
-            return preserve_error(served, exported);
+        let result = match settled {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        };
+        if health_failed || exported.is_err() {
+            return preserve_error(result, exported);
         }
         // As before, a malformed/failed request alone does not restart or
         // reconstruct this issuer generation or clear an enrollment row.
@@ -519,33 +811,45 @@ fn serve(
     channel: &mut Channel,
     acquisition: &mut NativeAcquisition,
     costs: &Costs,
+    attempt: &mut IssuerConnectionAttempt,
 ) -> Result<()> {
     ensure!(
         super::birth::load_policy(acquisition)? == issuer.policy,
         "native_enrollment_operator_selection_changed"
     );
-    let mut current = costs.measure(Operation::IssuerSnapshot, || {
-        SelfSnapshot::acquire(
+    costs.measure(Operation::IssuerSnapshot, || {
+        SelfSnapshot::acquire_into(
             &issuer.policy.issuer_code,
             acquisition,
             &costs.hashes(Subject::Issuer),
+            &mut attempt.process,
+            &mut attempt.namespace,
+            &mut attempt.current,
         )
     })?;
+    let current = attempt
+        .current
+        .as_mut()
+        .context("native_issuer_snapshot_missing")?;
     current.require_node_init(acquisition)?;
     ensure!(
         current.data == issuer.certificate.data.process,
         "native_enrollment_issuer_identity_changed"
     );
-    // Parse the closed role before selecting its executable pin. An initial
-    // untrusted role header cannot create authority; actual receipt observes
-    // kernel process handles and later joins the selected runtime role.
-    let (packet, mut peer) = costs.measure(Operation::Hello, || {
-        channel.receive_role(
+    // The closed selector installs the actual packet/sender before later
+    // remaining/transcript checks. No success-only tuple may escape first.
+    costs.measure(Operation::Hello, || {
+        channel.receive_role_into(
             &issuer.policy,
+            attempt,
             acquisition,
             &costs.hashes(Subject::Requester),
         )
     })?;
+    let packet = attempt
+        .hello_packet
+        .take()
+        .context("native_issuer_hello_packet_missing")?;
     if let Packet::BackupObserveHello {
         policy,
         public_key,
@@ -558,7 +862,8 @@ fn serve(
             enrolled,
             issuance,
             (channel, acquisition),
-            (costs, &mut current, &mut peer),
+            costs,
+            attempt,
             BackupObservationHello {
                 policy,
                 public_key,
@@ -567,13 +872,21 @@ fn serve(
             },
         );
     }
+    let current = attempt
+        .current
+        .as_mut()
+        .context("native_issuer_snapshot_missing")?;
+    let peer = attempt
+        .peer
+        .as_mut()
+        .context("native_issuer_peer_missing")?;
     if let Packet::FreezeHello { selection, request } = packet {
         return freeze(
             issuer,
             enrolled,
             issuance,
             (channel, acquisition),
-            (costs, &mut current, &mut peer),
+            (costs, current, peer),
             *selection,
             request,
         );
@@ -590,7 +903,7 @@ fn serve(
                 issuer,
                 cohort,
                 (channel, acquisition),
-                (costs, &mut current, &mut peer),
+                (costs, current, peer),
                 *authorization,
                 request,
             );
@@ -603,7 +916,7 @@ fn serve(
                 issuer,
                 cohort,
                 (channel, acquisition),
-                (costs, &mut current, &mut peer),
+                (costs, current, peer),
                 *request,
             );
         }
@@ -618,7 +931,7 @@ fn serve(
                 issuer,
                 cohort,
                 (channel, acquisition),
-                (costs, &mut current, &mut peer),
+                (costs, current, peer),
                 *completion,
                 request,
             );
@@ -631,7 +944,7 @@ fn serve(
                 issuer,
                 cohort,
                 (channel, acquisition),
-                (costs, &mut current, &mut peer),
+                (costs, current, peer),
                 *decision,
                 request,
             );
@@ -647,7 +960,7 @@ fn serve(
                 issuer,
                 cohort,
                 (channel, acquisition),
-                (costs, &mut current, &mut peer),
+                (costs, current, peer),
                 *completion,
                 request,
             );
@@ -725,7 +1038,7 @@ fn serve(
         &signature,
     )?;
     let runtime = costs.measure(Operation::Runtime, || {
-        runtime::current(&issuer.policy, role, &mut peer, acquisition, costs)
+        runtime::current(&issuer.policy, role, peer, acquisition, costs)
     })?;
     if let Some(existing) = enrolled.get(&identity) {
         ensure!(
@@ -740,7 +1053,7 @@ fn serve(
     })?;
     issuer.certificate.verify(&issuer.policy)?;
     MessageProcess::check_same_actor(
-        &mut [&mut peer, &mut bound],
+        &mut [peer, &mut bound],
         acquisition,
         &costs.hashes(Subject::Requester),
     )?;
@@ -1940,11 +2253,11 @@ fn backup_observe(
     enrolled: &BTreeMap<(u32, u64, NativeRole), Enrollment>,
     issuance: &Issuance,
     wire: (&mut Channel, &mut NativeAcquisition),
-    checks: (&Costs, &mut SelfSnapshot, &mut MessageProcess),
+    costs: &Costs,
+    attempt: &mut IssuerConnectionAttempt,
     hello: BackupObservationHello,
 ) -> Result<()> {
     let (channel, original) = wire;
-    let (costs, current, controller) = checks;
     let requested = (|| {
         issuance.require_open()?;
         ensure!(
@@ -1958,6 +2271,10 @@ fn backup_observe(
             .context("native_backup_requester_disabled")?;
         let job_code = selected.executable.clone();
         decode_key(&hello.public_key)?;
+        let controller = attempt
+            .peer
+            .as_mut()
+            .context("native_issuer_controller_missing")?;
         let key = (
             controller.data().process,
             controller.data().start_ticks,
@@ -1995,12 +2312,28 @@ fn backup_observe(
         )?;
         // Exactly THIS Bind packet carries the Controller's kernel PIDFD and
         // the two Job anchors. The normal enrollment receiver remains strict.
-        let (packet, mut anchors) = channel.receive_backup_anchors(
-            controller,
+        channel.receive_backup_anchors_into(
+            attempt,
             &job_code,
             original,
             &costs.hashes(Subject::Requester),
         )?;
+        let packet = attempt
+            .backup_packet
+            .take()
+            .context("native_issuer_backup_packet_missing")?;
+        let controller = attempt
+            .peer
+            .as_mut()
+            .context("native_issuer_controller_missing")?;
+        let current = attempt
+            .current
+            .as_mut()
+            .context("native_issuer_snapshot_missing")?;
+        let anchors = attempt
+            .anchors
+            .as_mut()
+            .context("native_issuer_anchors_missing")?;
         let Packet::BackupObserveBind {
             request,
             challenge: answered,

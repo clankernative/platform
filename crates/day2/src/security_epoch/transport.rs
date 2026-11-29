@@ -77,6 +77,7 @@ pub(super) enum Route<'a> {
     EpochCommit,
     ScheduledBackupRootCommit,
     ScheduledBackupRootRead,
+    ScheduledBackupAttemptCommit,
 }
 
 // Admission telemetry classifies the actual provider request, not a role
@@ -109,7 +110,8 @@ fn admission_kind(route: &Route<'_>) -> Option<Work> {
         | Route::EpochRollback
         | Route::EpochCommit
         | Route::ScheduledBackupRootCommit
-        | Route::ScheduledBackupRootRead => None,
+        | Route::ScheduledBackupRootRead
+        | Route::ScheduledBackupAttemptCommit => None,
     }
 }
 
@@ -401,7 +403,8 @@ impl NativeHttp {
             | Route::EpochRollback
             | Route::EpochCommit
             | Route::ScheduledBackupRootCommit
-            | Route::ScheduledBackupRootRead => {
+            | Route::ScheduledBackupRootRead
+            | Route::ScheduledBackupAttemptCommit => {
                 let operation = match route {
                     Route::EpochRead | Route::ScheduledBackupRootRead => "batchGet",
                     Route::EpochRollback => "rollback",
@@ -531,9 +534,9 @@ impl NativeHttp {
 // 2xx must not be relabelled as 200 by its consuming metadata codec.
 fn response_status_accepted(route: &Route<'_>, status: reqwest::StatusCode) -> bool {
     match route {
-        Route::ScheduledBackupRootCommit | Route::ScheduledBackupRootRead => {
-            status == reqwest::StatusCode::OK
-        }
+        Route::ScheduledBackupRootCommit
+        | Route::ScheduledBackupRootRead
+        | Route::ScheduledBackupAttemptCommit => status == reqwest::StatusCode::OK,
         _ => status.is_success(),
     }
 }
@@ -577,9 +580,9 @@ mod tests {
         }
         let expected: syn::Block = syn::parse_quote!({
             match route {
-                Route::ScheduledBackupRootCommit | Route::ScheduledBackupRootRead => {
-                    status == reqwest::StatusCode::OK
-                }
+                Route::ScheduledBackupRootCommit
+                | Route::ScheduledBackupRootRead
+                | Route::ScheduledBackupAttemptCommit => status == reqwest::StatusCode::OK,
                 _ => status.is_success(),
             }
         });
@@ -607,6 +610,7 @@ mod tests {
             for route in [
                 Route::ScheduledBackupRootCommit,
                 Route::ScheduledBackupRootRead,
+                Route::ScheduledBackupAttemptCommit,
             ] {
                 let body = response_status_accepted(&route, status).then_some(ack.as_slice());
                 assert_eq!(body.is_some(), status == reqwest::StatusCode::OK);
@@ -637,14 +641,72 @@ mod tests {
                 "response.status().is_success()",
             ),
             ("status == reqwest::StatusCode::OK", "status.is_success()"),
-            (
-                "Route::ScheduledBackupRootCommit | Route::ScheduledBackupRootRead => {",
-                "Route::EpochCommit | Route::ScheduledBackupRootRead => {",
-            ),
         ] {
             assert_eq!(source.matches(old).count(), 1);
             assert!(!root_status_wiring(&source.replacen(old, new, 1)));
         }
+        // Preserve the original root-route bypass oracle on the actual
+        // three-route match arm, without depending on formatter line breaks.
+        let mut route_mutant = syn::parse_file(source).unwrap();
+        let mut route_targets = 0;
+        for item in &mut route_mutant.items {
+            let syn::Item::Fn(function) = item else {
+                continue;
+            };
+            if function.sig.ident != "response_status_accepted" {
+                continue;
+            }
+            let [syn::Stmt::Expr(syn::Expr::Match(matched), None)] =
+                function.block.stmts.as_mut_slice()
+            else {
+                panic!("actual status match missing")
+            };
+            for arm in &mut matched.arms {
+                let syn::Pat::Or(patterns) = &mut arm.pat else {
+                    continue;
+                };
+                for pattern in &mut patterns.cases {
+                    let syn::Pat::Path(path) = pattern else {
+                        continue;
+                    };
+                    if let Some(name) = path.path.segments.last_mut()
+                        && name.ident == "ScheduledBackupRootCommit"
+                    {
+                        route_targets += 1;
+                        name.ident = syn::Ident::new("EpochCommit", name.ident.span());
+                    }
+                }
+            }
+        }
+        assert_eq!(route_targets, 1);
+        assert!(!root_status_wiring(
+            &route_mutant.to_token_stream().to_string()
+        ));
+        let mut parsed = syn::parse_file(source).unwrap();
+        let mut changed = 0;
+        for item in &mut parsed.items {
+            if let syn::Item::Fn(f) = item
+                && f.sig.ident == "response_status_accepted"
+            {
+                let syn::Stmt::Expr(syn::Expr::Match(branches), None) = &mut f.block.stmts[0]
+                else {
+                    panic!("actual status match")
+                };
+                branches.arms[0].pat = syn::parse_quote!(
+                    Route::EpochCommit
+                        | Route::ScheduledBackupRootRead
+                        | Route::ScheduledBackupAttemptCommit
+                );
+                changed += 1;
+            }
+        }
+        assert_eq!(changed, 1);
+        assert!(!root_status_wiring(&parsed.to_token_stream().to_string()));
+        assert_eq!(
+            http.address(&Route::ScheduledBackupAttemptCommit).unwrap(),
+            http.address(&Route::EpochCommit).unwrap()
+        );
+        assert!(admission_kind(&Route::ScheduledBackupAttemptCommit).is_none());
     }
 
     #[test]

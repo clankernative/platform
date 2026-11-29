@@ -8,7 +8,6 @@ use super::issuer_costs::HashCosts;
 use super::peer_idle::{IdleRequest, PeerChannel};
 use super::{RestoredCurrentPeerPort, RestoredPeerSource, RestoredPeerTail};
 use crate::security_epoch::native_clock::NativeAcquisition;
-use crate::security_epoch::native_enrollment::process::backup_anchor::ForwardedJobAnchors;
 use crate::security_epoch::native_enrollment::{
     process::MessageProcess,
     protocol::{self, MAX_PACKET, Packet},
@@ -25,6 +24,7 @@ use std::{fs::File, io::IoSliceMut, marker::PhantomData, rc::Rc};
 
 mod protected_restore;
 mod scheduled_backup;
+pub(super) use scheduled_backup::{AdmittedScheduledBackupRequest, ScheduledBackupSocketResource};
 mod serving;
 mod storage;
 pub(super) use protected_restore::{
@@ -545,44 +545,10 @@ impl Channel {
         acquisition: &mut NativeAcquisition,
         costs: &HashCosts,
     ) -> Result<(Packet, MessageProcess)> {
-        self.receive_selected(ExpectedCode::Exact(expected_code), acquisition, costs)
-    }
-
-    pub(super) fn receive_role(
-        &mut self,
-        policy: &super::policy::EnrollmentPolicy,
-        acquisition: &mut NativeAcquisition,
-        costs: &HashCosts,
-    ) -> Result<(Packet, MessageProcess)> {
-        self.receive_selected(ExpectedCode::Role(policy), acquisition, costs)
-    }
-
-    fn receive_selected(
-        &mut self,
-        selection: ExpectedCode<'_>,
-        acquisition: &mut NativeAcquisition,
-        costs: &HashCosts,
-    ) -> Result<(Packet, MessageProcess)> {
+        // Ordinary exact-code behavior is unchanged; role selection belongs
+        // only to the fixed issuer attempt below.
         let result = (|| {
             let (packet, received) = self.receive_kernel(acquisition)?;
-            let expected_code = match selection {
-                ExpectedCode::Exact(code) => code,
-                ExpectedCode::Role(policy) => {
-                    let role = match &packet {
-                        Packet::StageHello { role, .. } => *role,
-                        Packet::FreezeHello { .. }
-                        | Packet::BackupObserveHello { .. }
-                        | Packet::RestorePrepareHello { .. }
-                        | Packet::RestoreFinishHello { .. }
-                        | Packet::RestoreRoleHello { .. } => super::NativeRole::EpochController,
-                        Packet::RestoreAppHello { .. } | Packet::RestoreAppConfirmHello { .. } => {
-                            super::NativeRole::AppHost
-                        }
-                        _ => anyhow::bail!("native_enrollment_role_order"),
-                    };
-                    policy.code(role)
-                }
-            };
             let process = MessageProcess::receive(received, expected_code, acquisition, costs)?;
             acquisition.remaining()?;
             self.packet_delivered(packet.frame(), acquisition)?;
@@ -593,6 +559,52 @@ impl Channel {
             acquisition.refuse();
         }
         result
+    }
+
+    pub(super) fn receive_role_into(
+        &mut self,
+        policy: &super::policy::EnrollmentPolicy,
+        attempt: &mut super::service::IssuerConnectionAttempt,
+        acquisition: &mut NativeAcquisition,
+        costs: &HashCosts,
+    ) -> Result<()> {
+        let requested = (|| {
+            attempt.begin_hello(&self.socket, acquisition)?;
+            ensure!(!self.refused.get(), "native_enrollment_channel_refused");
+            let mut bytes = [0_u8; MAX_PACKET];
+            acquisition.remaining()?;
+            self.begin_packet(Direction::Receive, None, acquisition)?;
+            // The pinned receiver may return Io after consumption. One wait,
+            // one receive: every error is terminal, including AGAIN/INTR.
+            wait(&self.socket, PollFlags::IN, acquisition)?;
+            acquisition.remaining()?;
+            let received =
+                net::recv_pidfd_packet(&self.socket, &mut [IoSliceMut::new(&mut bytes)])?;
+            let count = received.bytes;
+            attempt.retain_hello(received);
+            let frame = attempt.admit_received_hello(
+                &bytes[..count],
+                policy,
+                &self.socket,
+                acquisition,
+                costs,
+            )?;
+            acquisition.remaining()?;
+            self.packet_delivered(frame, acquisition)?;
+            Ok(())
+        })();
+        if requested.is_err() {
+            self.refuse();
+            acquisition.refuse();
+        }
+        requested
+    }
+
+    pub(super) fn post_issuer_resource(&self) -> Result<()> {
+        ensure!(!self.refused.get(), "native_enrollment_channel_refused");
+        // Terminal publication already completed the transcript. Keep the
+        // retained descriptor/profile; do not add a post-grant peer-HUP wait.
+        require_idle_socket_profile(&self.socket)
     }
 
     pub(super) fn receive_issuer(
@@ -620,44 +632,37 @@ impl Channel {
     /// The only rights-bearing enrollment step. The old strict receive path
     /// is unchanged and still rejects all SCM_RIGHTS. Arity is selected here,
     /// never by an untrusted payload or a general caller option.
-    pub(super) fn receive_backup_anchors(
+    pub(super) fn receive_backup_anchors_into(
         &mut self,
-        controller: &mut MessageProcess,
+        attempt: &mut super::service::IssuerConnectionAttempt,
         code: &Digest,
         acquisition: &mut NativeAcquisition,
         costs: &HashCosts,
-    ) -> Result<(Packet, ForwardedJobAnchors)> {
+    ) -> Result<()> {
         let requested = (|| {
+            attempt.begin_backup(&self.socket, acquisition)?;
             ensure!(!self.refused.get(), "native_enrollment_channel_refused");
             let mut bytes = [0_u8; MAX_PACKET];
             acquisition.remaining()?;
             self.begin_packet(Direction::Receive, None, acquisition)?;
-            let received = loop {
-                acquisition.remaining()?;
-                match net::recv_pidfd_rights_packet(
-                    &self.socket,
-                    &mut [IoSliceMut::new(&mut bytes)],
-                    net::PidfdRightsCount::Two,
-                ) {
-                    Ok(packet) => break packet,
-                    Err(RecvPidfdError::Io(Errno::AGAIN)) => {
-                        self.transport(Transport::WouldBlock, PollFlags::IN, acquisition)?
-                    }
-                    Err(RecvPidfdError::Io(Errno::INTR)) => {
-                        self.transport(Transport::Interrupted, PollFlags::IN, acquisition)?
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            };
-            let packet = protocol::decode(&bytes[..received.packet.bytes])?;
-            ensure!(
-                matches!(packet, Packet::BackupObserveBind { .. }),
-                "native_backup_observation_order"
-            );
-            let anchors =
-                ForwardedJobAnchors::receive(received, controller, code, acquisition, costs)?;
-            self.packet_delivered(packet.frame(), acquisition)?;
-            Ok((packet, anchors))
+            wait(&self.socket, PollFlags::IN, acquisition)?;
+            acquisition.remaining()?;
+            let received = net::recv_pidfd_rights_packet(
+                &self.socket,
+                &mut [IoSliceMut::new(&mut bytes)],
+                net::PidfdRightsCount::Two,
+            )?;
+            let count = received.packet.bytes;
+            attempt.retain_backup(received);
+            let frame = attempt.admit_received_backup(
+                &bytes[..count],
+                code,
+                &self.socket,
+                acquisition,
+                costs,
+            )?;
+            self.packet_delivered(frame, acquisition)?;
+            Ok(())
         })();
         if requested.is_err() {
             self.refuse();
@@ -725,11 +730,6 @@ fn idle_open(socket: &File) -> Result<()> {
         "native_peer_idle_channel_closed"
     );
     Ok(())
-}
-
-enum ExpectedCode<'a> {
-    Exact(&'a Digest),
-    Role(&'a super::policy::EnrollmentPolicy),
 }
 
 pub(super) struct Listener {

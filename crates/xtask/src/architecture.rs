@@ -287,10 +287,10 @@ fn sql_control_core_pin(source: &str) -> Option<&'static str> {
         // path, Connection getter or callback. Exact bytes, never a module-name
         // exemption; each revision requires independent source review.
         "crates/day2/src/security_epoch/native_backup.rs" => {
-            Some("sha256:c929c50545ccf59a029f4ab8e253724a3cb1db0cbd31754859602c5de20417cd")
+            Some("sha256:b029fa3d65429ad9fac78f23e2ca43c47cef0db2e99e7e44ffa9ae87b2243fb9")
         }
         "crates/day2/src/security_epoch/native_backup/standalone.rs" => {
-            Some("sha256:ac1ccd77a14f32b0f04fff9497a2f0263fcbc7cb2d4eb107a3af9f386b0a49f9")
+            Some("sha256:2114c7cb6218116ef4e7b59dba7c85457a95cc58423deb42a4889f76a02d7da3")
         }
         // Closed control construction only, not the large accounting module.
         "crates/day2/src/budget/atomic_control.rs" => {
@@ -364,11 +364,21 @@ fn sql_control_function_reviewed(source: &str, digest: &str) -> bool {
             "crates/day2/src/release_binding.rs",
             "sha256:903a5c5da43e15b2f1edb2fc6ee33f3c55aeeffd14fc535dc361f8cd6fa346e6",
         ),
-        // The sole permanent hook initializer takes an OWNED &mut Connection;
-        // callbacks receive only shared borrows and cannot call it on theirs.
+        // Exact fixed setup wrappers and the common permanent hook initializer
+        // take OWNED &mut Connection; borrowed SQL callbacks have only shared
+        // borrows. Ordinary busy2s and native busy0 are selected before common
+        // SQL, never by a caller callback or a general configuration flag.
         (
             "crates/day2/src/store.rs",
-            "sha256:225e881e7720016ca18026b2fca5777f244f099e11f3a566c699b912e21f7f69",
+            "sha256:bdf4bc21757eefcf3df4a80014f5bf064d409055f97362980bf9e080fce09c13",
+        ),
+        (
+            "crates/day2/src/store.rs",
+            "sha256:fdf32b7b7e202e94456705bb4329b4ade0d7b2c44c38d6837cc33f02f33d4b3e",
+        ),
+        (
+            "crates/day2/src/store.rs",
+            "sha256:d19abb4732f17293c85a016e4b1990222fafc26090c9cc56b77a023b557bcf32",
         ),
         // Immutable memory-image DATA only: current acquisition checks and
         // memory/path/attached-db/image bounds precede serialize and copying.
@@ -8993,11 +9003,9 @@ mod tests {
         // Frozen positive fixture for the exact reviewed function. The normal
         // inventory independently compares actual production function tokens;
         // this fixture cannot approve a changed production implementation.
-        let function: syn::ItemFn = syn::parse_str(r#"
-            /// The same bounded SQLite execution settings apply to an owned fresh memory
-            /// database. Configuring a connection supplies no storage or epoch authority.
-            pub(crate) fn configure_connection(connection: &mut ::rusqlite::Connection) -> Result<()> {
-                connection.busy_timeout(Duration::from_secs(2))?;
+        let function: syn::ItemFn = syn::parse_str(
+            r#"
+            fn configure_sqlite_common(connection: &mut ::rusqlite::Connection) -> Result<()> {
                 connection.pragma_update(None, "foreign_keys", true)?;
                 connection.pragma_update(None, "synchronous", "FULL")?;
                 connection.pragma_update(None, "trusted_schema", false)?;
@@ -9011,7 +9019,9 @@ mod tests {
                 )?;
                 Ok(())
             }
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         let source = "crates/day2/src/store.rs";
         let digest = day2::digest(function.to_token_stream().to_string().as_bytes());
         assert!(
@@ -9041,6 +9051,53 @@ mod tests {
             "crates/day2/src/impostor.rs",
             &digest
         ));
+    }
+
+    #[test]
+    fn sql_callback_controls_pin_both_busy_wrappers_and_the_common_hook_without_copy_or_rename() {
+        let source = "crates/day2/src/store.rs";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let bytes = read_regular(&root.join(source), MAX_SOURCE_BYTES).unwrap();
+        let syntax = syn::parse_file(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        for name in [
+            "configure_connection",
+            "configure_connection_no_wait",
+            "configure_sqlite_common",
+        ] {
+            let functions = syntax
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Fn(function) if function.sig.ident == name => Some(function),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(functions.len(), 1);
+            let function = functions[0];
+            let digest = day2::digest(function.to_token_stream().to_string().as_bytes());
+            assert!(sql_control_function_reviewed(source, &digest));
+            let refused = |path, function: &syn::ItemFn| {
+                let mut checker = SqlCallbackControls {
+                    source: path,
+                    admitted_function: false,
+                    function: None,
+                    errors: BTreeSet::new(),
+                };
+                checker.visit_item_fn(function);
+                !checker.errors.is_empty()
+            };
+            assert!(!refused(source, function));
+            assert!(refused("crates/day2/src/impostor.rs", function));
+            let mut renamed = function.clone();
+            renamed.sig.ident = syn::parse_quote!(not_reviewed);
+            assert!(refused(source, &renamed));
+            let mut setter = function.clone();
+            setter
+                .block
+                .stmts
+                .push(syn::parse_quote!(connection.authorizer(None);));
+            assert!(refused(source, &setter));
+        }
     }
 
     #[test]

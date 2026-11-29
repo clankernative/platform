@@ -182,7 +182,7 @@ fn a_busy_private_destination_refuses_without_retry_or_reuse() -> Result<()> {
         destination.tree.path().join("app.sqlite"),
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    held.busy_timeout(Duration::ZERO)?;
+    held.busy_timeout(std::time::Duration::ZERO)?;
     held.execute_batch("BEGIN EXCLUSIVE")?;
     let failed = match destination.start(content()?) {
         Err(_) => true,

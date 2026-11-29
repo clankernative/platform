@@ -60,6 +60,7 @@ pub(super) fn intent(minute: u8, revision: u8) -> Intent {
         },
         transport: Transport {
             controller: digest("controller"),
+            issuer: digest("issuer-cohort"),
             connection: digest("connection"),
             requester_nonce: digest("requester-nonce"),
             controller_nonce: digest("controller-nonce"),
@@ -106,6 +107,11 @@ fn stable_domain_never_keys_on_disk_nonce_generation_epoch_key_or_job() -> Resul
     for generation in 0..12 {
         assert!(spent.append_data(&intent(0, generation)).is_err());
     }
+    let mut rotated = intent(0, 0);
+    rotated.transport.issuer = digest("different whole certificate generation");
+    rotated.transport.connection = digest("new endpoint commitment for that generation");
+    assert_ne!(rotated.commitment_data()?, intent(0, 0).commitment_data()?);
+    assert!(spent.append_data(&rotated).is_err());
     assert!(spent.append_data(&intent(1, 0)).is_ok());
     other = first.clone();
     other.cron_job_uid = "00000000-0000-0000-0000-000000000009"

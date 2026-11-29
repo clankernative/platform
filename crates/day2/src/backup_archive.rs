@@ -62,6 +62,70 @@ impl Manifest {
     }
 }
 
+/// Historical selection DATA only. This cannot admit a native role or restore.
+pub fn has_security_selection(instance: &Instance, app: &str) -> bool {
+    instance.apps.get(app).is_some_and(|binding| {
+        !binding.credential_families.is_empty() || !binding.oauth_connections.is_empty()
+    }) || instance
+        .credential_runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.apps.keys().any(|name| name.as_str() == app))
+        || instance
+            .oauth_runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.apps.keys().any(|name| name.as_str() == app))
+        || instance.control.as_ref().is_some_and(|control| {
+            control
+                .security_epochs
+                .values()
+                .any(|store| store.scope.app.as_str() == app)
+        })
+}
+
+/// Historical catalogs keep immutable selector validation meaningful. No live
+/// epoch/key proof is stored in the backup, and restore does not admit these
+/// selectors as its current resource selection.
+pub fn historical_projection(
+    mut instance: Instance,
+    app: &str,
+    binding: crate::artifact::AppBinding,
+) -> Instance {
+    let security = has_security_selection(&instance, app);
+    instance.branding = None;
+    instance.apps = BTreeMap::from([(app.to_owned(), binding)]);
+    if !security {
+        instance.control = None;
+        instance.resources = None;
+        instance.security_shell = None;
+        instance.oauth_shell_transport = None;
+        instance.oauth_clients = None;
+        instance.oauth_runtime = None;
+        instance.credential_runtime = None;
+        return instance;
+    }
+    if let Some(control) = &mut instance.control {
+        // A backup preserves selector history, never an executable initial
+        // bootstrap intent for an existing or restored app database.
+        control.security_bootstraps.clear();
+        control.apps.retain(|name, _| name.as_str() == app);
+        control
+            .sources
+            .retain(|name, _| control.apps.values().any(|binding| binding.source == *name));
+        control
+            .security_epochs
+            .retain(|_, store| store.scope.app.as_str() == app);
+    }
+    instance.oauth_runtime = instance.oauth_runtime.take().map(|mut catalog| {
+        catalog.apps.retain(|name, _| name.as_str() == app);
+        catalog
+    });
+    instance.credential_runtime = instance.credential_runtime.take().and_then(|mut catalog| {
+        catalog.apps.retain(|name, _| name.as_str() == app);
+        (!catalog.apps.is_empty()).then_some(catalog)
+    });
+    instance
+}
+
 /// Validate the same actual SQLite snapshot and admitted artifact against its
 /// manifest. Callers remain responsible for the complete graph and exact file
 /// bytes. Success is historical consistency, never native execution authority.

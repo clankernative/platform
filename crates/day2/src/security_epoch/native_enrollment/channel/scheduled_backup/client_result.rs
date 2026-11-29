@@ -7,7 +7,22 @@ pub(super) fn settle(
     socket: std::thread::Result<Result<()>>,
     clock: std::thread::Result<Result<()>>,
 ) -> Result<()> {
-    for result in [requested, socket, clock] {
+    settle_all([requested, socket, clock])
+}
+
+pub(super) fn settle_offer(
+    requested: std::thread::Result<Result<()>>,
+    socket: std::thread::Result<Result<()>>,
+    packet: std::thread::Result<Result<()>>,
+    clock: std::thread::Result<Result<()>>,
+) -> Result<()> {
+    settle_all([requested, socket, packet, clock])
+}
+
+// Only already-evaluated fixed callsite arrays enter this DATA helper. It
+// cannot execute a callback, inspect a resource, or produce native authority.
+fn settle_all<const N: usize>(results: [std::thread::Result<Result<()>>; N]) -> Result<()> {
+    for result in results {
         match result {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(result) => result?,
@@ -28,6 +43,48 @@ mod tests {
         }
     }
     impl std::error::Error for Primary {}
+
+    #[test]
+    fn actual_offer_join_preserves_each_first_error_after_all_four_results_exist() {
+        for failed in 0..4 {
+            let primary = anyhow::Error::new(Primary);
+            let pointer = std::ptr::from_ref(primary.downcast_ref::<Primary>().unwrap());
+            let mut results = [Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))];
+            results[failed] = Ok(Err(primary));
+            if failed < 3 {
+                results[3] = Err(Box::new(7_usize) as Box<dyn std::any::Any + Send>);
+            }
+            let [requested, socket, packet, clock] = results;
+            let error = settle_offer(requested, socket, packet, clock).unwrap_err();
+            assert_eq!(
+                std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()),
+                pointer
+            );
+        }
+        settle_offer(Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))).unwrap();
+    }
+
+    #[test]
+    fn actual_offer_join_keeps_the_actual_first_unwind_without_post_promotion() {
+        for failed in 0..4 {
+            let marker = Box::new(failed);
+            let pointer = std::ptr::from_ref(&*marker);
+            let mut results = [Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))];
+            results[failed] = Err(marker as Box<dyn std::any::Any + Send>);
+            if failed < 3 {
+                results[3] = Ok(Err(anyhow::Error::new(Primary)));
+            }
+            let [requested, socket, packet, clock] = results;
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                settle_offer(requested, socket, packet, clock)
+            }))
+            .unwrap_err();
+            assert_eq!(
+                std::ptr::from_ref(panic.downcast_ref::<usize>().unwrap()),
+                pointer
+            );
+        }
+    }
 
     #[test]
     fn actual_result_join_preserves_the_first_typed_error_without_formatting() {

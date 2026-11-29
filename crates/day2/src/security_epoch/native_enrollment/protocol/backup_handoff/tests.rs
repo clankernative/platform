@@ -319,15 +319,12 @@ fn bounded_fixed_codec_rejects_duplicate_unknown_sequence_and_noncanonical_envel
 -> Result<()> {
     let f = fixture()?;
     let records = [
-        PacketData::Pending {
-            pending: f.pending.clone(),
-        },
         PacketData::Comparison {
             comparison: f.comparison.clone(),
         },
         PacketData::Ack { ack: f.ack()? },
     ];
-    for (packet, exact_bytes) in records.into_iter().zip([874, 583, 380]) {
+    for (packet, exact_bytes) in records.into_iter().zip([583, 380]) {
         let bytes = packet.encode_data()?;
         assert!(decode_data(&bytes)? == packet);
         assert_eq!(bytes.len(), exact_bytes);
@@ -346,7 +343,6 @@ fn bounded_fixed_codec_rejects_duplicate_unknown_sequence_and_noncanonical_envel
         changed["kind"] = json!("unsupported");
         assert!(decode_data(&serde_json::to_vec(&changed)?).is_err());
         for pointer in match packet {
-            PacketData::Pending { .. } => &["/pending", "/pending/data"][..],
             PacketData::Comparison { .. } => &["/comparison", "/comparison/data"][..],
             PacketData::Ack { .. } => &["/ack"][..],
         } {
@@ -358,32 +354,131 @@ fn bounded_fixed_codec_rejects_duplicate_unknown_sequence_and_noncanonical_envel
             assert!(decode_data(&serde_json::to_vec(&changed)?).is_err());
         }
     }
-    let packet = PacketData::Pending {
-        pending: f.pending.clone(),
+    assert!(decode_data(br#"{"kind":"pending","pending":{}}"#).is_err());
+    assert!(decode_data(&[]).is_err());
+    assert!(decode_data(&vec![b' '; MAX_DATA_BYTES + 1]).is_err());
+    assert!(decode_data(b"[]").is_err());
+    assert!(decode_data(b"{\"kind\":\"ack\"}").is_err());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::security_epoch) fn pending_fixture_data() -> Result<SignedPendingData> {
+    // Synthetic signed comparison DATA only, never a native owner/supplier.
+    Ok(fixture()?.pending)
+}
+
+fn image_frame_fixture_data() -> [u8; IMAGE_BYTES] {
+    let mut image = [0; IMAGE_BYTES];
+    image[..16].copy_from_slice(b"DAY2BACKUPIMAGE\0");
+    image[16] = 1;
+    image[17] = 1;
+    image[32..64].fill(17);
+    image[64..72].copy_from_slice(&4096u64.to_le_bytes());
+    image[72..80].copy_from_slice(&3u64.to_le_bytes());
+    image[80..88].copy_from_slice(&7u64.to_le_bytes());
+    image
+}
+
+fn changed_capture_body(packet: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut changed = packet[..CAPTURE_PREFIX_BYTES].to_vec();
+    changed[112..116].copy_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
+    changed.extend_from_slice(body);
+    changed
+}
+
+#[test]
+fn capture_packet_codec_keeps_exact_pending_and_image_and_rejects_each_old_or_foreign_shape()
+-> Result<()> {
+    let f = fixture()?;
+    let image = image_frame_fixture_data();
+    let packet = encode_capture_data(&f.pending, &image)?;
+    let decoded = decode_capture_data(&packet)?;
+    assert!(decoded.pending == f.pending);
+    assert_eq!(decoded.image, image);
+    assert_eq!(
+        packet.len(),
+        CAPTURE_PREFIX_BYTES + serde_json::to_vec(&f.pending)?.len()
+    );
+    assert!(packet.len() <= MAX_CAPTURE_BYTES);
+    let original: Value = serde_json::from_slice(&packet[CAPTURE_PREFIX_BYTES..])?;
+    for pointer in ["", "/data"] {
+        let mut changed = original.clone();
+        *changed.pointer_mut(pointer).unwrap() = json!([]);
+        assert!(
+            decode_capture_data(&changed_capture_body(
+                &packet,
+                &serde_json::to_vec(&changed)?
+            ))
+            .is_err()
+        );
+        let mut changed = original.clone();
+        changed.pointer_mut(pointer).unwrap()["extra"] =
+            json!("SYNTHETIC_FOREIGN_VALUE_NEVER_FORMAT");
+        let error = decode_capture_data(&changed_capture_body(
+            &packet,
+            &serde_json::to_vec(&changed)?,
+        ))
+        .err()
+        .unwrap();
+        assert!(!error.to_string().contains("SYNTHETIC_FOREIGN_VALUE"));
     }
-    .encode_data()?;
-    let text = String::from_utf8(packet)?;
-    assert_eq!(text.matches("\"policy\":").count(), 1);
+    let text = String::from_utf8(packet[CAPTURE_PREFIX_BYTES..].to_vec())?;
     let duplicate = text.replacen("\"policy\":", "\"policy\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"policy\":", 1);
-    assert!(decode_data(duplicate.as_bytes()).is_err());
-    let mut changed: Value = serde_json::from_str(&text)?;
+    assert_ne!(duplicate, text);
+    assert!(decode_capture_data(&changed_capture_body(&packet, duplicate.as_bytes())).is_err());
     let mut trailing_bits = f.pending.data.envelope.0.clone();
     trailing_bits.pop();
     trailing_bits.push('B');
     for invalid in [
-        "".to_owned(),
+        String::new(),
         "A".repeat(490),
         "A".repeat(492),
         format!("{}=", f.pending.data.envelope.0),
         trailing_bits,
         "+".repeat(491),
     ] {
-        changed["pending"]["data"]["envelope"] = json!(invalid);
-        assert!(decode_data(&serde_json::to_vec(&changed)?).is_err());
+        let mut changed = original.clone();
+        changed["data"]["envelope"] = json!(invalid);
+        assert!(
+            decode_capture_data(&changed_capture_body(
+                &packet,
+                &serde_json::to_vec(&changed)?
+            ))
+            .is_err()
+        );
     }
-    assert!(decode_data(&[]).is_err());
-    assert!(decode_data(&vec![b' '; MAX_DATA_BYTES + 1]).is_err());
-    assert!(decode_data(b"[]").is_err());
-    assert!(decode_data(b"{\"kind\":\"ack\"}").is_err());
+    assert!(decode_capture_data(&serde_json::to_vec(&f.pending)?).is_err());
+    assert!(decode_capture_data(&image).is_err());
+    assert!(decode_data(&packet).is_err());
+    Ok(())
+}
+
+#[test]
+fn capture_packet_binary_bound_order_reserved_flags_lengths_and_no_tail_are_closed() -> Result<()> {
+    let f = fixture()?;
+    let image = image_frame_fixture_data();
+    let packet = encode_capture_data(&f.pending, &image)?;
+    for cut in 0..CAPTURE_PREFIX_BYTES {
+        assert!(decode_capture_data(&packet[..cut]).is_err());
+    }
+    for index in (0..16).chain([32, 33, 34, 47, 104, 111, 112, 115]) {
+        let mut changed = packet.clone();
+        changed[index] ^= 0x80;
+        assert!(
+            decode_capture_data(&changed).is_err(),
+            "fixed capture byte {index}"
+        );
+    }
+    let mut changed = packet.clone();
+    changed[80..88].fill(0);
+    assert!(decode_capture_data(&changed).is_err());
+    let mut changed = packet.clone();
+    changed.push(0);
+    assert!(decode_capture_data(&changed).is_err());
+    assert!(decode_capture_data(&vec![0; MAX_CAPTURE_BYTES + 1]).is_err());
+    let mut changed = f.pending.clone();
+    changed.data.controller_key = "X".repeat(MAX_DATA_BYTES + 1);
+    assert!(encode_capture_data(&changed, &image).is_err());
     Ok(())
 }

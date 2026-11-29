@@ -28,6 +28,10 @@ struct Record {
 struct Ledger {
     closed: Cell<bool>,
     issuance_sealed: Cell<bool>,
+    // A resource-local denial, distinct from restore's terminal seal. It stays
+    // installed after failure or abandonment; elapsed time and Drop cannot
+    // reopen issuance while a capture or consumer might still be outstanding.
+    backup_exclusion: RefCell<Option<Rc<BackupExclusionRecord>>>,
     // Sticky negative debt: unsupported escaped authority is never inferred
     // complete from response publication, elapsed time, cancellation or death.
     unfenced_authority: Cell<bool>,
@@ -46,6 +50,7 @@ impl ResponseRights {
             ledger: Rc::new(Ledger {
                 closed: Cell::new(false),
                 issuance_sealed: Cell::new(false),
+                backup_exclusion: RefCell::new(None),
                 unfenced_authority: Cell::new(false),
                 records: RefCell::new(Vec::new()),
             }),
@@ -119,6 +124,7 @@ impl ResponseRights {
             !self.ledger.closed.get() && !self.ledger.issuance_sealed.get(),
             "response_rights_owner_closed"
         );
+        require_no_backup_exclusion(&self.ledger)?;
         let mut records = self.ledger.records.try_borrow_mut()?;
         // Only a real known terminal transition can free a slot. Unknown,
         // abandoned and still-preparing records are never pruned or expired.
@@ -157,8 +163,112 @@ fn mark_unfenced(ledger: &Ledger) -> Result<()> {
         !ledger.closed.get() && !ledger.issuance_sealed.get(),
         "native_authority_issuance_closed"
     );
+    require_no_backup_exclusion(ledger)?;
     ledger.unfenced_authority.set(true);
     Ok(())
+}
+
+fn require_no_backup_exclusion(ledger: &Ledger) -> Result<()> {
+    ensure!(
+        ledger.backup_exclusion.try_borrow()?.is_none(),
+        "native_backup_issuance_excluded"
+    );
+    Ok(())
+}
+
+struct BackupExclusionRecord {
+    refused: Cell<bool>,
+}
+
+/// A borrow of this actual installed App's negative issuance gate, not a
+/// source, Current, writer exclusion or backup permission. In particular it
+/// cannot be made from a fresh/uninstalled or substituted ledger, scope DATA
+/// or a completion page. Empty counts alone are not authority.
+///
+/// There is deliberately no release API yet. The later native driver must
+/// prove source/Connection closure, independent posts and authenticated final
+/// completion before removing only this gate. Unknown or abandoned work stays
+/// denied; the shared operation-lock OFD has a separate, longer lifetime.
+pub(crate) struct AppBackupExclusion<'owner> {
+    rights: &'owner mut ResponseRights,
+    record: Rc<BackupExclusionRecord>,
+}
+
+impl ResponseRights {
+    pub(super) fn borrow_backup_exclusion(
+        &mut self,
+        scope: &AuthorityScope,
+    ) -> Result<AppBackupExclusion<'_>> {
+        ISSUANCE.with(|entries| {
+            let entries = entries.try_borrow()?;
+            let installed = entries
+                .get(&scope_key(scope))
+                .and_then(Weak::upgrade)
+                .context("native_authority_cohort_missing")?;
+            ensure!(
+                Rc::ptr_eq(&installed, &self.ledger) && !installed.closed.get(),
+                "native_authority_cohort_substituted"
+            );
+            Ok::<_, anyhow::Error>(())
+        })?;
+        let record = Rc::new(BackupExclusionRecord {
+            refused: Cell::new(false),
+        });
+        {
+            let mut slot = self.ledger.backup_exclusion.try_borrow_mut()?;
+            ensure!(slot.is_none(), "native_backup_exclusion_already_installed");
+            // Install BEFORE observing outstanding rights or unfenced debt.
+            // A refusal from that observation leaves this exact denial intact.
+            *slot = Some(record.clone());
+        }
+        let mut exclusion = AppBackupExclusion {
+            rights: self,
+            record,
+        };
+        exclusion.check_drained()?;
+        Ok(exclusion)
+    }
+}
+
+impl AppBackupExclusion<'_> {
+    pub(crate) fn check_drained(&mut self) -> Result<()> {
+        let checked = (|| {
+            let ledger = &self.rights.ledger;
+            let slot = ledger.backup_exclusion.try_borrow()?;
+            ensure!(
+                slot.as_ref()
+                    .is_some_and(|record| Rc::ptr_eq(record, &self.record))
+                    && !self.record.refused.get()
+                    && !ledger.closed.get()
+                    && !ledger.issuance_sealed.get()
+                    && !ledger.unfenced_authority.get(),
+                "native_backup_exclusion_refused"
+            );
+            ensure!(
+                ledger
+                    .records
+                    .try_borrow()?
+                    .iter()
+                    .all(|record| record.state.get() == State::Complete),
+                "native_backup_response_rights_outstanding"
+            );
+            Ok(())
+        })();
+        if checked.is_err() {
+            self.refuse();
+        }
+        checked
+    }
+
+    pub(crate) fn refuse(&mut self) {
+        self.record.refused.set(true);
+    }
+}
+
+impl Drop for AppBackupExclusion<'_> {
+    fn drop(&mut self) {
+        self.refuse();
+    }
 }
 
 // Negative registration only. Actual SQL/native authorization is still
@@ -416,6 +526,7 @@ const _: () = {
     closed!(ResponseTickets);
     closed!(Terminal);
     closed!(AppAuthorityStop<'static>);
+    closed!(AppBackupExclusion<'static>);
 };
 
 #[cfg(test)]
@@ -753,6 +864,174 @@ mod tests {
             environment: "test".to_owned().try_into().unwrap(),
             app: app.to_owned().try_into().unwrap(),
         }
+    }
+
+    #[test]
+    fn backup_exclusion_blocks_both_real_issuance_routes_before_provider_work() -> Result<()> {
+        let scope = stop_scope("backup-both-routes");
+        let mut actual = ResponseRights::new();
+        actual.install_issuance(&scope)?;
+        let ledger = actual.ledger.clone();
+        let mut hold = actual.borrow_backup_exclusion(&scope)?;
+        assert!(hold.rights.register(&ResponseIdentity::new()).is_err());
+        assert!(record_unfenced(&scope).is_err());
+        assert!(mark_unfenced(&ledger).is_err());
+        assert!(!ledger.unfenced_authority.get());
+        hold.check_drained()?;
+        drop(hold);
+        assert!(actual.register(&ResponseIdentity::new()).is_err());
+        assert!(record_unfenced(&scope).is_err());
+        assert!(
+            ledger
+                .backup_exclusion
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .refused
+                .get()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn backup_exclusion_arms_before_outstanding_observation_and_does_not_adopt_completion()
+    -> Result<()> {
+        let scope = stop_scope("backup-outstanding");
+        let (mut actual, response, tickets) = fixture();
+        actual.install_issuance(&scope)?;
+        assert!(actual.borrow_backup_exclusion(&scope).is_err());
+        let original = actual
+            .ledger
+            .backup_exclusion
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert!(original.refused.get());
+        // A real terminal for the older ticket is still not this capture's
+        // source close, native post or authenticated final completion.
+        tickets.prepare_native(&response, &actual)?.complete();
+        assert!(states(&actual) == [State::Complete]);
+        assert!(actual.borrow_backup_exclusion(&scope).is_err());
+        assert!(Rc::ptr_eq(
+            actual.ledger.backup_exclusion.borrow().as_ref().unwrap(),
+            &original,
+        ));
+        assert!(actual.register(&ResponseIdentity::new()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn backup_exclusion_accepts_actual_completed_tickets_without_reopening_issuance() -> Result<()>
+    {
+        let scope = stop_scope("backup-complete-before-hold");
+        let (mut actual, response, tickets) = fixture();
+        actual.install_issuance(&scope)?;
+        tickets.prepare_native(&response, &actual)?.complete();
+        assert!(states(&actual) == [State::Complete]);
+        let mut hold = actual.borrow_backup_exclusion(&scope)?;
+        hold.check_drained()?;
+        // Keep the real completed record. Neither pruning it nor an empty
+        // substitute ledger is necessary to lend this negative gate.
+        assert!(states(hold.rights) == [State::Complete]);
+        assert!(hold.rights.register(&ResponseIdentity::new()).is_err());
+        assert!(record_unfenced(&scope).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn backup_exclusion_refuses_unknown_tickets_without_erasing_their_debt() -> Result<()> {
+        let scope = stop_scope("backup-unknown");
+        let mut actual = ResponseRights::new();
+        actual.install_issuance(&scope)?;
+        drop(actual.register(&ResponseIdentity::new())?);
+        assert!(states(&actual) == [State::Unknown]);
+        assert!(actual.borrow_backup_exclusion(&scope).is_err());
+        assert!(states(&actual) == [State::Unknown]);
+        assert!(record_unfenced(&scope).is_err());
+        assert!(actual.borrow_backup_exclusion(&scope).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn backup_exclusion_cannot_replace_a_hold_or_use_a_foreign_installed_owner() -> Result<()> {
+        let scope = stop_scope("backup-same-owner");
+        let mut actual = ResponseRights::new();
+        actual.install_issuance(&scope)?;
+        let mut replacement = ResponseRights::new();
+        assert!(replacement.borrow_backup_exclusion(&scope).is_err());
+        assert!(replacement.ledger.backup_exclusion.borrow().is_none());
+        let hold = actual.borrow_backup_exclusion(&scope)?;
+        let original = hold.record.clone();
+        assert!(hold.rights.borrow_backup_exclusion(&scope).is_err());
+        assert!(Rc::ptr_eq(
+            hold.rights
+                .ledger
+                .backup_exclusion
+                .borrow()
+                .as_ref()
+                .unwrap(),
+            &original,
+        ));
+        drop(hold);
+        assert!(actual.borrow_backup_exclusion(&scope).is_err());
+        assert!(replacement.install_issuance(&scope).is_err());
+        let missing = stop_scope("backup-missing-owner");
+        assert!(replacement.borrow_backup_exclusion(&missing).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn backup_exclusion_never_clears_permanent_seal_closed_or_unfenced_refusal() -> Result<()> {
+        for (app, refusal) in [
+            ("backup-sealed", 0),
+            ("backup-unfenced", 1),
+            ("backup-closed", 2),
+        ] {
+            let scope = stop_scope(app);
+            let mut actual = ResponseRights::new();
+            actual.install_issuance(&scope)?;
+            if refusal == 0 {
+                actual.seal_issuance()?;
+            } else if refusal == 1 {
+                record_unfenced(&scope)?;
+            } else {
+                actual.ledger.closed.set(true);
+            }
+            assert!(actual.borrow_backup_exclusion(&scope).is_err());
+            assert_eq!(actual.ledger.issuance_sealed.get(), refusal == 0);
+            assert_eq!(actual.ledger.unfenced_authority.get(), refusal == 1);
+            assert_eq!(actual.ledger.closed.get(), refusal == 2);
+            assert!(actual.register(&ResponseIdentity::new()).is_err());
+            assert!(record_unfenced(&scope).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn backup_exclusion_abandonment_or_panic_cannot_reopen_the_same_cohort() -> Result<()> {
+        let scope = stop_scope("backup-panic");
+        let mut actual = ResponseRights::new();
+        actual.install_issuance(&scope)?;
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _hold = actual.borrow_backup_exclusion(&scope).unwrap();
+            panic!("fixture capture abandoned");
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            actual
+                .ledger
+                .backup_exclusion
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .refused
+                .get()
+        );
+        assert!(actual.register(&ResponseIdentity::new()).is_err());
+        assert!(record_unfenced(&scope).is_err());
+        assert!(actual.borrow_backup_exclusion(&scope).is_err());
+        Ok(())
     }
 
     #[test]

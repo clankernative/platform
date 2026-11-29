@@ -77,14 +77,20 @@ enum DispositionData {
 /// retain its genuine authenticated action and permanent uncertainty discipline.
 /// In particular an absent remote row after an ambiguous create is NOT proof
 /// that a new turn may be authorized. No rehydration/resume API exists here.
-pub(super) struct CreateTurn {
+pub(in crate::security_epoch) struct CreateTurn {
     name: String,
     record: AttemptRecord,
     disposition: DispositionData,
 }
 
 impl CreateTurn {
-    pub(super) fn new_data(selected: &EpochStore, intent: Intent) -> Result<Self> {
+    pub(in crate::security_epoch) fn new_data(
+        selected: &EpochStore,
+        frozen_intent: &[u8],
+    ) -> Result<Self> {
+        // The native driver must supply this exact canonical intent from its
+        // retained admitted requester. This remains DATA, never a dispatch seal.
+        let intent = Intent::decode_data(frozen_intent)?;
         intent.require_selection_data(selected)?;
         let name = document_name_data(selected, &intent.slot)?;
         let record = AttemptRecord::new_data(intent)?;
@@ -101,7 +107,7 @@ impl CreateTurn {
 
     /// Encodes once; the actual writer must independently authorize and guard
     /// dispatch. No key/generation/recipient can be replaced after this point.
-    pub(super) fn submit_data(&mut self) -> Result<Value> {
+    pub(in crate::security_epoch) fn submit_data(&mut self) -> Result<Value> {
         let before = std::mem::replace(&mut self.disposition, DispositionData::Unknown);
         ensure!(before == DispositionData::Fresh, "backup_attempt_spent");
         let payload = serde_json::to_string(&self.record)?;
@@ -119,7 +125,11 @@ impl CreateTurn {
 
     /// An acknowledgement is comparison DATA, never source permission. Unknown,
     /// malformed, non-success or duplicate outcomes permanently poison this turn.
-    pub(super) fn observe_commit_data(&mut self, status: u16, bytes: &[u8]) -> Result<UpdateTime> {
+    pub(in crate::security_epoch) fn observe_commit_data(
+        &mut self,
+        status: u16,
+        bytes: &[u8],
+    ) -> Result<UpdateTime> {
         let before = std::mem::replace(&mut self.disposition, DispositionData::Unknown);
         ensure!(
             before == DispositionData::MayHaveBeenSent,
@@ -130,8 +140,40 @@ impl CreateTurn {
         Ok(updated)
     }
 
-    pub(super) fn lose_result_data(&mut self) {
+    pub(in crate::security_epoch) fn lose_result_data(&mut self) {
         self.disposition = DispositionData::Unknown;
+    }
+
+    /// Exact immutable comparison under the native driver's retained seal.
+    /// A matching digest supplies no native requester or permission.
+    pub(in crate::security_epoch) fn require_intent_data(
+        &mut self,
+        frozen_intent: &[u8],
+    ) -> Result<()> {
+        let checked = (|| {
+            ensure!(
+                self.disposition != DispositionData::Unknown,
+                "backup_attempt_spent"
+            );
+            let intent = Intent::decode_data(frozen_intent)?;
+            ensure!(
+                self.record.intent == intent,
+                "backup_attempt_intent_changed"
+            );
+            Ok(())
+        })();
+        if checked.is_err() {
+            self.lose_result_data();
+        }
+        checked
+    }
+
+    pub(in crate::security_epoch) fn require_created_data(&self) -> Result<()> {
+        ensure!(
+            self.disposition == DispositionData::Created,
+            "backup_attempt_creation_unknown"
+        );
+        Ok(())
     }
 }
 

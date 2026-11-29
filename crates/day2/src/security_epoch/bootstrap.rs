@@ -24,7 +24,16 @@ use day2_capabilities::{
 use std::{cell::RefCell, rc::Rc};
 
 mod scheduled_backup;
-pub(in crate::security_epoch) use scheduled_backup::RootBirthWritePermit;
+pub(in crate::security_epoch) use scheduled_backup::{
+    AppBackupSourceObservation, ControllerBackupSourceLoan, ScheduledBackupSourceGuards,
+};
+pub(in crate::security_epoch) use scheduled_backup::{
+    FrozenBackupAttemptData, KnownScheduledBackupRoot, RootAttemptWritePermit,
+    settle_scheduled_backup_posts,
+};
+pub(in crate::security_epoch) use scheduled_backup::{
+    RootBirthWritePermit, ScheduledBackupSourcePostLoan, ScheduledBackupSourcePrepareLoan,
+};
 mod admin_read;
 pub(in crate::security_epoch) use admin_read::{
     PendingControllerCurrentInstallation, RestoreInstalledOutputLoan,

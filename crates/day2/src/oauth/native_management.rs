@@ -36,7 +36,7 @@ pub(crate) use consumer_context::{
     NativeConsumerAffinity, NativeConsumerContext, NativeRequestFinalContext,
 };
 use response::RuntimeRequest;
-pub(crate) use response_tickets::AppAuthorityStop;
+pub(crate) use response_tickets::{AppAuthorityStop, AppBackupExclusion};
 
 /// Presentation/correlation DATA from the same installed Shell selection.
 /// This cannot lend a stage, admit an administrator or reconstruct a command.
@@ -147,6 +147,7 @@ struct Owners {
 }
 
 struct InitialOwner {
+    backup_runtime: std::cell::OnceCell<std::sync::Weak<crate::store::Runtime>>,
     role: Role,
     storage: AppStorage,
     // Across a human wait only the admitted DATA courier and native peer
@@ -411,6 +412,7 @@ pub(super) fn install(selections: &[NativeSelection], kind: NativeRole) -> Resul
                     selection.scope().app.as_str().into(),
                     Owners {
                         source: OwnerSource::Initial(InitialOwner {
+                            backup_runtime: std::cell::OnceCell::new(),
                             role: Role::new(role),
                             storage,
                             protected_restore: std::cell::OnceCell::new(),
@@ -2321,6 +2323,189 @@ pub(crate) fn record_unfenced_runtime(runtime: &crate::store::Runtime) -> Result
         response_tickets::record_unfenced(&sql_runtime_scope(runtime)?)?;
     }
     Ok(())
+}
+
+/// Identity constraint only: install() precedes Runtime birth. Bind after the
+/// final app_receiver mutation, before Host publication, on the actual native
+/// initial startup path. A missing/dead binding is never repaired at backup.
+pub(crate) fn bind_initial_backup_runtime(
+    runtime: &std::sync::Arc<crate::store::Runtime>,
+) -> Result<()> {
+    ensure!(
+        runtime.uses_native_storage(),
+        "native_backup_runtime_required"
+    );
+    let scope = sql_runtime_scope(runtime)?;
+    OWNERS.with(|owners| {
+        let mut owners = owners.try_borrow_mut()?;
+        let owners = owners
+            .get_mut(scope.app.as_str())
+            .context("native App executor missing")?;
+        let selected = owners.kind == NativeRole::AppHost && owners.selection.scope() == &scope;
+        if !selected {
+            owners.refuse();
+            anyhow::bail!("native_backup_runtime_selection_changed");
+        }
+        let OwnerSource::Initial(initial) = &mut owners.source else {
+            owners.refuse();
+            anyhow::bail!("native_backup_initial_owner_required");
+        };
+        let checked = (|| {
+            ensure!(
+                matches!(initial.storage, AppStorage::Participant(_)),
+                "native_backup_active_app_required"
+            );
+            bind_backup_runtime_identity(&initial.backup_runtime, runtime)
+        })();
+        if checked.is_err() {
+            initial.storage.refuse();
+        }
+        checked
+    })
+}
+
+fn bind_backup_runtime_identity(
+    saved: &std::cell::OnceCell<std::sync::Weak<crate::store::Runtime>>,
+    runtime: &std::sync::Arc<crate::store::Runtime>,
+) -> Result<()> {
+    saved
+        .set(std::sync::Arc::downgrade(runtime))
+        .map_err(|_| anyhow::anyhow!("native_backup_runtime_already_bound"))
+}
+
+fn check_backup_runtime_identity(
+    saved: &std::cell::OnceCell<std::sync::Weak<crate::store::Runtime>>,
+    runtime: &crate::store::Runtime,
+) -> Result<()> {
+    let saved = saved
+        .get()
+        .and_then(std::sync::Weak::upgrade)
+        .context("native_backup_runtime_binding_missing_or_dead")?;
+    ensure!(
+        std::ptr::eq(std::sync::Arc::as_ptr(&saved), runtime),
+        "native_backup_runtime_substituted"
+    );
+    Ok(())
+}
+
+/// Only a nonconsuming hint at the verified final owner-loop safepoint. A
+/// parked registry borrow is not quiescence and cannot be stolen or renewed.
+pub(crate) fn backup_source_pending(runtime: &crate::store::Runtime) -> Result<bool> {
+    if !runtime.uses_native_storage() {
+        return Ok(false);
+    }
+    if !ACTIVE_REQUEST.with(|slot| slot.try_borrow().map(|slot| slot.is_none()))? {
+        return Ok(false);
+    }
+    let scope = sql_runtime_scope(runtime)?;
+    OWNERS.with(|owners| {
+        let Ok(mut owners) = owners.try_borrow_mut() else {
+            return Ok(false);
+        };
+        let owners = owners
+            .get_mut(scope.app.as_str())
+            .context("native App executor missing")?;
+        if owners.kind != NativeRole::AppHost || owners.selection.scope() != &scope {
+            return Ok(false);
+        }
+        let OwnerSource::Initial(initial) = &mut owners.source else {
+            return Ok(false);
+        };
+        check_backup_runtime_identity(&initial.backup_runtime, runtime)?;
+        let AppStorage::Participant(storage) = &mut initial.storage else {
+            return Ok(false);
+        };
+        storage.backup_source_pending()
+    })
+}
+
+/// Fixed source endpoint. No human/response context, callback or caller-chosen
+/// request can turn this negative App hold into native backup authorization.
+/// The accepting Source and source-stop suppliers remain explicitly closed.
+pub(crate) fn await_controller_backup_source(
+    runtime: &crate::store::Runtime,
+) -> Result<std::convert::Infallible> {
+    ensure!(
+        runtime.uses_native_storage(),
+        "native_backup_runtime_required"
+    );
+    ensure!(
+        ACTIVE_REQUEST.with(|slot| slot.try_borrow().map(|slot| slot.is_none()))?,
+        "native_backup_source_standalone_required"
+    );
+    let scope = sql_runtime_scope(runtime)?;
+    OWNERS.with(|owners| {
+        let mut owners = owners.try_borrow_mut()?;
+        let owners = owners
+            .get_mut(scope.app.as_str())
+            .context("native App executor missing")?;
+        ensure!(
+            owners.kind == NativeRole::AppHost && owners.selection.scope() == &scope,
+            "native_backup_source_selection_changed"
+        );
+        let OwnerSource::Initial(initial) = &mut owners.source else {
+            anyhow::bail!("native_backup_initial_owner_required");
+        };
+        // Foreign identity is rejected before mutating the rightful installed
+        // owner. Missing/dead bindings stay closed and are never repaired.
+        check_backup_runtime_identity(&initial.backup_runtime, runtime)?;
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut role = initial.role.try_borrow_mut()?;
+            // Capture BEFORE any peer readiness wait; it never renews the
+            // independent Controller or scheduled requester's original.
+            let mut stage = role.begin_current_stage()?;
+            stage.check_for(&scope, NativeRole::AppHost)?;
+            let AppStorage::Participant(storage) = &mut initial.storage else {
+                anyhow::bail!("native_backup_active_app_required");
+            };
+            let mut hold = owners.response_rights.borrow_backup_exclusion(&scope)?;
+            // The installed denial precedes notification/wait and all cohort
+            // observations. It has no disposal API; failures stay denied.
+            let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                storage.backup_source(&mut stage, &mut hold)
+            }));
+            let storage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                storage.check_backup_source_attempt(&mut stage, &mut hold)
+            }));
+            let hold_post =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.check_drained()));
+            let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                stage.check_for(&scope, NativeRole::AppHost)
+            }));
+            let post = backup_source_posts([storage_post, hold_post, native_post]);
+            storage.refuse_backup_source(&mut stage, &mut hold);
+            match source {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(Err(error)) => Err(error),
+                Ok(Ok(impossible)) => {
+                    match post {
+                        Err(panic) => std::panic::resume_unwind(panic),
+                        Ok(result) => result?,
+                    }
+                    match impossible {}
+                }
+            }
+        }));
+        initial.storage.refuse();
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    })
+}
+
+// Every actual post has already executed before selection. This closed DATA
+// leaf retains the first actual panic/error without formatting foreign data.
+fn backup_source_posts(
+    posts: [std::thread::Result<Result<()>>; 3],
+) -> std::thread::Result<Result<()>> {
+    let mut primary = Ok(Ok(()));
+    for post in posts {
+        if matches!(&primary, Ok(Ok(()))) {
+            primary = post;
+        }
+    }
+    primary
 }
 
 /// Closed App endpoint for the corresponding Controller admin loan. No
@@ -7035,5 +7220,135 @@ pub(crate) mod fixtures {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod backup_runtime_identity_tests {
+    use super::*;
+    use quote::ToTokens;
+
+    #[test]
+    fn actual_runtime_binding_refuses_missing_dead_substituted_and_rebound_identity() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let (runtime, _, _) = crate::oauth::admission::tests::management_fixture(directory.path())?;
+        let distinct = std::sync::Arc::new(runtime.clone());
+        let runtime = std::sync::Arc::new(runtime);
+        assert_eq!(runtime.scope(), distinct.scope());
+        assert_eq!(runtime.db(), distinct.db());
+        let saved = std::cell::OnceCell::new();
+        assert!(check_backup_runtime_identity(&saved, &runtime).is_err());
+        bind_backup_runtime_identity(&saved, &runtime)?;
+        check_backup_runtime_identity(&saved, &runtime)?;
+        let same = std::sync::Arc::clone(&runtime);
+        check_backup_runtime_identity(&saved, &same)?;
+        assert!(check_backup_runtime_identity(&saved, &distinct).is_err());
+        assert!(bind_backup_runtime_identity(&saved, &distinct).is_err());
+        check_backup_runtime_identity(&saved, &runtime)?;
+        assert!(check_backup_runtime_identity(&saved, &distinct).is_err());
+        drop(same);
+        drop(runtime);
+        assert!(saved.get().unwrap().upgrade().is_none());
+        assert!(check_backup_runtime_identity(&saved, &distinct).is_err());
+        assert!(bind_backup_runtime_identity(&saved, &distinct).is_err());
+        Ok(())
+    }
+
+    fn method(source: &str, owner: &str, name: &str) -> syn::ImplItemFn {
+        let parsed = syn::parse_file(source).unwrap();
+        let selected = parsed
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Impl(item)
+                    if matches!(&*item.self_ty,syn::Type::Path(p)
+                if p.path.segments.last().is_some_and(|part| part.ident==owner)) =>
+                {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .flat_map(|item| &item.items)
+            .filter_map(|item| match item {
+                syn::ImplItem::Fn(item) if item.sig.ident == name => Some(item.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(selected.len(), 1);
+        selected[0].clone()
+    }
+
+    fn startup_binding(source: &str) -> bool {
+        let actual = method(source, "NativeAppStartup", "prepare");
+        let normalized = actual.block.to_token_stream().to_string();
+        let bound: syn::Stmt = syn::parse_quote!(if native_initial {
+            crate::oauth::native_management::bind_initial_backup_runtime(&runtime)?;
+        });
+        let bound = bound.to_token_stream().to_string();
+        let Some(bind) = normalized.find(&bound) else {
+            return false;
+        };
+        let Some(receiver) = normalized.find("app_receiver (& mut runtime , & providers)") else {
+            return false;
+        };
+        let Some(host) = normalized.find("LocalServer :: bind_edge_listener") else {
+            return false;
+        };
+        receiver < bind
+            && bind < host
+            && normalized.matches("bind_initial_backup_runtime").count() == 1
+    }
+
+    #[test]
+    fn actual_final_startup_binds_only_after_receiver_before_host_and_cannot_first_use_bind() {
+        let source = include_str!("../deployment.rs");
+        assert!(startup_binding(source));
+        for (old, new) in [
+            (
+                "bind_initial_backup_runtime(&runtime)?;",
+                "Ok::<(),anyhow::Error>(())?;",
+            ),
+            (
+                "if native_initial {\n                // app_receiver",
+                "if false {\n                // app_receiver",
+            ),
+        ] {
+            assert_eq!(source.matches(old).count(), 1);
+            assert!(!startup_binding(&source.replacen(old, new, 1)));
+        }
+        let earlier = source.replacen("            if native_initial {\n                // app_receiver", "            if false {\n                // app_receiver",1)
+            .replacen("            observed.enter(NativeStartupStep::Receiver);", "            crate::oauth::native_management::bind_initial_backup_runtime(&runtime)?;\n            observed.enter(NativeStartupStep::Receiver);",1);
+        assert!(!startup_binding(&earlier));
+        let endpoint = syn::parse_file(include_str!("native_management.rs"))
+            .unwrap()
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(item) if item.sig.ident == "await_controller_backup_source" => {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .unwrap()
+            .block
+            .to_token_stream()
+            .to_string();
+        assert!(!endpoint.contains("bind_backup_runtime_identity"));
+        assert!(!endpoint.contains("owners . refuse"));
+        assert!(
+            endpoint.find("check_backup_runtime_identity").unwrap()
+                < endpoint.find("let requested").unwrap()
+        );
+        let first = endpoint.find("check_backup_runtime_identity").unwrap();
+        assert!(first < endpoint.find("begin_current_stage").unwrap());
+        assert!(
+            endpoint.find("begin_current_stage").unwrap()
+                < endpoint.find("borrow_backup_exclusion").unwrap()
+        );
+        assert!(
+            endpoint.find("borrow_backup_exclusion").unwrap()
+                < endpoint.find("storage . backup_source").unwrap()
+        );
     }
 }

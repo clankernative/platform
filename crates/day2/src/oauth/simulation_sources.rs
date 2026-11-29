@@ -182,6 +182,7 @@ enum NativeBoundary {
     None,
     Original,
     Http,
+    Management,
 }
 
 impl Guard {
@@ -192,7 +193,7 @@ impl Guard {
         // cleanup; its constructors and the thread namespace stay refused.
         // This does not admit a module alias, arbitrary thread work, entropy, time
         // sampling or provider HTTP outside the controlled effect boundary.
-        if !matches!(self.native, NativeBoundary::None)
+        if matches!(self.native, NativeBoundary::Original | NativeBoundary::Http)
             && matches!(
                 path.as_str(),
                 "std::thread::ThreadId" | "std::thread::current"
@@ -203,7 +204,10 @@ impl Guard {
         if matches!(self.native, NativeBoundary::Http)
             && matches!(
                 path.as_str(),
-                "std::thread::Builder::new" | "std::thread::JoinHandle" | "tokio::time::timeout"
+                "std::thread::Builder::new"
+                    | "std::thread::JoinHandle"
+                    | "tokio::time::timeout"
+                    | "tokio::time::MissedTickBehavior::Skip"
             )
         {
             return;
@@ -292,7 +296,38 @@ impl Guard {
 }
 
 impl<'ast> Visit<'ast> for Guard {
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        // The App backup safepoint uses only this fixed owner-local timer.
+        // Do not admit an interval namespace, alias, different period or work.
+        if matches!(self.native, NativeBoundary::Http) {
+            use quote::ToTokens;
+            let fixed: syn::Expr = syn::parse_quote!(timer(|| tokio::time::interval(
+                std::time::Duration::from_millis(5)
+            )));
+            if call.to_token_stream().to_string() == fixed.to_token_stream().to_string() {
+                return;
+            }
+        }
+        syn::visit::visit_expr_call(self, call);
+    }
+
     fn visit_type_path(&mut self, path: &'ast syn::TypePath) {
+        // Only the inert panic-result type used for independent native posts.
+        // Still visit its arguments: a nested thread handle is NOT admitted.
+        if matches!(self.native, NativeBoundary::Management)
+            && path.qself.is_none()
+            && path
+                .path
+                .segments
+                .iter()
+                .map(|part| part.ident.to_string())
+                .eq(["std", "thread", "Result"].map(String::from))
+        {
+            for segment in &path.path.segments {
+                syn::visit::visit_path_arguments(self, &segment.arguments);
+            }
+            return;
+        }
         // Hyper's Timer trait supplies a deadline of this type. Naming that
         // input type neither samples a clock nor admits an Instant constructor.
         if matches!(self.native, NativeBoundary::Http)
@@ -391,7 +426,11 @@ fn ambient_macro_effects_and_namespace_aliases_cannot_bypass_the_guard() -> Resu
         guard.violations.is_empty(),
         "native test fixtures are not production effects"
     );
-    for boundary in [NativeBoundary::Original, NativeBoundary::Http] {
+    for boundary in [
+        NativeBoundary::Original,
+        NativeBoundary::Http,
+        NativeBoundary::Management,
+    ] {
         for source in [
             "use std::thread as worker; fn f() { worker::sleep(delay); }",
             "fn f() { std::thread::sleep(delay); }",
@@ -413,6 +452,80 @@ fn ambient_macro_effects_and_namespace_aliases_cannot_bypass_the_guard() -> Resu
                 "native owner exception escaped its fixed ports"
             );
         }
+    }
+    let panic_result = "fn posts(primary: std::thread::Result<Result<(), E>>) {}";
+    for boundary in [
+        NativeBoundary::None,
+        NativeBoundary::Original,
+        NativeBoundary::Http,
+        NativeBoundary::Management,
+    ] {
+        let mut guard = Guard {
+            native: boundary,
+            ..Guard::default()
+        };
+        guard.visit_file(&syn::parse_file(panic_result)?);
+        ensure!(
+            guard.violations.is_empty() == matches!(boundary, NativeBoundary::Management),
+            "panic result type escaped its management boundary"
+        );
+    }
+    for source in [
+        "fn f(value: std::thread::Result<std::thread::JoinHandle<()>>) {}",
+        "fn f() { std::thread::Result(work); }",
+        "fn f() { std::thread::current(); }",
+        "use std::thread as threads; fn f() { threads::spawn(work); }",
+    ] {
+        let mut guard = Guard {
+            native: NativeBoundary::Management,
+            ..Guard::default()
+        };
+        guard.visit_file(&syn::parse_file(source)?);
+        ensure!(
+            !guard.violations.is_empty(),
+            "panic result type admitted executable thread work"
+        );
+    }
+    let fixed_timer = "fn f() { let mut backup_ticks = timer(|| tokio::time::interval(std::time::Duration::from_millis(5))); backup_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip); }";
+    for boundary in [
+        NativeBoundary::None,
+        NativeBoundary::Original,
+        NativeBoundary::Http,
+    ] {
+        let mut guard = Guard {
+            native: boundary,
+            ..Guard::default()
+        };
+        guard.visit_file(&syn::parse_file(fixed_timer)?);
+        ensure!(
+            guard.violations.is_empty() == matches!(boundary, NativeBoundary::Http),
+            "fixed backup timer escaped its HTTP owner boundary"
+        );
+    }
+    for changed in [
+        fixed_timer.replace(
+            "timer(|| tokio::time::interval(std::time::Duration::from_millis(5)))",
+            "tokio::time::interval(std::time::Duration::from_millis(5))",
+        ),
+        fixed_timer.replace("from_millis(5)", "from_millis(6)"),
+        fixed_timer.replace(
+            "timer(|| tokio::time::interval",
+            "timer_alias(|| tokio::time::interval",
+        ),
+        fixed_timer.replace(
+            "timer(|| tokio::time::interval(std::time::Duration::from_millis(5)))",
+            "timer(|| { work(); tokio::time::interval(std::time::Duration::from_millis(5)) })",
+        ),
+    ] {
+        let mut guard = Guard {
+            native: NativeBoundary::Http,
+            ..Guard::default()
+        };
+        guard.visit_file(&syn::parse_file(&changed)?);
+        ensure!(
+            !guard.violations.is_empty(),
+            "backup timer boundary was broadened"
+        );
     }
     let retained = "use std::thread::JoinHandle; fn cleanup(thread: JoinHandle<()>) { let _ = thread.join(); }";
     for boundary in [
@@ -538,6 +651,7 @@ fn every_oauth_module_uses_the_controlled_effect_boundary() -> Result<()> {
         let mut guard = Guard {
             native: match name {
                 "native_http.rs" => NativeBoundary::Http,
+                "native_management.rs" => NativeBoundary::Management,
                 "native_original.rs" | "native_http/response_io.rs" => NativeBoundary::Original,
                 _ => NativeBoundary::None,
             },

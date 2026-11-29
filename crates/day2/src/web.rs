@@ -988,6 +988,17 @@ pub(crate) fn native_captured_response_scope(
     crate::oauth::native_management::captured_runtime_response_scope(&host.runtime, sink)
 }
 
+/// The native HTTP owner loop calls only at its concrete idle safepoint. The
+/// hint grants nothing: actual endpoint checks the installed ledger and owns
+/// its same Runtime/original/keeper through the fixed source attempt.
+pub(crate) fn native_backup_control(host: &Host) -> Result<()> {
+    if !crate::oauth::native_management::backup_source_pending(&host.runtime)? {
+        return Ok(());
+    }
+    crate::oauth::native_management::await_controller_backup_source(&host.runtime)
+        .map(|impossible| match impossible {})
+}
+
 pub(crate) async fn native_pump(
     host: Arc<Host>,
     stopped: tokio::sync::watch::Receiver<bool>,

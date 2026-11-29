@@ -16,6 +16,12 @@ pub(super) struct Peer {
 }
 
 impl Peer {
+    /// Negative-only disposal while the actual per-message handles are still
+    /// retained for mandatory posts. No check can restore this fresh grant.
+    pub(super) fn refuse(&mut self) {
+        self.valid = false;
+    }
+
     /// A current grant requires an actual retained anchor AND a new signed
     /// packet with its real kernel sender. An identity/liveness check alone
     /// cannot turn historical grant DATA into this fresh Peer.

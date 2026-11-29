@@ -3799,6 +3799,152 @@ fn admin_read_is_signed_distinct_and_exact_with_a_mandatory_cohort() {
 }
 
 #[test]
+fn backup_source_has_its_own_signed_binding_and_cannot_use_generic_or_admin_acceptance() {
+    // Signed comparison DATA only; no enrolled owner, source loan or keeper.
+    let (_, app, key) = fixture(NativeRole::AppHost);
+    let initial = Digest::new(b"backup retained peer");
+    let ready = Digest::new(b"backup controller ready");
+    let binding = Digest::new(b"backup active-root binding");
+    let action = Digest::new(b"whole retained backup action");
+    let cohort = SqliteCohort::from_identities((9, 10), (9, 11), (9, 12)).unwrap();
+    let request = StoragePeerRequest::ScheduledBackupSource {
+        binding: binding.clone(),
+        cohort: cohort.clone(),
+        action: action.clone(),
+    };
+    assert!(request.purpose() == StoragePeerPurpose::ScheduledBackupSource);
+    assert!(request.backup_source_data().unwrap() == (&cohort, &action));
+    assert!(request.admin_cohort().is_err());
+    assert!(request.admin_action_data().is_err());
+    assert!(
+        StoragePeerRequest::operation(StoragePeerPurpose::ScheduledBackupSource, binding.clone())
+            .is_err()
+    );
+    let make = |request| {
+        signed(
+            &app,
+            &key,
+            Body::CurrentHello {
+                app: Box::new(app.clone()),
+                initial: initial.clone(),
+                sequence: 2,
+                request,
+                nonce: Digest::new(b"backup app nonce"),
+                controller_nonce: ready.clone(),
+            },
+        )
+    };
+    let hello = make(request.clone());
+    let decoded = decode(&serde_json::to_vec(&hello).unwrap()).unwrap();
+    decoded.verify(&app).unwrap();
+    let expected = CurrentExpectation::ScheduledBackupSource {
+        binding: &binding,
+        action: &action,
+    };
+    decoded
+        .current_hello_expected(&initial, 2, &ready, &expected)
+        .unwrap();
+    assert!(decoded.current_hello(&initial, 2, &ready, None).is_err());
+    assert!(
+        decoded
+            .current_hello(&initial, 2, &ready, Some(&request))
+            .is_err()
+    );
+    assert!(
+        decoded
+            .current_hello_expected(
+                &initial,
+                2,
+                &ready,
+                &CurrentExpectation::AdminRead(&binding)
+            )
+            .is_err()
+    );
+    for (other_binding, other_action) in [
+        (Digest::new(b"other root binding"), action.clone()),
+        (binding.clone(), Digest::new(b"other Submit slot or nonces")),
+    ] {
+        assert!(
+            decoded
+                .current_hello_expected(
+                    &initial,
+                    2,
+                    &ready,
+                    &CurrentExpectation::ScheduledBackupSource {
+                        binding: &other_binding,
+                        action: &other_action
+                    }
+                )
+                .is_err()
+        );
+    }
+    for other in [
+        StoragePeerRequest::CurrentServing {
+            binding: binding.clone(),
+        },
+        StoragePeerRequest::BootstrapCreate {
+            binding: binding.clone(),
+        },
+        StoragePeerRequest::BootstrapComplete {
+            binding: binding.clone(),
+        },
+        StoragePeerRequest::AdminRead {
+            binding: binding.clone(),
+            cohort,
+            action: AdminReadAction::Inspect {
+                operation: action.clone(),
+            },
+        },
+    ] {
+        assert!(other.backup_source_data().is_err());
+        // A cross-purpose negative must itself carry a valid stage for that
+        // purpose, not fail an earlier bootstrap/current mismatch.
+        let (_, peer, peer_key) = match other.purpose() {
+            StoragePeerPurpose::BootstrapCreate | StoragePeerPurpose::BootstrapComplete => {
+                bootstrap_fixture(NativeRole::AppHost)
+            }
+            _ => fixture(NativeRole::AppHost),
+        };
+        let other = signed(
+            &peer,
+            &peer_key,
+            Body::CurrentHello {
+                app: Box::new(peer.clone()),
+                initial: initial.clone(),
+                sequence: 2,
+                request: other,
+                nonce: Digest::new(b"backup app nonce"),
+                controller_nonce: ready.clone(),
+            },
+        );
+        other.verify(&peer).unwrap();
+        assert!(
+            other
+                .current_hello_expected(&initial, 2, &ready, &expected)
+                .is_err()
+        );
+    }
+    let wire = serde_json::to_value(&hello).unwrap();
+    for field in ["binding", "cohort", "action", "purpose"] {
+        let mut missing = wire.clone();
+        missing["body"]["request"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(decode(&serde_json::to_vec(&missing).unwrap()).is_err());
+        let raw = serde_json::to_string(&wire).unwrap();
+        let value = serde_json::to_string(&wire["body"]["request"][field]).unwrap();
+        let needle = format!("\"{field}\":{value}");
+        let duplicate = raw.replacen(&needle, &format!("{needle},{needle}"), 1);
+        assert_ne!(raw, duplicate);
+        assert!(decode(duplicate.as_bytes()).is_err());
+    }
+    let mut unknown = wire;
+    unknown["body"]["request"]["extra"] = serde_json::json!(true);
+    assert!(decode(&serde_json::to_vec(&unknown).unwrap()).is_err());
+}
+
+#[test]
 fn authentication_cohort_comparison_rejects_every_app_alias_and_candidate_alias()
 -> anyhow::Result<()> {
     let app = SqliteCohort::from_identities((9, 10), (9, 11), (9, 12))?;
@@ -4144,4 +4290,390 @@ fn freeze_capture_ceiling_uses_both_fresh_requests_after_cold_grants_expire() ->
     wrong_purpose.app.original.purpose = StagePurpose::StorageBootstrap;
     assert!(wrong_purpose.current_deadline_data(now).is_err());
     Ok(())
+}
+
+#[test]
+fn backup_source_cohort_is_map_only_in_both_actual_signed_wire_directions() -> anyhow::Result<()> {
+    let (_, app, app_key) = fixture(NativeRole::AppHost);
+    let (_, controller, controller_key) = fixture(NativeRole::EpochController);
+    let cohort = SqliteCohort::from_identities((9, 10), (9, 11), (9, 12))?;
+    let request = StoragePeerRequest::ScheduledBackupSource {
+        binding: Digest::new(b"actual root binding DATA"),
+        cohort: cohort.clone(),
+        action: Digest::new(b"actual frozen source action DATA"),
+    };
+    let initial = Digest::new(b"same retained initial peer DATA");
+    let app_nonce = Digest::new(b"app source nonce DATA");
+    let controller_nonce = Digest::new(b"controller source nonce DATA");
+    let hello = signed(
+        &app,
+        &app_key,
+        Body::CurrentHello {
+            app: Box::new(app.clone()),
+            initial: initial.clone(),
+            sequence: 2,
+            request: request.clone(),
+            nonce: app_nonce.clone(),
+            controller_nonce: controller_nonce.clone(),
+        },
+    );
+    let offer = signed(
+        &controller,
+        &controller_key,
+        Body::CurrentOffer {
+            controller: Box::new(controller.clone()),
+            exchange: CurrentExchange {
+                initial,
+                sequence: 2,
+                request,
+                app_stage: app.digest()?,
+                controller_stage: controller.digest()?,
+                app_nonce,
+                controller_nonce,
+            },
+        },
+    );
+    let alternate = serde_json::json!([cohort.main, cohort.wal, cohort.shm]);
+    // Prove this is a valid alternate Serde struct representation; the actual
+    // wire decoder must reject it BEFORE it can become signed Source DATA.
+    let decoded: SqliteCohort = serde_json::from_value(alternate.clone())?;
+    assert!(decoded == cohort);
+    decoded.validate()?;
+    for (message, peer, path) in [
+        (hello, &app, "/body/request/cohort"),
+        (offer, &controller, "/body/exchange/request/cohort"),
+    ] {
+        let bytes = serde_json::to_vec(&message)?;
+        decode(&bytes)?.verify(peer)?;
+        let mut value = serde_json::to_value(&message)?;
+        *value.pointer_mut(path).unwrap() = alternate.clone();
+        assert!(decode(&serde_json::to_vec(&value)?).is_err());
+        *value.pointer_mut(path).unwrap() = serde_json::json!({"main":cohort.main,"wal":cohort.wal,"shm":cohort.shm,"unknown":true});
+        assert!(decode(&serde_json::to_vec(&value)?).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn source_begin_ready_is_distinct_current_controller_data_with_exact_saved_selection()
+-> anyhow::Result<()> {
+    use super::super::handshake::{Frame, Protocol, Step};
+    let (_, controller, key) = fixture(NativeRole::EpochController);
+    let initial = Digest::new(b"retained source initial DATA");
+    let binding = Digest::new(b"checked source binding DATA");
+    let action = Digest::new(b"independent frozen source action DATA");
+    let nonce = Digest::new(b"fresh controller source nonce DATA");
+    let make = |peer: &StageStatement,
+                key: &KeyOwner,
+                initial: Digest,
+                sequence,
+                nonce: Digest,
+                binding: Digest,
+                action: Digest| {
+        signed(
+            peer,
+            key,
+            Body::BackupSourceBeginReady {
+                controller: Box::new(peer.clone()),
+                initial,
+                sequence,
+                nonce,
+                binding,
+                action,
+            },
+        )
+    };
+    let message = make(
+        &controller,
+        &key,
+        initial.clone(),
+        3,
+        nonce.clone(),
+        binding.clone(),
+        action.clone(),
+    );
+    let decoded = decode(&serde_json::to_vec(&message)?)?;
+    decoded.verify(&controller)?;
+    let (peer, selected_nonce, selected_action) =
+        decoded.backup_source_begin_data(&initial, 3, &binding)?;
+    assert!(
+        peer.digest()? == controller.digest()?
+            && selected_nonce == &nonce
+            && selected_action == &action
+    );
+    assert!(
+        decoded.body.frame()
+            == Frame {
+                protocol: Protocol::CurrentStorage,
+                step: Step::BeginReady,
+                sequence: Some(3)
+            }
+    );
+    assert!(decoded.body.sender_role() == NativeRole::EpochController);
+    for purpose in [
+        StagePurpose::InitialFirstHolder,
+        StagePurpose::StorageBootstrap,
+        StagePurpose::StorageMetadataObservation,
+    ] {
+        assert!(decoded.body.require_stage_purpose(purpose).is_err());
+    }
+    for wrong in [
+        make(
+            &controller,
+            &key,
+            Digest::new(b"other initial"),
+            3,
+            nonce.clone(),
+            binding.clone(),
+            action.clone(),
+        ),
+        make(
+            &controller,
+            &key,
+            initial.clone(),
+            4,
+            nonce.clone(),
+            binding.clone(),
+            action.clone(),
+        ),
+        make(
+            &controller,
+            &key,
+            initial.clone(),
+            3,
+            nonce.clone(),
+            Digest::new(b"other binding"),
+            action.clone(),
+        ),
+    ] {
+        wrong.verify(&controller)?;
+        assert!(
+            wrong
+                .backup_source_begin_data(&initial, 3, &binding)
+                .is_err()
+        );
+    }
+    // New nonce/action are still merely supplied selection DATA. A later real
+    // source Hello/Offer must echo them and Controller independently matches
+    // its saved action. This projection cannot replace that native boundary.
+    let changed = make(
+        &controller,
+        &key,
+        initial.clone(),
+        3,
+        Digest::new(b"new nonce"),
+        binding.clone(),
+        Digest::new(b"new action"),
+    );
+    changed.verify(&controller)?;
+    let (_, n, a) = changed.backup_source_begin_data(&initial, 3, &binding)?;
+    assert!(n != &nonce && a != &action);
+    let generic = signed(
+        &controller,
+        &key,
+        Body::CurrentBeginReady {
+            controller: Box::new(controller.clone()),
+            initial: initial.clone(),
+            sequence: 3,
+            nonce: nonce.clone(),
+        },
+    );
+    generic.verify(&controller)?;
+    assert!(
+        generic
+            .backup_source_begin_data(&initial, 3, &binding)
+            .is_err()
+    );
+    assert!(decoded.current_hello(&initial, 3, &nonce, None).is_err());
+    let (_, bootstrap, bootstrap_key) = bootstrap_fixture(NativeRole::EpochController);
+    let wrong = make(
+        &bootstrap,
+        &bootstrap_key,
+        initial.clone(),
+        3,
+        nonce.clone(),
+        binding.clone(),
+        action.clone(),
+    );
+    assert!(wrong.verify(&bootstrap).is_err());
+    assert!(
+        wrong
+            .backup_source_begin_data(&initial, 3, &binding)
+            .is_err()
+    );
+    let (_, app, app_key) = fixture(NativeRole::AppHost);
+    let wrong = make(
+        &app,
+        &app_key,
+        initial.clone(),
+        3,
+        nonce.clone(),
+        binding.clone(),
+        action.clone(),
+    );
+    assert!(wrong.verify(&app).is_err());
+    // The original's purpose is checked independently of the signed stage.
+    let mut wrong_original = controller.clone();
+    wrong_original.original.purpose = StagePurpose::StorageBootstrap;
+    let wrong = make(
+        &wrong_original,
+        &key,
+        initial.clone(),
+        3,
+        nonce.clone(),
+        binding.clone(),
+        action.clone(),
+    );
+    assert!(
+        wrong
+            .backup_source_begin_data(&initial, 3, &binding)
+            .is_err()
+    );
+    let (_, mut metadata, metadata_key, issuer) = fixture_with_issuer(NativeRole::EpochController);
+    metadata.stage.data.purpose = StagePurpose::StorageMetadataObservation;
+    metadata.stage.signature = issuer.sign("role-stage", &metadata.stage.data)?;
+    let wrong = make(&metadata, &metadata_key, initial, 3, nonce, binding, action);
+    assert!(wrong.verify(&metadata).is_err());
+    Ok(())
+}
+
+#[test]
+fn source_begin_ready_actual_decoder_rejects_missing_duplicate_unknown_array_and_cross_tag()
+-> anyhow::Result<()> {
+    let (_, controller, key) = fixture(NativeRole::EpochController);
+    let message = signed(
+        &controller,
+        &key,
+        Body::BackupSourceBeginReady {
+            controller: Box::new(controller.clone()),
+            initial: Digest::new(b"initial source DATA"),
+            sequence: 2,
+            nonce: Digest::new(b"nonce source DATA"),
+            binding: Digest::new(b"binding source DATA"),
+            action: Digest::new(b"action source DATA"),
+        },
+    );
+    let value = serde_json::to_value(&message)?;
+    decode(&serde_json::to_vec(&value)?)?.verify(&controller)?;
+    for field in [
+        "controller",
+        "initial",
+        "sequence",
+        "nonce",
+        "binding",
+        "action",
+        "step",
+    ] {
+        let mut missing = value.clone();
+        missing["body"].as_object_mut().unwrap().remove(field);
+        assert!(decode(&serde_json::to_vec(&missing)?).is_err());
+        let raw = serde_json::to_string(&value)?;
+        let needle = format!(
+            "\"{field}\":{}",
+            serde_json::to_string(&value["body"][field])?
+        );
+        assert_eq!(raw.matches(&needle).count(), 1);
+        assert!(
+            decode(
+                raw.replacen(&needle, &format!("{needle},{needle}"), 1)
+                    .as_bytes()
+            )
+            .is_err()
+        );
+    }
+    for (path, bad) in [
+        ("/body", serde_json::json!([])),
+        ("/body/controller", serde_json::json!([])),
+        ("/body/binding", serde_json::json!([])),
+        ("/body/action", serde_json::json!({"digest":"unsupported"})),
+        ("/body/step", serde_json::json!("current_begin_ready")),
+    ] {
+        let mut changed = value.clone();
+        *changed.pointer_mut(path).unwrap() = bad;
+        assert!(decode(&serde_json::to_vec(&changed)?).is_err());
+    }
+    let mut changed = value;
+    changed["body"]["unknown"] = serde_json::json!(true);
+    assert!(decode(&serde_json::to_vec(&changed)?).is_err());
+    Ok(())
+}
+
+#[test]
+fn actual_generic_current_receiver_keeps_only_generic_ready_and_cannot_adopt_source_ready_data() {
+    use quote::ToTokens;
+    use syn::visit::Visit;
+    fn boundary(source: &str) -> syn::ExprMatch {
+        let parsed = syn::parse_file(source).unwrap();
+        let mut functions = Vec::new();
+        for item in parsed.items {
+            if let syn::Item::Impl(item) = item
+                && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|s|s.ident=="PendingAppCurrentPeer"))
+            {
+                for item in item.items {
+                    if let syn::ImplItem::Fn(f) = item
+                        && f.sig.ident == "begin_current"
+                    {
+                        functions.push(f);
+                    }
+                }
+            }
+        }
+        assert_eq!(functions.len(), 1);
+        struct Matches(Vec<syn::ExprMatch>);
+        impl<'ast> Visit<'ast> for Matches {
+            fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
+                if node.expr.to_token_stream().to_string() == "& ready . body" {
+                    self.0.push(node.clone());
+                }
+                syn::visit::visit_expr_match(self, node);
+            }
+        }
+        let mut found = Matches(Vec::new());
+        found.visit_block(&functions[0].block);
+        assert_eq!(found.0.len(), 1);
+        found.0.remove(0)
+    }
+    fn closed(selected: &syn::ExprMatch) -> bool {
+        if selected.arms.len() != 2 {
+            return false;
+        }
+        let syn::Pat::Struct(pattern) = &selected.arms[0].pat else {
+            return false;
+        };
+        pattern.path.to_token_stream().to_string() == "Body :: CurrentBeginReady"
+            && pattern.rest.is_none()
+            && matches!(selected.arms[1].pat, syn::Pat::Wild(_))
+            && selected.arms[1]
+                .body
+                .to_token_stream()
+                .to_string()
+                .contains("anyhow :: bail ! (\"storage_peer_current_begin_ready_changed\")")
+    }
+    let actual = boundary(include_str!("../storage_peer/continuation.rs"));
+    assert!(closed(&actual));
+    let mut changed = actual.clone();
+    changed.arms[0].pat = syn::parse_quote!(Body::BackupSourceBeginReady {
+        controller,
+        initial,
+        sequence: selected,
+        nonce,
+        ..
+    });
+    assert!(!closed(&changed));
+    let mut changed = actual;
+    changed.arms[0].pat = syn::parse_quote!(
+        Body::CurrentBeginReady {
+            controller,
+            initial,
+            sequence: selected,
+            nonce
+        } | Body::BackupSourceBeginReady {
+            controller,
+            initial,
+            sequence: selected,
+            nonce,
+            ..
+        }
+    );
+    assert!(!closed(&changed));
 }

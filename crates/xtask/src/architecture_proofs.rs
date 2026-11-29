@@ -35,15 +35,15 @@ use syn::{
 
 const POLICY: &str = "architecture-proofs.json";
 const MAX_BYTES: usize = 4 * 1024 * 1024;
-// The reviewed registry aggregates owners; candidate requests stay separately bounded.
-const MAX_POLICY_PROOFS: usize = 395;
-// Retained child construction keeps every stage API individually pinned.
-const MAX_REVIEWED_METHODS: usize = 36;
+// Aggregate Source/retention owners stay individually reviewed; candidate requests remain bounded.
+const MAX_POLICY_PROOFS: usize = 430;
+// The retained stage Source operations remain individually pinned within this finite ceiling.
+const MAX_REVIEWED_METHODS: usize = 38;
 const MAX_CANDIDATE_PROOFS: usize = 128;
-const MAX_TRAIT_SOURCES: usize = 64;
+const MAX_TRAIT_SOURCES: usize = 67;
 const MAX_BUFFER_DESTRUCTORS: usize = 128;
 // Global capacity only; every family still needs its exact reviewed graph.
-const MAX_OWNING_CHILDREN: usize = 11;
+const MAX_OWNING_CHILDREN: usize = 14;
 // Closed owning-child families can expose more uses than inherent methods.
 // Every entry remains individually reviewed and compared with the exact AST.
 const MAX_MATERIAL_USES: usize = 128;
@@ -2743,22 +2743,22 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_proof_catalog_has_a_finite_395_entry_budget() -> Result<()> {
+    fn reviewed_proof_catalog_has_a_finite_430_entry_budget() -> Result<()> {
         for count in [
             130, 256, 263, 320, 321, 326, 339, 348, 349, 354, 355, 356, 360, 361, 362, 364, 366,
             367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 382, 384, 385,
-            387, 389, 390, 392, 395,
+            387, 389, 390, 392, 395, 422, 423, 424, 425, 426, 427, 428, 429, 430,
         ] {
             validate_policy(&serde_json::from_value(proof_catalog(count))?)?;
         }
-        for count in [0, 396] {
+        for count in [0, 431] {
             let error = validate_policy(&serde_json::from_value(proof_catalog(count))?)
                 .err()
                 .context("out-of-budget proof catalog admitted")?;
             ensure!(error.to_string() == "proof policy entry budget");
         }
-        let mut duplicate = proof_catalog(395);
-        duplicate["proofs"][394] = duplicate["proofs"][0].clone();
+        let mut duplicate = proof_catalog(430);
+        duplicate["proofs"][429] = duplicate["proofs"][0].clone();
         ensure!(
             validate_policy(&serde_json::from_value(duplicate)?)
                 .err()
@@ -2766,8 +2766,8 @@ mod tests {
                 .to_string()
                 == "duplicate proof policy entry"
         );
-        let mut reordered = proof_catalog(395);
-        reordered["proofs"].as_array_mut().unwrap().swap(393, 394);
+        let mut reordered = proof_catalog(430);
+        reordered["proofs"].as_array_mut().unwrap().swap(428, 429);
         ensure!(
             validate_policy(&serde_json::from_value(reordered)?)
                 .err()
@@ -2782,7 +2782,7 @@ mod tests {
     fn expanded_catalog_enforces_actual_source_after_the_former_limit() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let root = fixture.path().canonicalize()?;
-        let policy = proof_catalog(395);
+        let policy = proof_catalog(430);
         fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
         let source =
             "struct Claim; pub struct Permit { claim: Claim } impl Permit { pub fn send(self) {} }";
@@ -2792,14 +2792,14 @@ mod tests {
             fs::write(&path, source)?;
         }
         check(&root)?;
-        let last = root.join(policy["proofs"][394]["source"].as_str().unwrap());
+        let last = root.join(policy["proofs"][429]["source"].as_str().unwrap());
         fs::write(
             &last,
             format!("{source} impl Permit {{ pub fn raw(&self) {{}} }}"),
         )?;
         let error = check(&root)
             .err()
-            .context("unreviewed API in the 395th source was not enforced")?;
+            .context("unreviewed API in the 430th source was not enforced")?;
         ensure!(format!("{error:#}").contains("unreviewed proof method"));
         Ok(())
     }
@@ -2813,7 +2813,7 @@ mod tests {
         let policy: Policy = day2::json::decode_evidence(bytes)?;
         validate_policy(&policy)?;
         ensure!(
-            policy.proofs.len() == 395,
+            policy.proofs.len() == 430,
             "reviewed repository proof count"
         );
         let mut changed: serde_json::Value = day2::json::decode_evidence(bytes)?;
@@ -4092,8 +4092,8 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_method_catalog_accepts_36_and_refuses_37() -> Result<()> {
-        for count in [32, 33, 35, 36] {
+    fn reviewed_method_catalog_accepts_38_and_refuses_39() -> Result<()> {
+        for count in [32, 33, 35, 36, 37, 38] {
             let (reviewed, source) = method_catalog(count);
             inspect(&reviewed, &syn::parse_file(&source)?.items)?;
             validate_policy(&Policy {
@@ -4103,7 +4103,7 @@ mod tests {
                 buffer_destructors: vec![],
             })?;
         }
-        let (reviewed, _) = method_catalog(37);
+        let (reviewed, _) = method_catalog(39);
         ensure!(
             validate_policy(&Policy {
                 version: 1,
@@ -4115,8 +4115,8 @@ mod tests {
             .to_string()
                 == "proof API budget"
         );
-        let (mut duplicate, _) = method_catalog(36);
-        duplicate.methods[35] = duplicate.methods[34].clone();
+        let (mut duplicate, _) = method_catalog(38);
+        duplicate.methods[37] = duplicate.methods[36].clone();
         ensure!(
             validate_policy(&Policy {
                 version: 1,
@@ -4212,12 +4212,12 @@ mod tests {
         .err()
         .context("overflow material-use catalog accepted")?;
         ensure!(error.to_string() == "proof API budget");
-        // The method list has its separately reviewed 36 capacity; other API lists stay 32.
+        // The method list has its separately reviewed 38 capacity; other API lists stay 32.
         for field in ["methods", "factories", "proof_uses"] {
             let (mut reviewed, _) = material_use_catalog(33);
             match field {
                 "methods" => {
-                    reviewed.methods = (0..37)
+                    reviewed.methods = (0..39)
                         .map(|i| format!("fn method_{i:03}(&self)"))
                         .collect()
                 }
@@ -5165,11 +5165,11 @@ mod tests {
     }
 
     #[test]
-    fn candidate_descriptors_keep_64_source_and_128_destructor_bounds() -> Result<()> {
+    fn candidate_descriptors_keep_67_source_and_128_destructor_bounds() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let root = fixture.path().canonicalize()?;
         let path = root.join("candidate.json");
-        let traits = (0..64).map(|index| serde_json::json!({
+        let traits = (0..67).map(|index| serde_json::json!({
             "source": format!("crates/example/src/assertions_{index}.rs"), "scope": "const", "registration": null
         })).collect::<Vec<_>>();
         let destructors = (0..128)
@@ -5184,13 +5184,13 @@ mod tests {
         validate_candidate(&serde_json::from_value(at_limit.clone())?)?;
         let mut overflow = at_limit.clone();
         overflow["trait_checks"].as_array_mut().context("fixture trait descriptors")?.push(serde_json::json!({
-            "source": "crates/example/src/assertions_64.rs", "scope": "const", "registration": null
+            "source": "crates/example/src/assertions_67.rs", "scope": "const", "registration": null
         }));
         fs::write(&path, serde_json::to_vec(&overflow)?)?;
         ensure!(
             candidate_inventory(&root, &path)
                 .err()
-                .context("65 candidate trait sources accepted")?
+                .context("68 candidate trait sources accepted")?
                 .to_string()
                 == "trait check catalog budget",
             "candidate source bound changed"
@@ -5359,37 +5359,39 @@ mod tests {
     }
 
     #[test]
-    fn production_trait_catalog_admits_exactly_64_reviewed_sources() -> Result<()> {
-        let fixture = tempfile::tempdir()?;
-        let root = fixture.path().canonicalize()?;
-        let policy = trait_catalog_policy(&root, 64)?;
-        fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
-        check(&root)?;
-        ensure!(
-            trait_check_inventory(&root)?.trait_checks.len() == 64,
-            "inventory must retain every admitted assertion source"
-        );
-        // At the capacity boundary each source still has its own exact pin.
-        fs::write(
-            root.join("crates/example/src/assertions_63.rs"),
-            "const _: () = {};",
-        )?;
-        ensure!(
-            check(&root).is_err(),
-            "capacity must not bypass source admission"
-        );
+    fn production_trait_catalog_admits_exactly_67_reviewed_sources() -> Result<()> {
+        for count in [64, 65, 66, 67] {
+            let fixture = tempfile::tempdir()?;
+            let root = fixture.path().canonicalize()?;
+            let policy = trait_catalog_policy(&root, count)?;
+            fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
+            check(&root)?;
+            ensure!(
+                trait_check_inventory(&root)?.trait_checks.len() == count,
+                "inventory must retain every admitted assertion source"
+            );
+            // At the capacity boundary each source still has its own exact pin.
+            fs::write(
+                root.join(format!("crates/example/src/assertions_{}.rs", count - 1)),
+                "const _: () = {};",
+            )?;
+            ensure!(
+                check(&root).is_err(),
+                "capacity must not bypass source admission"
+            );
+        }
         Ok(())
     }
 
     #[test]
-    fn production_trait_catalog_rejects_65_reviewed_sources() -> Result<()> {
+    fn production_trait_catalog_rejects_68_reviewed_sources() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let root = fixture.path().canonicalize()?;
-        let policy = trait_catalog_policy(&root, 65)?;
+        let policy = trait_catalog_policy(&root, 68)?;
         fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
         ensure!(
             check(&root).unwrap_err().to_string() == "trait check catalog budget",
-            "the 65th otherwise valid assertion source must exceed admission capacity"
+            "the 68th otherwise valid assertion source must exceed admission capacity"
         );
         ensure!(
             trait_check_inventory(&root)
@@ -5408,16 +5410,16 @@ mod tests {
         for case in ["missing", "drift", "conditional", "duplicate"] {
             let fixture = tempfile::tempdir()?;
             let root = fixture.path().canonicalize()?;
-            let mut policy = trait_catalog_policy(&root, 64)?;
+            let mut policy = trait_catalog_policy(&root, 67)?;
             let sources = policy["trait_checks"]
                 .as_array_mut()
                 .context("fixture sources")?;
             let selected = sources
                 .iter()
-                .position(|source| source["source"] == "crates/example/src/assertions_63.rs")
+                .position(|source| source["source"] == "crates/example/src/assertions_66.rs")
                 .context("late source")?;
             ensure!(selected > 32);
-            let path = root.join("crates/example/src/assertions_63.rs");
+            let path = root.join("crates/example/src/assertions_66.rs");
             match case {
                 "missing" => fs::remove_file(&path)?,
                 "drift" => fs::write(
@@ -5741,9 +5743,23 @@ mod owning_children_tests {
     }
 
     #[test]
-    fn reviewed_child_source_family_accepts_eleven_and_refuses_twelve() -> Result<()> {
+    fn reviewed_child_source_family_keeps_old_sizes_and_accepts_fourteen_but_refuses_fifteen()
+    -> Result<()> {
         let owner = "crates/example/src/proofs.rs";
-        let mut children = (0..11)
+        for count in [11, 12, 13, 14] {
+            let mut children = (0..count)
+                .map(|index| {
+                    child(
+                        &format!("crates/example/src/proofs/child{index}.rs"),
+                        owner,
+                        &format!("child{index}"),
+                    )
+                })
+                .collect::<Vec<_>>();
+            children.sort_by(|a, b| a.source.cmp(&b.source));
+            validate_owning_children(owner, &children)?;
+        }
+        let mut children = (0..15)
             .map(|index| {
                 child(
                     &format!("crates/example/src/proofs/child{index}.rs"),
@@ -5753,19 +5769,19 @@ mod owning_children_tests {
             })
             .collect::<Vec<_>>();
         children.sort_by(|a, b| a.source.cmp(&b.source));
-        validate_owning_children(owner, &children)?;
-        children.push(child(
-            "crates/example/src/proofs/child11.rs",
-            owner,
-            "child11",
-        ));
-        children.sort_by(|a, b| a.source.cmp(&b.source));
         ensure!(
             validate_owning_children(owner, &children)
                 .unwrap_err()
                 .to_string()
                 .contains("owning child catalog budget")
         );
+        // The boundary remains closed to duplicate/unsorted source families.
+        children.pop();
+        let mut duplicate = children.clone();
+        duplicate[13] = duplicate[0].clone();
+        ensure!(validate_owning_children(owner, &duplicate).is_err());
+        children.swap(12, 13);
+        ensure!(validate_owning_children(owner, &children).is_err());
         Ok(())
     }
 

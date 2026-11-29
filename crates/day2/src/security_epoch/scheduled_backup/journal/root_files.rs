@@ -94,6 +94,40 @@ impl PendingRootFiles {
         super::birth::BirthTurn::new_data(selection, self.image.binding.clone())
     }
 
+    /// Exclude only THIS actual retained issuer journal from the application
+    /// archive. The native caller supplies its same source parent and scope;
+    /// names, parsed bytes or this mechanical result grant no Source authority.
+    pub(in crate::security_epoch) fn check_source_inventory(
+        &mut self,
+        source_parent: &File,
+        scope: &day2_capabilities::security_epoch::AuthorityScope,
+        operation_name: &str,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_pending()?;
+            ensure!(
+                self.image.binding.scope == *scope
+                    && CreatorData::of(&source_parent.metadata()?) == self.parent_identity
+                    && operation_name
+                        == crate::deployment::operation_file_name_data(scope.app.as_str())?,
+                "backup_source_journal_parent_or_scope_changed"
+            );
+            source_journal_profile(source_parent, &self.parent, &self.directory, &self.file)?;
+            only_source_archive_members(source_parent, operation_name, &self.name)?;
+            only_attempt_journal_member(&self.directory)
+        }));
+        let checked =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_pending()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&checked, Ok(Ok(()))) {
+            self.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, checked])
+        {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     pub(in crate::security_epoch) fn check_pending(&mut self) -> Result<()> {
         ensure!(
             !std::mem::replace(&mut self.refused, true),
@@ -133,6 +167,32 @@ impl PendingRootFiles {
 
     pub(in crate::security_epoch) fn refuse(&mut self) {
         self.refused = true;
+    }
+
+    /// Fixed local pre-dispatch preparation. The spent slot is durably appended
+    /// before a request body can be emitted. A returned codec is still only DATA;
+    /// the actual native driver owes its one-use seal, provider send, same-turn
+    /// ACK and every independent native post before any source read.
+    pub(in crate::security_epoch) fn prepare_attempt_data(
+        &mut self,
+        selection: &EpochStore,
+        frozen_intent: &[u8],
+    ) -> Result<super::super::reservation::CreateTurn> {
+        self.check_pending()?;
+        self.refused = true;
+        let prepared = (|| {
+            let turn = super::super::reservation::CreateTurn::new_data(selection, frozen_intent)?;
+            // Restore the existing mechanical append entry only after the exact
+            // input is decoded. Its own sticky guard covers every IO failure.
+            self.refused = false;
+            self.append_attempt_data(frozen_intent)?;
+            self.check_pending()?;
+            Ok(turn)
+        })();
+        if prepared.is_err() {
+            self.refuse();
+        }
+        prepared
     }
 
     /// Intermediate historical durability DATA only. The actual admitted request
@@ -220,6 +280,137 @@ mod tests {
     }
     fn binding() -> RootBindingData {
         super::super::tests::binding()
+    }
+
+    #[test]
+    fn prepared_codec_spends_actual_file_slot_before_emit_and_lost_ack_never_reopens_it()
+    -> Result<()> {
+        let selected = super::super::super::reservation::tests::selection();
+        for lose in [false, true] {
+            let temp = Temp::new()?;
+            let parent = temp.open()?;
+            let mut root = PendingRootFiles::create_binding(&parent, binding())?;
+            let mut intent = super::super::tests::intent(0, 0);
+            intent.source.store = Digest::of(&selected)?;
+            let bytes = serde_json::to_vec(&intent)?;
+            let mut turn = root.prepare_attempt_data(&selected, &bytes)?;
+            // The complete spent row is already in the SAME held file, before
+            // submit_data can mark this independent codec MayHaveBeenSent.
+            root.check_pending()?;
+            assert_eq!(root.image.slots.len(), 1);
+            assert!(root.image.slots.contains(&intent.slot.scheduled_at.0));
+            turn.require_intent_data(&bytes)?;
+            assert!(turn.require_created_data().is_err());
+            let body = turn.submit_data()?;
+            assert_eq!(body["writes"][0]["currentDocument"]["exists"], false);
+            if lose {
+                turn.lose_result_data();
+            } else {
+                turn.observe_commit_data(200, &super::super::super::reservation::tests::ack())?;
+                turn.require_created_data()?;
+            }
+            // Neither ACK nor loss allows G2 to spend the same stable slot.
+            intent.policy_generation = Digest::new(b"generation-two");
+            assert!(
+                root.prepare_attempt_data(&selected, &serde_json::to_vec(&intent)?)
+                    .is_err()
+            );
+            assert!(root.check_pending().is_err());
+            drop(root);
+            assert!(PendingRootFiles::create_binding(&parent, binding()).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_preparation_poison_is_not_repaired_by_later_valid_bytes() -> Result<()> {
+        let selected = super::super::super::reservation::tests::selection();
+        for cut in 0..3 {
+            let temp = Temp::new()?;
+            let parent = temp.open()?;
+            let mut root = PendingRootFiles::create_binding(&parent, binding())?;
+            let mut intent = super::super::tests::intent(0, 0);
+            intent.source.store = Digest::of(&selected)?;
+            let good = serde_json::to_vec(&intent)?;
+            let bad = match cut {
+                0 => b"{}".to_vec(),
+                1 => {
+                    intent.source.store = Digest::new(b"foreign-store");
+                    serde_json::to_vec(&intent)?
+                }
+                _ => {
+                    intent.slot.cron_job_uid = "00000000-0000-0000-0000-000000000002"
+                        .to_owned()
+                        .try_into()?;
+                    serde_json::to_vec(&intent)?
+                }
+            };
+            assert!(root.prepare_attempt_data(&selected, &bad).is_err());
+            assert!(root.prepare_attempt_data(&selected, &good).is_err());
+            assert!(root.check_pending().is_err());
+            assert!(root.image.slots.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn actual_preparation_returns_codec_only_after_durable_append_and_current_file_post() {
+        use quote::ToTokens;
+        let source = include_str!("root_files.rs");
+        let guarded = |text: &str| {
+            let file = syn::parse_file(text).unwrap();
+            let mut found = Vec::new();
+            for item in file.items {
+                if let syn::Item::Impl(item) = item
+                    && item.self_ty.to_token_stream().to_string() == "PendingRootFiles"
+                {
+                    for member in item.items {
+                        if let syn::ImplItem::Fn(method) = member
+                            && method.sig.ident == "prepare_attempt_data"
+                        {
+                            found.push(method.block.to_token_stream().to_string());
+                        }
+                    }
+                }
+            }
+            let expected: syn::Block = syn::parse_quote!({
+                self.check_pending()?;
+                self.refused = true;
+                let prepared = (|| {
+                    let turn =
+                        super::super::reservation::CreateTurn::new_data(selection, frozen_intent)?;
+                    self.refused = false;
+                    self.append_attempt_data(frozen_intent)?;
+                    self.check_pending()?;
+                    Ok(turn)
+                })();
+                if prepared.is_err() {
+                    self.refuse();
+                }
+                prepared
+            });
+            found == [expected.to_token_stream().to_string()]
+        };
+        assert!(guarded(source));
+        for (old, new) in [
+            ("self.append_attempt_data(frozen_intent)?;", ""),
+            (
+                "CreateTurn::new_data(selection, frozen_intent)",
+                "CreateTurn::new_data(selection, replacement)",
+            ),
+            ("if prepared.is_err()", "if prepared.is_ok()"),
+        ] {
+            assert_eq!(
+                source
+                    .split("#[cfg(test)]")
+                    .next()
+                    .unwrap()
+                    .matches(old)
+                    .count(),
+                1
+            );
+            assert!(!guarded(&source.replacen(old, new, 1)));
+        }
     }
 
     fn append_wiring(source: &str) -> bool {
@@ -680,9 +871,8 @@ mod tests {
                         } else if let Some(held) = &mut root {
                             let mut intent = fixtures::intent(event.minute, event.revision);
                             intent.source.store = Digest::of(&selection)?;
-                            actual.append = held
-                                .append_attempt_data(&serde_json::to_vec(&intent)?)
-                                .is_ok();
+                            let frozen_intent = serde_json::to_vec(&intent)?;
+                            actual.append = held.append_attempt_data(&frozen_intent).is_ok();
                             if actual.append {
                                 match event.cut {
                                     Cut::BeforeMayPost => held.refuse(),
@@ -695,7 +885,8 @@ mod tests {
                                         );
                                     }
                                     _ => {
-                                        let mut turn = CreateTurn::new_data(&selection, intent)?;
+                                        let mut turn =
+                                            CreateTurn::new_data(&selection, &frozen_intent)?;
                                         let write = turn.submit_data()?;
                                         actual.may = true;
                                         let payload =
@@ -1037,5 +1228,330 @@ mod tests {
             assert!(!retained_prefix(&normal, &truncated));
             Ok(())
         }
+    }
+}
+
+fn only_source_archive_members(directory: &File, operation: &str, journal: &str) -> Result<()> {
+    use rustix::fs::{AtFlags, FileType};
+    let expected = std::collections::BTreeSet::from([
+        b"day2-initial.sqlite".to_vec(),
+        b"day2-initial.sqlite-wal".to_vec(),
+        b"day2-initial.sqlite-shm".to_vec(),
+        operation.as_bytes().to_vec(),
+        journal.as_bytes().to_vec(),
+    ]);
+    ensure!(
+        expected.len() == 5
+            && [operation, journal].iter().all(|name| {
+                let mut parts = std::path::Path::new(name).components();
+                matches!(parts.next(), Some(std::path::Component::Normal(_)))
+                    && parts.next().is_none()
+            }),
+        "backup_source_graph_selection_changed"
+    );
+    let mut found = std::collections::BTreeSet::new();
+    for (count, entry) in rustix::fs::Dir::read_from(directory)?.enumerate() {
+        ensure!(count < 7, "backup_source_unhandled_state_graph");
+        let entry = entry?;
+        let name = entry.file_name();
+        let bytes = name.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        ensure!(
+            expected.contains(bytes) && found.insert(bytes.to_vec()),
+            "backup_source_unhandled_state_graph"
+        );
+        let stat = rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if bytes == journal.as_bytes() {
+            ensure!(
+                FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
+                "backup_source_unhandled_state_graph"
+            );
+        } else {
+            ensure!(
+                FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                    && stat.st_nlink == 1,
+                "backup_source_unhandled_state_graph"
+            );
+        }
+    }
+    ensure!(found == expected, "backup_source_unhandled_state_graph");
+    Ok(())
+}
+
+fn only_attempt_journal_member(directory: &File) -> Result<()> {
+    use rustix::fs::{AtFlags, FileType};
+    let mut found = false;
+    for (count, entry) in rustix::fs::Dir::read_from(directory)?.enumerate() {
+        ensure!(count < 3, "backup_source_unhandled_journal_graph");
+        let entry = entry?;
+        let name = entry.file_name();
+        let bytes = name.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        ensure!(
+            !found && bytes == super::FILE_NAME.as_bytes(),
+            "backup_source_unhandled_journal_graph"
+        );
+        found = true;
+        let stat = rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        ensure!(
+            FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && stat.st_nlink == 1,
+            "backup_source_unhandled_journal_graph"
+        );
+    }
+    ensure!(found, "backup_source_unhandled_journal_graph");
+    Ok(())
+}
+
+fn source_journal_profile(
+    source_parent: &File,
+    parent: &File,
+    directory: &File,
+    file: &File,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{AtFlags, FileType, OFlags, StatxFlags};
+        let flags = StatxFlags::BASIC_STATS | StatxFlags::MNT_ID;
+        let selected = rustix::fs::statx(source_parent, "", AtFlags::EMPTY_PATH, flags)?;
+        ensure!(
+            selected.stx_mask & flags.bits() == flags.bits(),
+            "backup_source_journal_profile"
+        );
+        for (index, held) in [source_parent, parent, directory, file]
+            .into_iter()
+            .enumerate()
+        {
+            let stat = rustix::fs::statx(held, "", AtFlags::EMPTY_PATH, flags)?;
+            ensure!(
+                stat.stx_mask & flags.bits() == flags.bits()
+                    && stat.stx_dev_major == selected.stx_dev_major
+                    && stat.stx_dev_minor == selected.stx_dev_minor
+                    && stat.stx_mnt_id == selected.stx_mnt_id
+                    && stat.stx_uid == rustix::process::geteuid().as_raw()
+                    && rustix::io::fcntl_getfd(held)?.contains(rustix::io::FdFlags::CLOEXEC),
+                "backup_source_journal_profile"
+            );
+            if index == 3 {
+                ensure!(
+                    FileType::from_raw_mode(u32::from(stat.stx_mode)) == FileType::RegularFile
+                        && stat.stx_nlink == 1
+                        && stat.stx_mode & 0o7777 == 0o600
+                        && rustix::fs::fcntl_getfl(held)? & OFlags::ACCMODE == OFlags::RDWR,
+                    "backup_source_journal_file_profile"
+                );
+            } else {
+                ensure!(
+                    FileType::from_raw_mode(u32::from(stat.stx_mode)) == FileType::Directory
+                        && stat.stx_mode & 0o7777 == 0o700,
+                    "backup_source_journal_directory_profile"
+                );
+            }
+            for name in [
+                "system.posix_acl_access",
+                "system.posix_acl_default",
+                "security.capability",
+            ] {
+                let mut bytes = [0u8; 256];
+                match rustix::fs::fgetxattr(held, name, &mut bytes[..]) {
+                    Err(rustix::io::Errno::NODATA) => (),
+                    Ok(_) => anyhow::bail!("backup_source_journal_extended_grants"),
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (source_parent, parent, directory, file);
+        anyhow::bail!("backup_source_native_platform_unsupported")
+    }
+}
+
+#[cfg(test)]
+mod backup_archive_graph_tests {
+    use super::only_source_archive_members;
+    use std::fs::File;
+
+    // Real filesystem DATA only. No role, physical owner, epoch or permission
+    // is manufactured by these calls to the mechanical inventory predicate.
+    fn fixture() -> anyhow::Result<tempfile::TempDir> {
+        let root = tempfile::tempdir()?;
+        for name in [
+            "day2-initial.sqlite",
+            "day2-initial.sqlite-wal",
+            "day2-initial.sqlite-shm",
+        ] {
+            File::create_new(root.path().join(name))?;
+        }
+        File::create_new(root.path().join("calendar.operation.lock"))?;
+        std::fs::create_dir(root.path().join("scheduled-backup-fixture"))?;
+        File::create_new(
+            root.path()
+                .join("scheduled-backup-fixture")
+                .join(super::super::FILE_NAME),
+        )?;
+        Ok(root)
+    }
+
+    #[test]
+    fn actual_directory_predicate_requires_main_wal_shm_and_exact_operation_and_journal_without_extra_state()
+    -> anyhow::Result<()> {
+        let root = fixture()?;
+        let held = File::open(root.path())?;
+        only_source_archive_members(&held, "calendar.operation.lock", "scheduled-backup-fixture")?;
+        only_source_archive_members(&held, "calendar.operation.lock", "scheduled-backup-fixture")?;
+        for name in crate::capabilities::LOCAL_PROVIDER_DATABASES
+            .iter()
+            .copied()
+            .chain(["day2-initial.artifacts.sqlite", "companion.sqlite"])
+        {
+            File::create_new(root.path().join(name))?;
+            assert!(
+                only_source_archive_members(
+                    &held,
+                    "calendar.operation.lock",
+                    "scheduled-backup-fixture"
+                )
+                .is_err()
+            );
+            std::fs::remove_file(root.path().join(name))?;
+            only_source_archive_members(
+                &held,
+                "calendar.operation.lock",
+                "scheduled-backup-fixture",
+            )?;
+        }
+        // Authentication state is not silently omitted as "custody". This
+        // source profile refuses that additional graph without its genuine owner.
+        std::fs::create_dir(root.path().join(".day2-restore-auth"))?;
+        assert!(
+            only_source_archive_members(
+                &held,
+                "calendar.operation.lock",
+                "scheduled-backup-fixture"
+            )
+            .is_err()
+        );
+        std::fs::remove_dir(root.path().join(".day2-restore-auth"))?;
+        std::fs::create_dir(root.path().join("companion"))?;
+        assert!(
+            only_source_archive_members(
+                &held,
+                "calendar.operation.lock",
+                "scheduled-backup-fixture"
+            )
+            .is_err()
+        );
+        std::fs::remove_dir(root.path().join("companion"))?;
+        std::fs::remove_file(root.path().join("day2-initial.sqlite-shm"))?;
+        assert!(
+            only_source_archive_members(
+                &held,
+                "calendar.operation.lock",
+                "scheduled-backup-fixture"
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn selected_journal_and_operation_are_required_without_prefix_or_extra_member_exceptions()
+    -> anyhow::Result<()> {
+        for cut in 0..4 {
+            let root = fixture()?;
+            let held = File::open(root.path())?;
+            let operation = root.path().join("calendar.operation.lock");
+            let journal = root.path().join("scheduled-backup-fixture");
+            match cut {
+                0 => {
+                    std::fs::remove_file(&operation)?;
+                    File::create_new(root.path().join("other.operation.lock"))?;
+                }
+                1 => std::fs::create_dir(root.path().join("scheduled-backup-other"))?,
+                2 => {
+                    std::fs::remove_file(journal.join(super::super::FILE_NAME))?;
+                    std::fs::remove_dir(&journal)?;
+                    File::create_new(&journal)?;
+                }
+                _ => {
+                    std::fs::remove_file(journal.join(super::super::FILE_NAME))?;
+                    std::fs::remove_dir(&journal)?;
+                    std::os::unix::fs::symlink(root.path(), &journal)?;
+                }
+            }
+            assert!(
+                only_source_archive_members(
+                    &held,
+                    "calendar.operation.lock",
+                    "scheduled-backup-fixture"
+                )
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn selected_journal_inner_inventory_is_exact_and_never_follows_a_tail_or_alias()
+    -> anyhow::Result<()> {
+        for cut in 0..4 {
+            let root = fixture()?;
+            let path = root.path().join("scheduled-backup-fixture");
+            let held = File::open(&path)?;
+            super::only_attempt_journal_member(&held)?;
+            let log = path.join(super::super::FILE_NAME);
+            match cut {
+                0 => {
+                    File::create_new(path.join("extra"))?;
+                }
+                1 => {
+                    std::fs::remove_file(&log)?;
+                }
+                2 => {
+                    std::fs::hard_link(&log, path.join("alias"))?;
+                }
+                _ => {
+                    std::fs::remove_file(&log)?;
+                    std::os::unix::fs::symlink(root.path().join("day2-initial.sqlite"), &log)?;
+                }
+            }
+            assert!(super::only_attempt_journal_member(&held).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn actual_directory_predicate_refuses_sidecar_aliases_and_never_follows_a_symlink()
+    -> anyhow::Result<()> {
+        let root = fixture()?;
+        let held = File::open(root.path())?;
+        let wal = root.path().join("day2-initial.sqlite-wal");
+        std::fs::remove_file(&wal)?;
+        std::os::unix::fs::symlink(root.path().join("day2-initial.sqlite"), &wal)?;
+        assert!(
+            only_source_archive_members(
+                &held,
+                "calendar.operation.lock",
+                "scheduled-backup-fixture"
+            )
+            .is_err()
+        );
+        std::fs::remove_file(&wal)?;
+        std::fs::hard_link(root.path().join("day2-initial.sqlite"), &wal)?;
+        assert!(
+            only_source_archive_members(
+                &held,
+                "calendar.operation.lock",
+                "scheduled-backup-fixture"
+            )
+            .is_err()
+        );
+        Ok(())
     }
 }

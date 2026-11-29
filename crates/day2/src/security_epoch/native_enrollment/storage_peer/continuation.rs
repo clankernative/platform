@@ -177,25 +177,49 @@ impl Drop for RetainedPeerIdentityAttempt {
 
 const _: () = {
     macro_rules! assert_not_impl {
-        ($bound:path) => {{
+        ($owner:ty, $bound:path) => {{
             trait Ambiguous<A> {
                 fn check() {}
             }
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
-            let _ = <RetainedPeerIdentityAttempt as Ambiguous<_>>::check;
+            let _ = <$owner as Ambiguous<_>>::check;
         }};
     }
-    assert_not_impl!(Clone);
-    assert_not_impl!(Copy);
-    assert_not_impl!(Default);
-    assert_not_impl!(std::fmt::Debug);
-    assert_not_impl!(serde::Serialize);
-    assert_not_impl!(serde::Deserialize<'static>);
-    assert_not_impl!(Send);
-    assert_not_impl!(Sync);
-    assert_not_impl!(AsRef<NativeAcquisition>);
-    assert_not_impl!(std::borrow::Borrow<NativeAcquisition>);
+    assert_not_impl!(RetainedPeerIdentityAttempt, Clone);
+    assert_not_impl!(RetainedPeerIdentityAttempt, Copy);
+    assert_not_impl!(RetainedPeerIdentityAttempt, Default);
+    assert_not_impl!(RetainedPeerIdentityAttempt, std::fmt::Debug);
+    assert_not_impl!(RetainedPeerIdentityAttempt, serde::Serialize);
+    assert_not_impl!(RetainedPeerIdentityAttempt, serde::Deserialize<'static>);
+    assert_not_impl!(RetainedPeerIdentityAttempt, Send);
+    assert_not_impl!(RetainedPeerIdentityAttempt, Sync);
+    assert_not_impl!(RetainedPeerIdentityAttempt, AsRef<NativeAcquisition>);
+    assert_not_impl!(
+        RetainedPeerIdentityAttempt,
+        std::borrow::Borrow<NativeAcquisition>
+    );
+    assert_not_impl!(AppCurrentExchangeStart<'static>, Clone);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, Copy);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, Default);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, std::fmt::Debug);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, Send);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, Sync);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, serde::Serialize);
+    assert_not_impl!(
+        AppCurrentExchangeStart<'static>,
+        serde::Deserialize<'static>
+    );
+    assert_not_impl!(AppCurrentExchangeStart<'static>, std::os::fd::AsFd);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, std::os::fd::AsRawFd);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, std::os::fd::IntoRawFd);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, std::os::fd::FromRawFd);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, std::ops::Deref);
+    assert_not_impl!(AppCurrentExchangeStart<'static>, AsRef<std::fs::File>);
+    assert_not_impl!(
+        AppCurrentExchangeStart<'static>,
+        std::borrow::Borrow<std::fs::File>
+    );
 };
 
 /// A single sent wakeup and the same retained peer. No role, clock, file or
@@ -697,6 +721,9 @@ impl RetainedPeer {
                     STORAGE_BOOTSTRAP_LIMIT.as_secs().try_into()?,
                 )?
             }
+            StoragePeerPurpose::ScheduledBackupSource => {
+                anyhow::bail!("native_backup_source_supplier_unavailable")
+            }
         };
         let local = stage.storage()?.storage_statement()?;
         ensure!(
@@ -823,6 +850,32 @@ impl AppHolderPeerContinuity {
     ) -> Result<CurrentStoragePeerPhase<'peer>> {
         self.owner.begin_current(queued, stage, request)
     }
+    /// Idle queued-DATA observation only; never consume a preamble or create
+    /// a role/original/permission before the final executor's actual safepoint.
+    pub(in crate::security_epoch) fn backup_source_pending(&mut self) -> Result<bool> {
+        ensure!(
+            matches!(self.owner.disposition, Disposition::Ready(_)),
+            "backup_source_peer_not_idle"
+        );
+        #[cfg(not(target_os = "linux"))]
+        {
+            anyhow::bail!("storage_peer_platform_unsupported");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.owner.channel.idle_pending()
+        }
+    }
+
+    pub(in crate::security_epoch) fn begin_backup_source<'peer>(
+        &'peer mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        file: &mut AppFileContinuity,
+        hold: &mut crate::oauth::native_management::AppBackupExclusion<'_>,
+        observation: &mut crate::security_epoch::bootstrap::AppBackupSourceObservation<'_, '_>,
+    ) -> Result<CurrentStoragePeerPhase<'peer>> {
+        begin_app_backup_source(&mut self.owner, stage, file, hold, observation)
+    }
 }
 
 impl<'peer> PendingAppCurrentPeer<'peer> {
@@ -885,6 +938,11 @@ impl<'peer> PendingAppCurrentPeer<'peer> {
         stage: &mut EnrolledRoleStage<'_>,
         request: StoragePeerRequest,
     ) -> Result<CurrentStoragePeerPhase<'peer>> {
+        if request.purpose() == StoragePeerPurpose::ScheduledBackupSource {
+            self.owner.disposition.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("storage_peer_dedicated_backup_source_required");
+        }
         self.owner.disposition.begin_notified(self.sequence)?;
         let (acquisition, local, sequence) =
             self.owner
@@ -919,7 +977,7 @@ impl<'peer> PendingAppCurrentPeer<'peer> {
             self.owner
                 .origin
                 .require_interval(&remote.original, &self.owner.last_remote_request)?;
-            let mut peer = Peer::authenticate_request(
+            let peer = Peer::authenticate_request(
                 &mut self.owner.peer,
                 &ready,
                 remote,
@@ -927,78 +985,491 @@ impl<'peer> PendingAppCurrentPeer<'peer> {
                 stage,
                 &mut acquisition,
             )?;
-            let nonce = protocol::nonce("current-storage-peer-app")?;
-            self.owner.check_resources(stage, &mut acquisition)?;
-            let hello = stage.storage()?.sign_storage_message(Body::CurrentHello {
-                app: Box::new(local.clone()),
-                initial: self.owner.initial.clone(),
+            AppCurrentExchangeStart {
+                owner: self.owner,
+                acquisition,
+                local,
                 sequence,
-                request: request.clone(),
-                nonce: nonce.clone(),
-                controller_nonce: controller_nonce.clone(),
-            })?;
-            self.owner
-                .channel
-                .send_storage(&hello, stage, &mut acquisition)?;
-            self.owner.check_resources(stage, &mut acquisition)?;
-            let (offer, process) = self
-                .owner
-                .channel
-                .receive_storage(stage, &mut acquisition)?;
-            let (remote, exchange) = match &offer.body {
-                Body::CurrentOffer {
+                purpose: request.purpose(),
+                controller_nonce,
+                peer,
+            }
+            .finish(stage, request)
+        }
+    }
+}
+
+/// One consuming Source factory: the preamble, notification, bounded wait and
+/// signed handshake share THIS one acquisition from the saved App original.
+fn begin_app_backup_source<'peer>(
+    peer: &'peer mut RetainedPeer,
+    stage: &mut EnrolledRoleStage<'_>,
+    file: &mut AppFileContinuity,
+    hold: &mut crate::oauth::native_management::AppBackupExclusion<'_>,
+    observation: &mut crate::security_epoch::bootstrap::AppBackupSourceObservation<'_, '_>,
+) -> Result<CurrentStoragePeerPhase<'peer>> {
+    observation.check(stage)?;
+    let sequence = peer.disposition.begin()?;
+    let mut owner = PeerPhaseOwner::Borrowed(peer);
+    let purpose = StoragePeerPurpose::ScheduledBackupSource;
+    // The owning endpoint captured this App's stage BEFORE the idle wait;
+    // this narrows that SAME original and never captures a new clock.
+    let (acquisition, local, sequence) =
+        owner.start_phase(stage, NativeRole::AppHost, sequence, purpose)?;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (acquisition, local, sequence, file, hold, observation);
+        anyhow::bail!("storage_peer_platform_unsupported");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut acquisition = acquisition;
+        let wake = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            hold.check_drained()?;
+            observation.check(stage)?;
+            owner.check_resources(stage, &mut acquisition)?;
+            owner.channel.receive_idle(
+                super::super::peer_idle::PeerChannel::BackupSourceWake,
+                &owner.initial,
+                sequence,
+                &mut acquisition,
+            )
+        }));
+        source_preamble_post(&mut owner, stage, &mut acquisition, hold, observation, wake)?;
+        let notified = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.check_resources(stage, &mut acquisition)?;
+            hold.check_drained()?;
+            owner.channel.notify_idle(
+                super::super::peer_idle::PeerChannel::Storage,
+                &owner.initial,
+                sequence,
+            )
+        }));
+        source_preamble_post(
+            &mut owner,
+            stage,
+            &mut acquisition,
+            hold,
+            observation,
+            notified,
+        )?;
+        loop {
+            observation.check(stage)?;
+            hold.check_drained()?;
+            acquisition.remaining()?;
+            let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner.channel.idle_pending()
+            }));
+            let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner.check_resources(stage, &mut acquisition)
+            }));
+            let held =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.check_drained()));
+            let old =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observation.check(stage)));
+            let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+                native, held, old,
+            ]);
+            if !matches!(&polled, Ok(Ok(_))) || !matches!(&posts, Ok(Ok(()))) {
+                owner.disposition.refuse();
+                acquisition.refuse();
+                stage.refuse_serving();
+                hold.refuse();
+            }
+            if source_wait_ready(polled, posts)? {
+                break;
+            }
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        }
+        let ready = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (ready, process) = owner.channel.receive_storage(stage, &mut acquisition)?;
+            let (remote, controller_nonce, binding, action) = match &ready.body {
+                Body::BackupSourceBeginReady {
                     controller,
-                    exchange,
-                } => (controller.as_ref().clone(), exchange.clone()),
-                _ => anyhow::bail!("storage_peer_expected_current_offer"),
+                    initial,
+                    sequence: selected,
+                    nonce,
+                    binding,
+                    action,
+                } if *initial == owner.initial && *selected == sequence => (
+                    controller.as_ref().clone(),
+                    nonce.clone(),
+                    binding.clone(),
+                    action.clone(),
+                ),
+                _ => anyhow::bail!("storage_peer_backup_source_ready_changed"),
             };
+            ready
+                .body
+                .require_stage_purpose(super::super::StagePurpose::CurrentRole)?;
             ensure!(
-                self.owner.peer.statement().same_enrollment(&remote),
+                owner.peer.statement().same_enrollment(&remote),
                 "storage_peer_remote_enrollment_changed"
             );
-            exchange.require_begin_ready(peer.statement(), &controller_nonce, &remote)?;
-            peer.accept_message(&offer, process, stage, &mut acquisition)?;
+            owner
+                .origin
+                .require_interval(&remote.original, &owner.last_remote_request)?;
+            // This projection is only DATA. Authentication below is mandatory
+            // before the complete action can reach the keeper consumer.
+            let (_, signed_nonce, signed_action) =
+                ready.backup_source_begin_data(&owner.initial, sequence, &binding)?;
             ensure!(
-                exchange.initial == self.owner.initial
-                    && exchange.sequence == sequence
-                    && exchange.request == request
-                    && exchange.app_stage == local.digest()?
-                    && exchange.controller_stage == peer.statement().digest()?
-                    && exchange.app_nonce == nonce,
-                "storage_peer_current_offer_changed"
+                signed_nonce == &controller_nonce && signed_action == &action,
+                "backup_source_ready_projection_changed"
             );
-            self.owner.check_resources(stage, &mut acquisition)?;
-            peer.check(stage, &mut acquisition)?;
-            let digest = exchange.digest()?;
-            let ack = stage.storage()?.sign_storage_message(Body::CurrentAck {
-                exchange: digest.clone(),
-            })?;
-            self.owner
-                .channel
-                .send_storage(&ack, stage, &mut acquisition)?;
-            self.owner.check_resources(stage, &mut acquisition)?;
-            let (ready, process) = self
-                .owner
-                .channel
-                .receive_storage(stage, &mut acquisition)?;
-            peer.accept_message(&ready, process, stage, &mut acquisition)?;
+            Ok((ready, process, remote, controller_nonce, binding, action))
+        }));
+        let (ready, process, remote, controller_nonce, binding, action) = source_preamble_post(
+            &mut owner,
+            stage,
+            &mut acquisition,
+            hold,
+            observation,
+            ready,
+        )?;
+        let authenticated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Peer::authenticate_request(
+                &mut owner.peer,
+                &ready,
+                remote,
+                process,
+                stage,
+                &mut acquisition,
+            )
+        }));
+        let peer = match authenticated {
+            Ok(Ok(peer)) => peer,
+            failure => match source_preamble_post(
+                &mut owner,
+                stage,
+                &mut acquisition,
+                hold,
+                observation,
+                failure,
+            ) {
+                Err(error) => return Err(error),
+                Ok(_) => unreachable!(),
+            },
+        };
+        // No fallible work separates successful peer birth from the fixed
+        // consumer retaining it through independent native/OLD/hold posts.
+        AppCurrentExchangeStart {
+            owner,
+            acquisition,
+            local,
+            sequence,
+            purpose,
+            controller_nonce,
+            peer,
+        }
+        .finish_backup_source(stage, file, hold, observation, binding, action)
+    }
+}
+
+/// Mandatory independent native/hold posts after each actual preamble action.
+/// This private guard creates no acquisition or operational callback surface.
+#[cfg(target_os = "linux")]
+fn source_preamble_post<T>(
+    owner: &mut PeerPhaseOwner<'_>,
+    stage: &mut EnrolledRoleStage<'_>,
+    acquisition: &mut NativeAcquisition,
+    hold: &mut crate::oauth::native_management::AppBackupExclusion<'_>,
+    observation: &mut crate::security_epoch::bootstrap::AppBackupSourceObservation<'_, '_>,
+    requested: std::thread::Result<Result<T>>,
+) -> Result<T> {
+    let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        owner.check_resources(stage, acquisition)
+    }));
+    let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.check_drained()));
+    let old = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observation.check(stage)));
+    let posts =
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([native, held, old]);
+    if !matches!(&requested, Ok(Ok(_))) || !matches!(&posts, Ok(Ok(()))) {
+        owner.disposition.refuse();
+        acquisition.refuse();
+        stage.refuse_serving();
+        hold.refuse();
+    }
+    match requested {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(Err(error)) => Err(error),
+        Ok(Ok(value)) => {
+            match posts {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result?,
+            }
+            Ok(value)
+        }
+    }
+}
+
+fn source_wait_ready(
+    polled: std::thread::Result<Result<bool>>,
+    posts: std::thread::Result<Result<()>>,
+) -> Result<bool> {
+    match polled {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(Err(error)) => Err(error),
+        Ok(Ok(ready)) => {
+            match posts {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result?,
+            }
+            Ok(ready)
+        }
+    }
+}
+
+/// The authenticated ready boundary, never a DATA factory or permission from
+/// a statement. Both App routes use this ONE fixed packet completion body.
+struct AppCurrentExchangeStart<'peer> {
+    owner: PeerPhaseOwner<'peer>,
+    acquisition: NativeAcquisition,
+    local: StageStatement,
+    sequence: u64,
+    purpose: StoragePeerPurpose,
+    controller_nonce: Digest,
+    #[cfg(target_os = "linux")]
+    peer: Peer,
+    #[cfg(not(target_os = "linux"))]
+    unavailable: std::convert::Infallible,
+}
+
+impl<'peer> AppCurrentExchangeStart<'peer> {
+    fn finish_backup_source(
+        mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        file: &mut AppFileContinuity,
+        hold: &mut crate::oauth::native_management::AppBackupExclusion<'_>,
+        observation: &mut crate::security_epoch::bootstrap::AppBackupSourceObservation<'_, '_>,
+        binding: Digest,
+        action: Digest,
+    ) -> Result<CurrentStoragePeerPhase<'peer>> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (&mut self, stage, file, hold, observation, binding, action);
+            anyhow::bail!("storage_peer_platform_unsupported");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ensure!(
+                    self.purpose == StoragePeerPurpose::ScheduledBackupSource,
+                    "backup_source_purpose_required"
+                );
+                hold.check_drained()?;
+                self.owner.check_resources(stage, &mut self.acquisition)?;
+                self.peer.check(stage, &mut self.acquisition)?;
+                observation.check(stage)?;
+                file.require_sqlite(stage)?;
+                let cohort = file.sqlite_cohort(stage)?;
+                Ok(StoragePeerRequest::ScheduledBackupSource {
+                    binding,
+                    cohort,
+                    action,
+                })
+            }));
+            let owner_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.owner.check_resources(stage, &mut self.acquisition)
+            }));
+            let peer_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.peer.check(stage, &mut self.acquisition)
+            }));
+            let file_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                file.check_current(stage)
+            }));
+            let hold_post =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.check_drained()));
+            let old_post =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observation.check(stage)));
+            let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+                owner_post, peer_post, file_post, hold_post, old_post,
+            ]);
+            if !matches!(&requested, Ok(Ok(_))) || !matches!(&posts, Ok(Ok(()))) {
+                self.owner.disposition.refuse();
+                self.peer.refuse();
+                self.acquisition.refuse();
+                file.refuse();
+                hold.refuse();
+                stage.refuse_serving();
+            }
+            let request = match requested {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(Err(error)) => return Err(error),
+                Ok(Ok(request)) => {
+                    match posts {
+                        Err(panic) => std::panic::resume_unwind(panic),
+                        Ok(result) => result?,
+                    }
+                    request
+                }
+            };
+            self.finish(stage, request)
+        }
+    }
+
+    fn finish(
+        self,
+        stage: &mut EnrolledRoleStage<'_>,
+        request: StoragePeerRequest,
+    ) -> Result<CurrentStoragePeerPhase<'peer>> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (stage, request);
+            anyhow::bail!("storage_peer_platform_unsupported");
+        }
+        #[cfg(target_os = "linux")]
+        {
             ensure!(
-                matches!(&ready.body, Body::CurrentReady { exchange } if *exchange == digest),
-                "storage_peer_current_ready_changed"
+                self.purpose == request.purpose(),
+                "storage_peer_ready_purpose_changed"
             );
+            let mut owner = self.owner;
+            let mut acquisition = self.acquisition;
+            let local = self.local;
+            let sequence = self.sequence;
+            let mut peer = self.peer;
+            let controller_nonce = self.controller_nonce;
+            let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> Result<CurrentExchange> {
+                    let nonce = protocol::nonce("current-storage-peer-app")?;
+                    owner.check_resources(stage, &mut acquisition)?;
+                    let hello = stage.storage()?.sign_storage_message(Body::CurrentHello {
+                        app: Box::new(local.clone()),
+                        initial: owner.initial.clone(),
+                        sequence,
+                        request: request.clone(),
+                        nonce: nonce.clone(),
+                        controller_nonce: controller_nonce.clone(),
+                    })?;
+                    owner
+                        .channel
+                        .send_storage(&hello, stage, &mut acquisition)?;
+                    owner.check_resources(stage, &mut acquisition)?;
+                    let (offer, process) =
+                        owner.channel.receive_storage(stage, &mut acquisition)?;
+                    let (remote, exchange) = match &offer.body {
+                        Body::CurrentOffer {
+                            controller,
+                            exchange,
+                        } => (controller.as_ref().clone(), exchange.clone()),
+                        _ => anyhow::bail!("storage_peer_expected_current_offer"),
+                    };
+                    ensure!(
+                        owner.peer.statement().same_enrollment(&remote),
+                        "storage_peer_remote_enrollment_changed"
+                    );
+                    exchange.require_begin_ready(peer.statement(), &controller_nonce, &remote)?;
+                    peer.accept_message(&offer, process, stage, &mut acquisition)?;
+                    ensure!(
+                        exchange.initial == owner.initial
+                            && exchange.sequence == sequence
+                            && exchange.request == request
+                            && exchange.app_stage == local.digest()?
+                            && exchange.controller_stage == peer.statement().digest()?
+                            && exchange.app_nonce == nonce,
+                        "storage_peer_current_offer_changed"
+                    );
+                    owner.check_resources(stage, &mut acquisition)?;
+                    peer.check(stage, &mut acquisition)?;
+                    let digest = exchange.digest()?;
+                    let ack = stage.storage()?.sign_storage_message(Body::CurrentAck {
+                        exchange: digest.clone(),
+                    })?;
+                    owner.channel.send_storage(&ack, stage, &mut acquisition)?;
+                    owner.check_resources(stage, &mut acquisition)?;
+                    let (ready, process) =
+                        owner.channel.receive_storage(stage, &mut acquisition)?;
+                    peer.accept_message(&ready, process, stage, &mut acquisition)?;
+                    ensure!(
+                        matches!(&ready.body, Body::CurrentReady { exchange } if *exchange == digest),
+                        "storage_peer_current_ready_changed"
+                    );
+                    Ok(exchange)
+                },
+            ));
+            let exchange = match requested {
+                Ok(Ok(exchange)) => exchange,
+                failure => {
+                    let owner_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        owner.check_resources(stage, &mut acquisition)
+                    }));
+                    let peer_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        peer.check(stage, &mut acquisition)
+                    }));
+                    let native_post =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check()));
+                    let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+                        owner_post,
+                        peer_post,
+                        native_post,
+                    ]);
+                    owner.disposition.refuse();
+                    peer.refuse();
+                    acquisition.refuse();
+                    stage.refuse_serving();
+                    match failure {
+                        Err(panic) => {
+                            let _ = posts;
+                            std::panic::resume_unwind(panic)
+                        }
+                        Ok(Err(error)) => {
+                            let _ = posts;
+                            return Err(error);
+                        }
+                        Ok(Ok(_)) => unreachable!(),
+                    }
+                }
+            };
             let mut phase = CurrentStoragePeerPhase {
                 completion: Completion::Waiting,
                 stopped: None,
                 fence: None,
                 remote_request: peer.statement().original.clone(),
-                owner: self.owner,
+                owner,
                 acquisition,
                 local,
                 exchange,
                 peer,
             };
-            phase.check(stage)?;
-            Ok(phase)
+            let checked =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| phase.check(stage)));
+            match checked {
+                Ok(Ok(())) => Ok(phase),
+                failure => {
+                    // Retain THIS successfully constructed phase/fresh Peer
+                    // across every independent failure post; never replace it
+                    // with retained historical identity or a new acquisition.
+                    let phase_owner_post =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            phase.owner.check_resources(stage, &mut phase.acquisition)
+                        }));
+                    let phase_peer_post =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            phase.peer.check(stage, &mut phase.acquisition)
+                        }));
+                    let phase_native_post =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check()));
+                    let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+                        phase_owner_post,
+                        phase_peer_post,
+                        phase_native_post,
+                    ]);
+                    phase.refuse();
+                    stage.refuse_serving();
+                    match failure {
+                        Err(panic) => {
+                            let _ = posts;
+                            std::panic::resume_unwind(panic)
+                        }
+                        Ok(Err(error)) => {
+                            let _ = posts;
+                            Err(error)
+                        }
+                        Ok(Ok(())) => unreachable!(),
+                    }
+                }
+            }
         }
     }
 }
@@ -1094,6 +1565,20 @@ impl ControllerHolderPeerContinuity {
     ) -> Result<ControllerCurrentRendezvous<'_>> {
         self.owner.prepare_current(stage, purpose)
     }
+
+    pub(in crate::security_epoch) fn prepare_backup_source(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        binding: &Digest,
+        action: &Digest,
+    ) -> Result<ControllerCurrentRendezvous<'_>> {
+        ControllerCurrentRendezvous::prepare_backup_source(
+            PeerPhaseOwner::Borrowed(&mut self.owner),
+            stage,
+            binding,
+            action,
+        )
+    }
 }
 
 impl<'peer> ControllerCurrentRendezvous<'peer> {
@@ -1102,6 +1587,11 @@ impl<'peer> ControllerCurrentRendezvous<'peer> {
         stage: &mut EnrolledRoleStage<'_>,
         purpose: StoragePeerPurpose,
     ) -> Result<Self> {
+        if purpose == StoragePeerPurpose::ScheduledBackupSource {
+            owner.disposition.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("storage_peer_dedicated_backup_source_required");
+        }
         let (acquisition, local, sequence) =
             owner.start(stage, NativeRole::EpochController, purpose)?;
         #[cfg(not(target_os = "linux"))]
@@ -1144,6 +1634,81 @@ impl<'peer> ControllerCurrentRendezvous<'peer> {
         }
     }
 
+    fn prepare_backup_source(
+        mut owner: PeerPhaseOwner<'peer>,
+        stage: &mut EnrolledRoleStage<'_>,
+        binding: &Digest,
+        action: &Digest,
+    ) -> Result<Self> {
+        let purpose = StoragePeerPurpose::ScheduledBackupSource;
+        let (acquisition, local, sequence) =
+            owner.start(stage, NativeRole::EpochController, purpose)?;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (acquisition, local, sequence, binding, action);
+            anyhow::bail!("storage_peer_platform_unsupported");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut acquisition = acquisition;
+            let initial = owner.initial.clone();
+            owner.check_resources(stage, &mut acquisition)?;
+            let wake = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner.channel.notify_idle(
+                    super::super::peer_idle::PeerChannel::BackupSourceWake,
+                    &initial,
+                    sequence,
+                )
+            }));
+            let wake_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner.check_resources(stage, &mut acquisition)
+            }));
+            if !matches!(&wake, Ok(Ok(()))) || !matches!(&wake_post, Ok(Ok(()))) {
+                owner.disposition.refuse();
+                acquisition.refuse();
+                stage.refuse_serving();
+            }
+            match wake {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(Err(error)) => return Err(error),
+                Ok(Ok(())) => match wake_post {
+                    Err(panic) => std::panic::resume_unwind(panic),
+                    Ok(result) => result?,
+                },
+            }
+            owner.channel.receive_idle(
+                super::super::peer_idle::PeerChannel::Storage,
+                &initial,
+                sequence,
+                &mut acquisition,
+            )?;
+            owner.check_resources(stage, &mut acquisition)?;
+            let nonce = protocol::nonce("backup-source-peer-controller")?;
+            let ready = stage
+                .storage()?
+                .sign_storage_message(Body::BackupSourceBeginReady {
+                    controller: Box::new(local.clone()),
+                    initial: owner.initial.clone(),
+                    sequence,
+                    nonce: nonce.clone(),
+                    binding: binding.clone(),
+                    action: action.clone(),
+                })?;
+            owner
+                .channel
+                .send_storage(&ready, stage, &mut acquisition)?;
+            owner.check_resources(stage, &mut acquisition)?;
+            Ok(ControllerCurrentRendezvous {
+                owner,
+                acquisition,
+                local,
+                sequence,
+                nonce,
+                purpose,
+            })
+        }
+    }
+
     pub(crate) fn accept_current(
         self,
         stage: &mut EnrolledRoleStage<'_>,
@@ -1164,6 +1729,21 @@ impl<'peer> ControllerCurrentRendezvous<'peer> {
         self.accept_expected(
             stage,
             super::super::storage_peer_wire::CurrentExpectation::AdminRead(binding),
+        )
+    }
+
+    pub(in crate::security_epoch) fn accept_backup_source(
+        self,
+        stage: &mut EnrolledRoleStage<'_>,
+        binding: &Digest,
+        action: &Digest,
+    ) -> Result<CurrentStoragePeerPhase<'peer>> {
+        self.accept_expected(
+            stage,
+            super::super::storage_peer_wire::CurrentExpectation::ScheduledBackupSource {
+                binding,
+                action,
+            },
         )
     }
 
@@ -2775,3 +3355,497 @@ mod retained_identity_source_tests {
         assert!(actual.child.is_some() && !actual.checked);
     }
 }
+
+#[cfg(test)]
+mod backup_source_wait_controls {
+    // Compare complete syntax while ignoring only optional trailing commas.
+    // Literal contents, call targets, blocks and every statement remain intact.
+    trait LayoutTokens: quote::ToTokens {
+        fn layout_tokens(&self) -> String {
+            fn trim(stream: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+                stream.into_iter().map(|token| match token {
+                    proc_macro2::TokenTree::Group(group) => {
+                        let mut inner=trim(group.stream()).into_iter().collect::<Vec<_>>();
+                        if group.delimiter()!=proc_macro2::Delimiter::Parenthesis && matches!(inner.last(),Some(proc_macro2::TokenTree::Punct(p)) if p.as_char()==',') {inner.pop();}
+                        proc_macro2::TokenTree::Group(proc_macro2::Group::new(group.delimiter(),inner.into_iter().collect()))
+                    }
+                    other => other,
+                }).collect()
+            }
+            trim(self.to_token_stream()).to_string()
+        }
+    }
+    impl<T: quote::ToTokens> LayoutTokens for T {}
+
+    #[test]
+    fn optional_layout_commas_preserve_tuple_shape_literals_calls_and_nonterminal_items() {
+        let shape = |text: &str| {
+            text.parse::<proc_macro2::TokenStream>()
+                .unwrap()
+                .layout_tokens()
+        };
+        assert_ne!(shape("(owner,)"), shape("(owner)"));
+        assert_ne!(shape("[(owner,)]"), shape("[(owner)]"));
+        assert_eq!(shape("[owner,]"), shape("[owner]"));
+        assert_eq!(
+            shape("Record { field: owner, }"),
+            shape("Record { field: owner }")
+        );
+        assert_ne!(shape("[owner, other]"), shape("[owner]"));
+        assert_ne!(shape("checked(owner)"), shape("unchecked(owner)"));
+        assert_eq!(shape("call(owner,)"), "call (owner ,)");
+        assert_eq!(shape(r#""[owner,]""#), r#""[owner,]""#);
+        assert_ne!(shape("|| { checked(); other() }"), shape("|| checked()"));
+    }
+
+    use super::source_wait_ready;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[derive(Debug)]
+    struct Expired;
+    impl std::fmt::Display for Expired {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("model expiry")
+        }
+    }
+    impl std::error::Error for Expired {}
+
+    #[test]
+    fn model_empty_polls_never_override_expiry_and_ready_at_expiry_is_refused() {
+        // DATA-only outcomes for the SAME selector used by the actual loop.
+        // This does not construct a stage, clock, pending peer, or native owner.
+        for ready in [false, true] {
+            for _ in 0..3 {
+                assert!(!source_wait_ready(Ok(Ok(false)), Ok(Ok(()))).unwrap());
+            }
+            let error: anyhow::Error = Expired.into();
+            let original = std::ptr::from_ref(error.downcast_ref::<Expired>().unwrap());
+            let refused = source_wait_ready(Ok(Ok(ready)), Ok(Err(error))).unwrap_err();
+            assert_eq!(
+                original,
+                std::ptr::from_ref(refused.downcast_ref::<Expired>().unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn model_actual_poll_error_or_panic_remains_primary_after_failed_posts() {
+        let error: anyhow::Error = Expired.into();
+        let original = std::ptr::from_ref(error.downcast_ref::<Expired>().unwrap());
+        let refused = source_wait_ready(
+            Ok(Err(error)),
+            Ok(Err(anyhow::anyhow!("model hold refused"))),
+        )
+        .unwrap_err();
+        assert_eq!(
+            original,
+            std::ptr::from_ref(refused.downcast_ref::<Expired>().unwrap())
+        );
+        let payload: Box<dyn std::any::Any + Send> = Box::new(73_u64);
+        let original = std::ptr::from_ref(&*payload);
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            source_wait_ready(Err(payload), Ok(Err(Expired.into())))
+        }))
+        .unwrap_err();
+        assert!(std::ptr::addr_eq(original, std::ptr::from_ref(&*panic)));
+        assert_eq!(*panic.downcast::<u64>().unwrap(), 73);
+    }
+
+    fn method(source: &str, owner: &str, name: &str) -> syn::ImplItemFn {
+        let file = syn::parse_file(source).unwrap();
+        let methods = file
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                syn::Item::Impl(item)
+                    if matches!(&*item.self_ty,syn::Type::Path(path)
+                if path.path.segments.last().is_some_and(|part|part.ident==owner)) =>
+                {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .flat_map(|item| item.items)
+            .filter_map(|item| match item {
+                syn::ImplItem::Fn(item) if item.sig.ident == name => Some(item),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(methods.len(), 1);
+        methods.into_iter().next().unwrap()
+    }
+
+    fn function(source: &str, name: &str) -> syn::ItemFn {
+        let items = syn::parse_file(source)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                syn::Item::Fn(item) if item.sig.ident == name => Some(item),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(items.len(), 1);
+        items.into_iter().next().unwrap()
+    }
+
+    fn exact_ready_loop(actual: &syn::ItemFn) -> bool {
+        use syn::visit::Visit;
+        #[derive(Default)]
+        struct Loops(Vec<syn::ExprLoop>);
+        impl<'ast> Visit<'ast> for Loops {
+            fn visit_expr_loop(&mut self, item: &'ast syn::ExprLoop) {
+                self.0.push(item.clone());
+                syn::visit::visit_expr_loop(self, item);
+            }
+        }
+        let expected: syn::ExprLoop = syn::parse_quote!(loop {
+            observation.check(stage)?;
+            hold.check_drained()?;
+            acquisition.remaining()?;
+            let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner.channel.idle_pending()
+            }));
+            let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                owner.check_resources(stage, &mut acquisition)
+            }));
+            let held =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.check_drained()));
+            let old =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observation.check(stage)));
+            let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+                native, held, old,
+            ]);
+            if !matches!(&polled, Ok(Ok(_))) || !matches!(&posts, Ok(Ok(()))) {
+                owner.disposition.refuse();
+                acquisition.refuse();
+                stage.refuse_serving();
+                hold.refuse();
+            }
+            if source_wait_ready(polled, posts)? {
+                break;
+            }
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        });
+        let mut loops = Loops::default();
+        loops.visit_block(&actual.block);
+        loops.0.len() == 1 && loops.0[0].layout_tokens() == expected.layout_tokens()
+    }
+
+    fn closed_source_start(actual: &syn::ImplItemFn) -> bool {
+        let Some(syn::Stmt::Local(local))=actual.block.stmts.iter().find(|s|
+            matches!(s,syn::Stmt::Local(l)if matches!(&l.pat,syn::Pat::Ident(p)if p.ident=="acquisition"))
+        ) else {return false;};
+        let Some(init) = &local.init else {
+            return false;
+        };
+        let syn::Expr::Match(selected) = &*init.expr else {
+            return false;
+        };
+        let expected: syn::ExprMatch = syn::parse_quote!(match purpose {
+            StoragePeerPurpose::CurrentServing | StoragePeerPurpose::AdminRead => {
+                stage.narrow_io_acquisition(5)?
+            }
+            StoragePeerPurpose::BootstrapCreate | StoragePeerPurpose::BootstrapComplete => {
+                stage.storage()?.narrow_storage_bootstrap_io_acquisition(
+                    STORAGE_BOOTSTRAP_LIMIT.as_secs().try_into()?,
+                )?
+            }
+            StoragePeerPurpose::ScheduledBackupSource => {
+                anyhow::bail!("native_backup_source_supplier_unavailable")
+            }
+        });
+        selected.layout_tokens() == expected.layout_tokens()
+    }
+
+    #[test]
+    fn actual_source_peer_start_stays_closed_instead_of_borrowing_an_ordinary_clock() {
+        let source = include_str!("continuation.rs");
+        let actual = method(source, "RetainedPeer", "start_phase");
+        assert!(closed_source_start(&actual));
+        let at=actual.block.stmts.iter().position(|s|
+            matches!(s,syn::Stmt::Local(l)if matches!(&l.pat,syn::Pat::Ident(p)if p.ident=="acquisition"))
+        ).unwrap();
+        for mode in 0..4 {
+            let mut changed = actual.clone();
+            let syn::Stmt::Local(local) = &mut changed.block.stmts[at] else {
+                unreachable!()
+            };
+            let syn::Expr::Match(selected) = &mut *local.init.as_mut().unwrap().expr else {
+                unreachable!()
+            };
+            assert_eq!(selected.arms.len(), 3);
+            match mode {
+                0 => {
+                    selected.arms.pop();
+                }
+                1 => {
+                    selected.arms[2].body = syn::parse_quote!({ stage.narrow_io_acquisition(5)? });
+                }
+                2 => {
+                    selected.arms[0].pat = syn::parse_quote!(
+                        StoragePeerPurpose::CurrentServing
+                            | StoragePeerPurpose::AdminRead
+                            | StoragePeerPurpose::ScheduledBackupSource
+                    );
+                }
+                _ => {
+                    selected.arms[2].pat = syn::parse_quote!(_);
+                }
+            }
+            assert!(
+                !closed_source_start(&changed),
+                "closed Source mutant {mode}"
+            );
+        }
+    }
+
+    fn final_phase_posts(source: &str) -> bool {
+        let body = method(source, "AppCurrentExchangeStart", "finish")
+            .block
+            .layout_tokens();
+        use syn::visit::Visit;
+        #[derive(Default)]
+        struct Posts(Vec<String>);
+        impl<'ast> Visit<'ast> for Posts {
+            fn visit_local(&mut self, item: &'ast syn::Local) {
+                if matches!(&item.pat,syn::Pat::Ident(name) if ["phase_owner_post","phase_peer_post","phase_native_post"].iter().any(|v|name.ident==*v))
+                {
+                    self.0.push(item.layout_tokens());
+                }
+                syn::visit::visit_local(self, item);
+            }
+        }
+        let mut posts = Posts::default();
+        posts.visit_block(&method(source, "AppCurrentExchangeStart", "finish").block);
+        let expected: [syn::Stmt; 3] = [
+            syn::parse_quote!(let phase_owner_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { phase.owner.check_resources(stage,&mut phase.acquisition) }));),
+            syn::parse_quote!(let phase_peer_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { phase.peer.check(stage,&mut phase.acquisition) }));),
+            syn::parse_quote!(let phase_native_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check()));),
+        ];
+        if posts.0
+            != expected
+                .iter()
+                .map(|stmt| stmt.layout_tokens())
+                .collect::<Vec<_>>()
+        {
+            return false;
+        }
+        let required = [
+            "phase . check (stage)",
+            "phase . owner . check_resources (stage , & mut phase . acquisition)",
+            "phase . peer . check (stage , & mut phase . acquisition)",
+            "[phase_owner_post , phase_peer_post , phase_native_post]",
+            "phase . refuse ()",
+        ];
+        required
+            .iter()
+            .all(|needle| body.matches(needle).count() == 1)
+            && body.find(required[0]) < body.find(required[1])
+            && body.find(required[1]) < body.find(required[2])
+            && body.find(required[2]) < body.find(required[3])
+            && body.find(required[3]) < body.find(required[4])
+    }
+
+    #[test]
+    fn actual_final_validation_keeps_the_same_fresh_peer_until_failure_posts_finish() {
+        let source = include_str!("continuation.rs");
+        assert!(final_phase_posts(source));
+        // Bind mutations to the one ACTUAL production method. Searching the
+        // whole file also matches this test's quoted expectations and strings.
+        let actual = method(source, "AppCurrentExchangeStart", "finish");
+        let normalized =
+            quote::quote! { impl AppCurrentExchangeStart<'_> { #actual } }.layout_tokens();
+        let native: syn::Stmt = syn::parse_quote!(let phase_native_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check())););
+        let native = native.layout_tokens();
+        let constant: syn::Stmt = syn::parse_quote!(let phase_native_post=Ok(Ok(())););
+        assert_eq!(normalized.matches(&native).count(), 1);
+        assert!(!final_phase_posts(&normalized.replacen(
+            &native,
+            &constant.layout_tokens(),
+            1
+        )));
+        for old in [
+            "phase . owner . check_resources (stage , & mut phase . acquisition)",
+            "phase . peer . check (stage , & mut phase . acquisition)",
+            "[phase_owner_post , phase_peer_post , phase_native_post]",
+        ] {
+            assert_eq!(normalized.matches(old).count(), 1);
+            assert!(!final_phase_posts(&normalized.replacen(
+                old,
+                "unrelated ()",
+                1
+            )));
+        }
+    }
+
+    #[test]
+    fn actual_ready_loop_mutants_change_the_real_pre_post_and_refusal_statements() {
+        use syn::visit::Visit;
+        #[derive(Default)]
+        struct Loops(Vec<syn::ExprLoop>);
+        impl<'ast> Visit<'ast> for Loops {
+            fn visit_expr_loop(&mut self, item: &'ast syn::ExprLoop) {
+                self.0.push(item.clone());
+                syn::visit::visit_expr_loop(self, item);
+            }
+        }
+        let source = include_str!("continuation.rs");
+        let actual = function(source, "begin_app_backup_source");
+        let mut loops = Loops::default();
+        loops.visit_block(&actual.block);
+        assert_eq!(loops.0.len(), 1);
+        let loop_text = loops.0[0].layout_tokens();
+        for (old, new) in [
+            ("observation . check", "observation . unchecked"),
+            ("hold . check_drained", "hold . unchecked"),
+            ("owner . check_resources", "owner . unchecked"),
+            ("owner . disposition . refuse", "unrelated"),
+            ("[native , held , old]", "[native , held]"),
+            ("source_wait_ready (polled , posts)", "Ok (true)"),
+        ] {
+            assert!(loop_text.contains(old));
+            let mutation: syn::ExprLoop = syn::parse_str(&loop_text.replacen(old, new, 1)).unwrap();
+            let mut changed = actual.clone();
+            let mut replacements = 0;
+            for stmt in &mut changed.block.stmts {
+                if let syn::Stmt::Expr(syn::Expr::Block(block), _) = stmt {
+                    for inner in &mut block.block.stmts {
+                        if let syn::Stmt::Expr(syn::Expr::Loop(item), _) = inner {
+                            *item = mutation.clone();
+                            replacements += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(replacements, 1, "actual loop mutation target {old}");
+            assert!(!exact_ready_loop(&changed), "real loop mutant {old}");
+        }
+    }
+
+    fn guarded_source(source: &str) -> bool {
+        let actual = function(source, "begin_app_backup_source");
+        let body = actual.block.layout_tokens();
+        let post = function(source, "source_preamble_post")
+            .block
+            .layout_tokens();
+        exact_ready_loop(&actual)
+            && body.matches(". start_phase").count() == 1
+            && body.matches("observation . check (stage)").count() == 4
+            && body.matches("hold . check_drained").count() == 4
+            && body.matches(". receive_idle").count() == 1
+            && body.matches(". notify_idle").count() == 1
+            && body.matches("source_preamble_post").count() == 4
+            && body.matches("source_wait_ready (polled , posts)").count() == 1
+            && matches!((body.find("PeerChannel :: BackupSourceWake"),body.find("PeerChannel :: Storage")),(Some(wake),Some(reply)) if wake<reply)
+            && matches!((body.find("Peer :: authenticate_request"),body.find(". finish_backup_source")),(Some(auth),Some(finish)) if auth<finish)
+            && !body.contains(". require_sqlite")
+            && !body.contains(". sqlite_cohort")
+            && body.contains("from_millis (5)")
+            && !body.contains("begin_current_stage")
+            && !body.contains("NativeAcquisition ::")
+            && !body.contains(". complete")
+            && !body.contains("Disposition :: Ready")
+            && post.matches("owner . check_resources").count() == 1
+            && post.matches("hold . check_drained").count() == 1
+            && post.matches("observation . check (stage)").count() == 1
+            && post.contains("[native , held , old]")
+            && post.contains("owner . disposition . refuse")
+            && post.contains("stage . refuse_serving")
+            && post.contains("hold . refuse")
+    }
+
+    #[test]
+    fn actual_source_factory_consumes_only_its_wake_under_one_original_and_cannot_rearm() {
+        let source = include_str!("continuation.rs");
+        assert!(guarded_source(source));
+        let parsed = syn::parse_file(source).unwrap();
+        let actual = function(source, "begin_app_backup_source");
+        for (old, new) in [
+            ("PeerChannel :: BackupSourceWake", "PeerChannel :: Storage"),
+            ("source_preamble_post", "unchecked"),
+            ("source_wait_ready (polled , posts)", "Ok (true)"),
+        ] {
+            let body = actual.block.layout_tokens();
+            assert!(body.contains(old));
+            let mut mutation = actual.clone();
+            *mutation.block = syn::parse_str(&body.replacen(old, new, 1)).unwrap();
+            let mut changed = parsed.clone();
+            for item in &mut changed.items {
+                if let syn::Item::Fn(item) = item
+                    && item.sig.ident == "begin_app_backup_source"
+                {
+                    *item = mutation.clone();
+                }
+            }
+            assert!(
+                !guarded_source(&changed.layout_tokens()),
+                "actual source mutant {old}"
+            );
+        }
+        let shared = method(source, "AppCurrentExchangeStart", "finish")
+            .block
+            .layout_tokens();
+        assert_eq!(shared.matches("self . owner").count(), 1);
+        assert_eq!(
+            shared.matches("owner . channel . receive_storage").count(),
+            2
+        );
+        let selected = method(source, "AppCurrentExchangeStart", "finish_backup_source")
+            .block
+            .layout_tokens();
+        assert!(
+            selected.find("file . require_sqlite").unwrap()
+                < selected.find("let peer_post").unwrap()
+        );
+        assert!(selected.find("let hold_post").unwrap() < selected.find("self . finish").unwrap());
+    }
+
+    fn keeper_observation_guard(source: &str) -> bool {
+        let body = method(source, "AppCurrentExchangeStart", "finish_backup_source")
+            .block
+            .layout_tokens();
+        let before = "observation . check (stage)";
+        let keeper = "file . require_sqlite (stage)";
+        let old: syn::Stmt = syn::parse_quote!(let old_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observation.check(stage))););
+        body.matches(before).count() == 2
+            && body.matches(keeper).count() == 1
+            && body.find(before) < body.find(keeper)
+            && body.contains(&old.layout_tokens())
+            && body.contains("[owner_post , peer_post , file_post , hold_post , old_post]")
+            && body.find("let old_post") < body.find("self . finish")
+    }
+
+    #[test]
+    fn actual_saved_old_observation_is_checked_after_wait_before_keeper_and_in_independent_posts() {
+        let source = include_str!("continuation.rs");
+        assert!(keeper_observation_guard(source));
+        let normalized = syn::parse_file(source).unwrap().layout_tokens();
+        let actual =
+            method(source, "AppCurrentExchangeStart", "finish_backup_source").layout_tokens();
+        for (old, new) in [
+            ("observation . check (stage)", "Ok (())"),
+            (
+                "[owner_post , peer_post , file_post , hold_post , old_post]",
+                "[owner_post , peer_post , file_post , hold_post]",
+            ),
+        ] {
+            assert!(actual.contains(old));
+            let changed = actual.replacen(old, new, 1);
+            assert_eq!(normalized.matches(&actual).count(), 1);
+            assert!(!keeper_observation_guard(
+                &normalized.replacen(&actual, &changed, 1)
+            ));
+        }
+        let old: syn::Stmt = syn::parse_quote!(let old_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observation.check(stage))););
+        let replacement: syn::Stmt = syn::parse_quote!(let old_post=Ok(Ok(())););
+        assert_eq!(actual.matches(&old.layout_tokens()).count(), 1);
+        let changed = actual.replace(&old.layout_tokens(), &replacement.layout_tokens());
+        assert!(!keeper_observation_guard(
+            &normalized.replacen(&actual, &changed, 1)
+        ));
+    }
+}
+
+// The factored native packet owner is closed material, never a transferable
+// signer, permission, descriptor getter or DATA-constructible role.

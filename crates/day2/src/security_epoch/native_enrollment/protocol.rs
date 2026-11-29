@@ -160,6 +160,192 @@ pub(super) struct BackupObserverIdentityData {
     pub public_key: String,
 }
 
+/// Fixed source-free comparison binding for the pre-observation purpose.
+/// A decoded value is neither a protected CREATE witness nor a native owner.
+/// The base Offer is private until the actual requester/CREATE observation has
+/// completed; no Source epoch/artifact is represented by this record.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BackupPreObservationBindingData {
+    policy: Digest,
+    issuer: Digest,
+    requester_policy: Digest,
+    base_offer: crate::security_epoch::scheduled_backup::requester::SubmitOfferData,
+    request: Digest,
+    challenge: Digest,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum BackupPreObservationWireData {
+    #[serde(rename = "preobserve_backup_requester_v1")]
+    Requester {
+        binding: BackupPreObservationBindingData,
+    },
+}
+
+impl BackupPreObservationBindingData {
+    pub(super) fn new_data(
+        identity: &BackupObserverIdentityData,
+        base_offer: &crate::security_epoch::scheduled_backup::requester::SubmitOfferData,
+        nonces: (&Digest, &Digest),
+    ) -> Result<Self> {
+        identity.certificate.verify(&identity.policy)?;
+        let selected = identity
+            .policy
+            .scheduled_backup
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("native_backup_requester_disabled"))?;
+        selected.validate_data()?;
+        let controller = Digest::of(&(
+            "day2-scheduled-backup-controller-v1",
+            &identity.public_key,
+            &identity.controller,
+        ))?;
+        ensure!(
+            base_offer.controller == controller
+                && identity.controller.code == *identity.policy.code(NativeRole::EpochController),
+            "native_backup_preobserve_controller_changed"
+        );
+        let issuer = identity.certificate.digest()?;
+        ensure!(
+            base_offer.issuer == issuer,
+            "native_backup_preobserve_issuer_changed"
+        );
+        let value = Self {
+            policy: identity.policy.digest()?,
+            issuer,
+            requester_policy: Digest::of(&(
+                "day2-scheduled-backup-preobserve-policy-v1",
+                selected,
+            ))?,
+            base_offer: base_offer.clone(),
+            request: nonces.0.clone(),
+            challenge: nonces.1.clone(),
+        };
+        value.require_shape_data()?;
+        Ok(value)
+    }
+
+    fn require_shape_data(&self) -> Result<()> {
+        ensure!(
+            self.request != self.challenge
+                && self.base_offer.requester_nonce != self.base_offer.controller_nonce,
+            "native_backup_preobserve_reflected_nonce"
+        );
+        ensure!(
+            self.base_offer.issuer == self.issuer,
+            "native_backup_preobserve_issuer_changed"
+        );
+        Ok(())
+    }
+
+    pub(super) fn encode_data(&self) -> Result<Vec<u8>> {
+        self.require_shape_data()?;
+        let bytes = serde_json::to_vec(&BackupPreObservationWireData::Requester {
+            binding: self.clone(),
+        })?;
+        ensure!(bytes.len() <= MAX_PACKET, "native_backup_preobserve_bound");
+        Ok(bytes)
+    }
+
+    pub(super) fn decode_data(bytes: &[u8]) -> Result<Self> {
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= MAX_PACKET,
+            "native_backup_preobserve_bound"
+        );
+        let packet: BackupPreObservationWireData = crate::json::decode(bytes)
+            .map_err(|_| anyhow::anyhow!("native_backup_preobserve_encoding"))?;
+        ensure!(
+            serde_json::to_vec(&packet)? == bytes,
+            "native_backup_preobserve_noncanonical"
+        );
+        let BackupPreObservationWireData::Requester { binding } = packet;
+        binding.require_shape_data()?;
+        Ok(binding)
+    }
+
+    pub(super) fn require_context_data(
+        &self,
+        identity: &BackupObserverIdentityData,
+        base_offer: &crate::security_epoch::scheduled_backup::requester::SubmitOfferData,
+        nonces: (&Digest, &Digest),
+    ) -> Result<()> {
+        ensure!(
+            *self == Self::new_data(identity, base_offer, nonces)?,
+            "native_backup_preobserve_context_changed"
+        );
+        Ok(())
+    }
+
+    /// Comparison only: the caller owes the SAME retained native pre-observed
+    /// workload/slot and a fresh actual Source selection, not packet-chosen
+    /// expected values. This cannot construct admission, a role or completion.
+    pub(super) fn require_final_intent_data(
+        &self,
+        identity: &BackupObserverIdentityData,
+        base_offer: &crate::security_epoch::scheduled_backup::requester::SubmitOfferData,
+        nonces: (&Digest, &Digest),
+        intent: &[u8],
+        observed: (
+            &ProcessData,
+            &RuntimeBinding,
+            &crate::security_epoch::scheduled_backup::requester::WorkloadData,
+        ),
+        source: (day2_capabilities::security_epoch::SecurityEpoch, &Digest),
+    ) -> Result<()> {
+        use crate::security_epoch::scheduled_backup::requester;
+        self.require_context_data(identity, base_offer, nonces)?;
+        requester::require_submit_offer_data(intent, &self.base_offer)?;
+        let job = Digest::of(&("day2-scheduled-backup-process-v1", observed.0))?;
+        ensure!(
+            job == self.base_offer.job,
+            "native_backup_preobserve_job_changed"
+        );
+        require_backup_runtime_data(
+            &identity.policy,
+            &identity.controller,
+            observed.0,
+            observed.1,
+            observed.2,
+        )?;
+        let selected = identity
+            .policy
+            .scheduled_backup
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("native_backup_requester_disabled"))?;
+        requester::require_observed_workload_data(selected, intent, observed.2)?;
+        requester::require_source_selection_data(intent, &identity.policy.store, source.0, source.1)
+    }
+}
+
+fn require_backup_runtime_data(
+    policy: &EnrollmentPolicy,
+    controller: &ProcessData,
+    job: &ProcessData,
+    runtime: &RuntimeBinding,
+    workload: &crate::security_epoch::scheduled_backup::requester::WorkloadData,
+) -> Result<()> {
+    let selected = policy
+        .scheduled_backup
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("native_backup_requester_disabled"))?;
+    ensure!(
+        runtime.node_uid == policy.runtime.node_uid
+            && runtime.boot == job.boot
+            && runtime.boot == controller.boot
+            && runtime.container.pod_name == workload.pod_name
+            && runtime.container.pod_uid == workload.pod_uid
+            && runtime.container.container_id == workload.container_id
+            && runtime.container.restart_count == workload.restart_count
+            && runtime.container.node_name == selected.node_name
+            && runtime.container.container_name == selected.container
+            && runtime.container.image == selected.image,
+        "native_backup_observation_runtime_changed"
+    );
+    Ok(())
+}
+
 impl SignedBackupObservation {
     /// Historical comparison DATA only. The caller must separately retain the
     /// actual submitted Job/socket and both actual kernel issuer receipts.
@@ -208,20 +394,13 @@ impl SignedBackupObservation {
             intent,
             &data.workload,
         )?;
-        let runtime = &data.runtime;
-        ensure!(
-            runtime.node_uid == policy.runtime.node_uid
-                && runtime.boot == data.job.boot
-                && runtime.boot == data.controller.boot
-                && runtime.container.pod_name == data.workload.pod_name
-                && runtime.container.pod_uid == data.workload.pod_uid
-                && runtime.container.container_id == data.workload.container_id
-                && runtime.container.restart_count == data.workload.restart_count
-                && runtime.container.node_name == selected.node_name
-                && runtime.container.container_name == selected.container
-                && runtime.container.image == selected.image,
-            "native_backup_observation_runtime_changed"
-        );
+        require_backup_runtime_data(
+            policy,
+            &data.controller,
+            &data.job,
+            &data.runtime,
+            &data.workload,
+        )?;
         let origin = std::time::Duration::from_nanos(data.origin_ns);
         let deadline = std::time::Duration::from_nanos(data.deadline_ns);
         ensure!(
@@ -1171,4 +1350,390 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Packet> {
         }
     }
     Ok(serde_json::from_value(value)?)
+}
+
+#[cfg(test)]
+mod backup_pre_observation_tests {
+    use super::*;
+    use crate::security_epoch::scheduled_backup::requester;
+    use serde_json::json;
+
+    // Synthetic comparison DATA only: no native stage, issuer, Job, CREATE,
+    // Source, original or upload owner is constructed by these codec fixtures.
+    struct Fixture {
+        root: KeyOwner,
+        identity: BackupObserverIdentityData,
+        offer: requester::SubmitOfferData,
+        request: Digest,
+        challenge: Digest,
+        intent: Vec<u8>,
+        job: ProcessData,
+        runtime: RuntimeBinding,
+        workload: requester::WorkloadData,
+        artifact: Digest,
+    }
+
+    impl Fixture {
+        fn new() -> Result<Self> {
+            let root = KeyOwner::generate()?;
+            let issuer = KeyOwner::generate()?;
+            let public_key = KeyOwner::generate()?.public();
+            let mut policy = crate::security_epoch::native_enrollment::tests::policy(&root);
+            for role in [
+                &mut policy.bootstrap.app,
+                &mut policy.bootstrap.controller,
+                &mut policy.bootstrap.shell,
+            ] {
+                role.namespace.uid = "00000000-0000-0000-0000-000000000002".into();
+            }
+            let (mut selected, mut intent, mut workload) = requester::comparison_fixture_data()?;
+            selected.scope = policy.bootstrap.scope.clone();
+            selected.cluster = Digest::of(&policy.bootstrap.cluster)?;
+            selected.node_name = policy.runtime.node_name.clone();
+            selected.node = Digest::of(&(
+                "day2-scheduled-backup-node-v1",
+                &policy.runtime.node_name,
+                &policy.runtime.node_uid,
+            ))?;
+            selected.namespace = policy.bootstrap.app.namespace.clone();
+            selected.image = policy.bootstrap.app.container.image.clone();
+            policy.scheduled_backup = Some(selected.clone());
+            policy.validate()?;
+            let process = |code| ProcessData {
+                process: 71,
+                start_ticks: 123,
+                code,
+                boot: "boot-one".into(),
+                namespaces: ["time", "time_for_children", "pid", "mnt", "user", "cgroup"]
+                    .into_iter()
+                    .map(|name| (name.to_owned(), (7, 9)))
+                    .collect(),
+            };
+            let controller = process(policy.code(NativeRole::EpochController).clone());
+            let mut job = process(selected.executable.clone());
+            job.process += 1;
+            job.start_ticks += 1;
+            let issuer_data = IssuerData {
+                policy: policy.digest()?,
+                root_version: policy.root.version.clone(),
+                nonce: Digest::new(b"preobserve-fixture-issuer"),
+                public_key: issuer.public(),
+                process: process(policy.issuer_code.clone()),
+                provisioner: process(policy.provisioner_code.clone()),
+            };
+            let certificate = IssuerCertificate {
+                signature: root.sign("issuer-birth", &issuer_data)?,
+                data: issuer_data,
+            };
+            let offer = requester::SubmitOfferData::new_data(
+                Digest::of(&(
+                    "day2-scheduled-backup-controller-v1",
+                    &public_key,
+                    &controller,
+                ))?,
+                certificate.digest()?,
+                Digest::of(&("day2-scheduled-backup-process-v1", &job))?,
+                57,
+                (
+                    Digest::new(b"preobserve-fixture-hello"),
+                    Digest::new(b"preobserve-fixture-controller"),
+                ),
+                Digest::new(b"preobserve-fixture-original"),
+            )?;
+            intent["slot"]["scope"] = serde_json::to_value(&selected.scope)?;
+            intent["requester"]["cluster"] = serde_json::to_value(&selected.cluster)?;
+            intent["requester"]["node"] = serde_json::to_value(&selected.node)?;
+            intent["requester"]["namespace_uid"] = json!(selected.namespace.uid);
+            intent["requester"]["image"] = serde_json::to_value(&selected.image)?;
+            workload.admission_generation = selected.admission_generation_data()?;
+            intent["admission_generation"] = serde_json::to_value(&workload.admission_generation)?;
+            intent["destination"]["prefix"] =
+                json!(format!("{}/20261122T170000Z", selected.scope.app.as_str()));
+            let artifact = Digest::new(b"actual-source-artifact-fixture");
+            intent["source"] = json!({"store":Digest::of(&policy.store)?, "authority":policy.store.authority_key()?, "epoch":7, "artifact":artifact});
+            let intent = requester::complete_offer_intent_data(
+                &requester::fixture_intent_bytes(intent)?,
+                &offer,
+            )?;
+            let runtime = RuntimeBinding {
+                node_uid: policy.runtime.node_uid.clone(),
+                boot: job.boot.clone(),
+                container: crate::security_epoch::runtime_profile::ContainerFacts {
+                    pod_name: workload.pod_name.clone(),
+                    pod_uid: workload.pod_uid.clone(),
+                    node_name: selected.node_name.clone(),
+                    container_name: selected.container.clone(),
+                    container_id: workload.container_id.clone(),
+                    image: selected.image.clone(),
+                    restart_count: 0,
+                },
+            };
+            Ok(Self {
+                root,
+                identity: BackupObserverIdentityData {
+                    policy,
+                    certificate,
+                    controller,
+                    public_key,
+                },
+                offer,
+                request: Digest::new(b"preobserve-fixture-request"),
+                challenge: Digest::new(b"preobserve-fixture-challenge"),
+                intent,
+                job,
+                runtime,
+                workload,
+                artifact,
+            })
+        }
+
+        fn binding(&self) -> Result<BackupPreObservationBindingData> {
+            BackupPreObservationBindingData::new_data(
+                &self.identity,
+                &self.offer,
+                (&self.request, &self.challenge),
+            )
+        }
+
+        fn check(&self, binding: &BackupPreObservationBindingData, intent: &[u8]) -> Result<()> {
+            binding.require_final_intent_data(
+                &self.identity,
+                &self.offer,
+                (&self.request, &self.challenge),
+                intent,
+                (&self.job, &self.runtime, &self.workload),
+                (7.try_into()?, &self.artifact),
+            )
+        }
+    }
+
+    #[test]
+    fn fixed_pre_observation_codec_is_source_free_strict_and_not_a_final_purpose() -> Result<()> {
+        let f = Fixture::new()?;
+        let binding = f.binding()?;
+        let encoded = binding.encode_data()?;
+        assert!(encoded.len() < MAX_PACKET);
+        assert!(BackupPreObservationBindingData::decode_data(&encoded)? == binding);
+        assert_eq!(encoded, binding.encode_data()?);
+        let value: serde_json::Value = serde_json::from_slice(&encoded)?;
+        assert_eq!(value["type"], "preobserve_backup_requester_v1");
+        let body = value["binding"].as_object().unwrap();
+        assert_eq!(body.len(), 6);
+        for field in [
+            "source",
+            "epoch",
+            "artifact",
+            "intent",
+            "signature",
+            "owner",
+            "completed",
+        ] {
+            assert!(!body.contains_key(field));
+            let mut changed = value.clone();
+            changed["binding"][field] = json!("injected");
+            assert!(
+                BackupPreObservationBindingData::decode_data(&serde_json::to_vec(&changed)?)
+                    .is_err()
+            );
+        }
+        assert!(decode(&encoded).is_err());
+        assert!(requester::decode_submit_data(&encoded).is_err());
+        assert!(requester::decode_offer_data(&encoded).is_err());
+        for bad in [
+            json!({"type":"backup_observe_hello", "binding":value["binding"]}),
+            json!({"type":"preobserve_backup_requester_v1"}),
+            json!({"type":"preobserve_backup_requester_v1", "binding":null}),
+            json!({"type":"preobserve_backup_requester_v1", "binding":[]}),
+            json!({"type":"preobserve_backup_requester_v1", "binding":value["binding"], "extra":true}),
+            json!([value.clone()]),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                BackupPreObservationBindingData::decode_data(&serde_json::to_vec(&bad)?).is_err()
+            );
+        }
+        let text = String::from_utf8(encoded.clone())?;
+        for key in ["type", "policy", "controller", "requester_nonce"] {
+            let needle = format!("\"{key}\":");
+            assert_eq!(text.matches(&needle).count(), 1);
+            let duplicate = text.replacen(&needle, &format!("\"{key}\":null,{needle}"), 1);
+            assert!(BackupPreObservationBindingData::decode_data(duplicate.as_bytes()).is_err());
+        }
+        let mut trailing = encoded;
+        trailing.push(b'\n');
+        assert!(BackupPreObservationBindingData::decode_data(&trailing).is_err());
+        assert!(BackupPreObservationBindingData::decode_data(&vec![b' '; MAX_PACKET + 1]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pre_observation_context_pins_whole_policy_issuer_base_offer_and_both_fresh_nonces()
+    -> Result<()> {
+        let f = Fixture::new()?;
+        let good = f.binding()?;
+        good.require_context_data(&f.identity, &f.offer, (&f.request, &f.challenge))?;
+        for cut in 0..11 {
+            let mut changed = good.clone();
+            let foreign = Digest::new(b"changed-preobserve-context");
+            match cut {
+                0 => changed.policy = foreign,
+                1 => {
+                    changed.issuer = foreign.clone();
+                    changed.base_offer.issuer = foreign;
+                }
+                2 => changed.requester_policy = foreign,
+                3 => changed.base_offer.controller = foreign,
+                4 => changed.base_offer.job = foreign,
+                5 => changed.base_offer.connection = foreign,
+                6 => changed.base_offer.requester_nonce = foreign,
+                7 => changed.base_offer.controller_nonce = foreign,
+                8 => changed.base_offer.original = foreign,
+                9 => changed.request = foreign,
+                _ => changed.challenge = foreign,
+            }
+            // Validly encoded changed DATA still cannot match the actual context.
+            let changed = BackupPreObservationBindingData::decode_data(&changed.encode_data()?)?;
+            assert!(
+                changed
+                    .require_context_data(&f.identity, &f.offer, (&f.request, &f.challenge))
+                    .is_err(),
+                "cut {cut}"
+            );
+        }
+        assert!(
+            BackupPreObservationBindingData::new_data(
+                &f.identity,
+                &f.offer,
+                (&f.request, &f.request)
+            )
+            .is_err()
+        );
+        let mut reflected = good;
+        reflected.base_offer.controller_nonce = reflected.base_offer.requester_nonce.clone();
+        assert!(reflected.encode_data().is_err());
+        let mut other = f.identity.clone();
+        other.controller.start_ticks += 1;
+        assert!(
+            f.binding()?
+                .require_context_data(&other, &f.offer, (&f.request, &f.challenge))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pre_observation_refuses_a_root_valid_generation_with_the_same_key_and_process() -> Result<()>
+    {
+        let f = Fixture::new()?;
+        let mut changed = f.identity.clone();
+        changed.certificate.data.nonce =
+            Digest::new(b"different root-valid certificate generation");
+        changed.certificate.signature = f.root.sign("issuer-birth", &changed.certificate.data)?;
+        f.identity.certificate.verify(&f.identity.policy)?;
+        changed.certificate.verify(&changed.policy)?;
+        assert!(changed.certificate.data.public_key == f.identity.certificate.data.public_key);
+        assert!(changed.certificate.data.process == f.identity.certificate.data.process);
+        assert_ne!(
+            changed.certificate.digest()?,
+            f.identity.certificate.digest()?
+        );
+        assert!(
+            BackupPreObservationBindingData::new_data(
+                &changed,
+                &f.offer,
+                (&f.request, &f.challenge),
+            )
+            .is_err()
+        );
+        let binding = f.binding()?;
+        assert!(
+            binding
+                .require_context_data(&changed, &f.offer, (&f.request, &f.challenge),)
+                .is_err()
+        );
+        // Shape refusal is separate from a well-formed, wrong-current context.
+        for outer in [false, true] {
+            let mut bad = binding.clone();
+            if outer {
+                bad.issuer = changed.certificate.digest()?;
+            } else {
+                bad.base_offer.issuer = changed.certificate.digest()?;
+            }
+            assert!(bad.encode_data().is_err());
+            let wire =
+                serde_json::to_vec(&BackupPreObservationWireData::Requester { binding: bad })?;
+            assert!(BackupPreObservationBindingData::decode_data(&wire).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn final_pre_observation_join_keeps_winning_workload_slot_runtime_and_fresh_source()
+    -> Result<()> {
+        let f = Fixture::new()?;
+        let binding = f.binding()?;
+        f.check(&binding, &f.intent)?;
+        for pointer in [
+            "/source/store",
+            "/source/authority",
+            "/source/artifact",
+            "/transport/connection",
+            "/transport/issuer",
+            "/transport/original",
+            "/requester/process",
+        ] {
+            let mut changed: serde_json::Value = serde_json::from_slice(&f.intent)?;
+            *changed.pointer_mut(pointer).unwrap() =
+                serde_json::to_value(Digest::new(b"foreign-final-field"))?;
+            assert!(
+                f.check(&binding, &requester::fixture_intent_bytes(changed)?)
+                    .is_err(),
+                "{pointer}"
+            );
+        }
+        for (pointer, value) in [
+            ("/source/epoch", json!(8)),
+            ("/slot/scheduled_at", json!("2026-11-22T18:00:00Z")),
+            (
+                "/requester/job_uid",
+                json!("00000000-0000-0000-0000-000000000090"),
+            ),
+            (
+                "/requester/pod_uid",
+                json!("00000000-0000-0000-0000-000000000091"),
+            ),
+            (
+                "/requester/ksa_uid",
+                json!("00000000-0000-0000-0000-000000000092"),
+            ),
+        ] {
+            let mut changed: serde_json::Value = serde_json::from_slice(&f.intent)?;
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                f.check(&binding, &requester::fixture_intent_bytes(changed)?)
+                    .is_err(),
+                "{pointer}"
+            );
+        }
+        for cut in 0..6 {
+            let mut changed = Fixture::new()?;
+            let binding = changed.binding()?;
+            match cut {
+                0 => changed.workload.pod_uid = "00000000-0000-0000-0000-000000000093".into(),
+                1 => changed.workload.scheduled_slot = "2026-11-22T18:00:00Z".into(),
+                2 => changed.workload.admission_generation = Digest::new(b"foreign-enforcement"),
+                3 => changed.job.start_ticks += 1,
+                4 => {
+                    changed.runtime.container.container_id =
+                        format!("containerd://{}", "b".repeat(64))
+                }
+                _ => changed.runtime.boot = "replaced-boot".into(),
+            }
+            assert!(
+                changed.check(&binding, &changed.intent).is_err(),
+                "observed cut {cut}"
+            );
+        }
+        Ok(())
+    }
 }

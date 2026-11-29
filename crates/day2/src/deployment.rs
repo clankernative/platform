@@ -20,6 +20,12 @@ pub use terminal::NativeTerminalHold;
 mod operation;
 pub(crate) use operation::require_no_runtime_handoff;
 pub use operation::{OperationLease, guard, ping};
+/// Canonical filename DATA shared by ordinary and future native exclusion.
+/// This string grants neither a lock, source permission nor a path alias.
+pub(crate) fn operation_file_name_data(app: &str) -> Result<String> {
+    day2_contracts::names::identifier(app)?;
+    Ok(format!("{app}.operation.lock"))
+}
 
 /// Container-entrypoint cleanup, after its readiness runtime has stopped.
 /// Success means every retained native HTTP owner has actually exited. The
@@ -1479,6 +1485,12 @@ impl NativeAppStartup {
                 &identity.hosted_domain,
                 Box::new(crate::iap::GoogleKeys),
             )?;
+            if native_initial {
+                // app_receiver's Arc::get_mut has already completed. A Weak
+                // before it would break configuration; this identity is fixed
+                // before Host publication and is never bound by a backup call.
+                crate::oauth::native_management::bind_initial_backup_runtime(&runtime)?;
+            }
             observed.enter(NativeStartupStep::Host);
             let mut server = LocalServer::bind_edge_listener(
                 runtime,
