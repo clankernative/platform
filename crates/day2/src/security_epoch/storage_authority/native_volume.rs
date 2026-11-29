@@ -3238,8 +3238,14 @@ mod tests {
     fn retained_checked_tail(body: &syn::Block, state: syn::Expr) -> bool {
         let count = body.stmts.len();
         count >= 2
-            && retained_same_statement(&body.stmts[count - 2], syn::parse_quote!(self.state = #state;))
-            && retained_same_statement(&body.stmts[count - 1], syn::Stmt::Expr(syn::parse_quote!(Ok(())), None))
+            && retained_same_statement(
+                &body.stmts[count - 2],
+                syn::parse_quote!(self.state = #state;),
+            )
+            && retained_same_statement(
+                &body.stmts[count - 1],
+                syn::Stmt::Expr(syn::parse_quote!(Ok(())), None),
+            )
     }
 
     fn retained_posts_shape(source: &str) -> bool {
@@ -3329,9 +3335,15 @@ mod tests {
         use quote::ToTokens;
         let source = include_str!("native_volume.rs");
         assert!(retained_posts_shape(source));
-        let early_drop = retained_mutated_method(source, "PendingCurrentVolume", "prepare", |body| {
-            *body.stmts.last_mut().unwrap() = syn::Stmt::Expr(syn::parse_quote!(Ok({ drop(self.phase.take()); })), None);
-        });
+        let early_drop =
+            retained_mutated_method(source, "PendingCurrentVolume", "prepare", |body| {
+                *body.stmts.last_mut().unwrap() = syn::Stmt::Expr(
+                    syn::parse_quote!(Ok({
+                        drop(self.phase.take());
+                    })),
+                    None,
+                );
+            });
         assert!(!retained_posts_shape(&early_drop));
         let bypass =
             retained_mutated_method(source, "PendingCurrentVolume", "post_owner", |body| {
