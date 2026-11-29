@@ -26,7 +26,7 @@ const INITIAL_IO_CHUNK_BYTES: usize = 1024 * 1024;
 mod app;
 mod continuity;
 pub(crate) use app::{AppFileContinuity, AppPreparedFile};
-pub(super) use continuity::PendingPhysicalFilePhase;
+pub(super) use continuity::{PendingPhysicalAcquisition, PendingPhysicalFilePhase};
 #[cfg(test)]
 pub(in crate::security_epoch) use continuity::lifecycle_fixture;
 pub(crate) use continuity::{

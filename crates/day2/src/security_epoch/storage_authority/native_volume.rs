@@ -361,6 +361,16 @@ impl<'volume, 'role> PendingCurrentVolume<'volume, 'role> {
         }
     }
 
+    pub(super) fn post_controller_peer(&mut self,peer:&mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity)->Result<()> {
+        let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase)=&mut self.phase {phase.post_controller_peer(peer)}
+            else if let Some(reader)=&mut self.request.reader {peer.check_retained_identity(&mut reader.stage)}
+            else {peer.check_retained_identity(self.request.stage.as_mut().ok_or_else(||anyhow::anyhow!("storage_native_input_stage_missing"))?)}
+        }));
+        if !matches!(&posted,Ok(Ok(()))) {peer.refuse();self.refuse();}
+        match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+    }
+
     pub(super) fn prepare(&mut self) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ensure!(
@@ -1890,6 +1900,12 @@ impl NativeVolumeContinuity {
 }
 
 impl CurrentVolumePhase<'_, '_> {
+    pub(super) fn post_controller_peer(&mut self,peer:&mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity)->Result<()> {
+        let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||peer.check_retained_identity(&mut self.reader.stage)));
+        if !matches!(&posted,Ok(Ok(()))) {peer.refuse();self.refuse();}
+        match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+    }
+
     pub(super) fn post_counter(&mut self, counter: &mut PendingCounterRequest<'_>) -> Result<()> {
         let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             counter.post_retained(&mut self.reader.stage)
