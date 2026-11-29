@@ -3893,7 +3893,7 @@ mod tests {
             );
             let valid = Rc::new(Cell::new(true));
             let read = if has_budget {
-                Some(firestore::PendingEpochRead::new(original.budget().unwrap()))
+                Some(super::firestore::PendingEpochRead::new(original.budget().unwrap()))
             } else {
                 None
             };
