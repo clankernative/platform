@@ -9,7 +9,8 @@ use crate::security_epoch::controller::preparation_timing::{Operation, Timings};
 use crate::security_epoch::{
     admission_work::{self, Work},
     authenticated_reads::{
-        ControllerEpochReads, ProviderEpochReads, RefusalGuard, StorageMetadataRead,
+        ControllerEpochReads, PendingCounterRequest, ProviderEpochReads, RefusalGuard,
+        StorageMetadataRead,
     },
     credential_material::CredentialMaterial,
     identity_protocol,
@@ -288,9 +289,78 @@ pub(super) struct PendingCurrentVolume<'volume, 'role> {
     request: PendingProviderRequest<'role>,
     phase: Option<CurrentVolumePhase<'volume, 'role>>,
     state: ProviderRequestState,
+    counter_entry_spent: bool,
+}
+
+pub(super) fn spend_counter_entry(spent: &mut bool) -> Result<()> {
+    ensure!(
+        !std::mem::replace(spent, true),
+        "retained_counter_preparation_entry_spent"
+    );
+    Ok(())
 }
 
 impl<'volume, 'role> PendingCurrentVolume<'volume, 'role> {
+    /// Fixed counter-before-physical preparation, using only this root's
+    /// actually held input stage and retained selection. No stage escapes.
+    pub(super) fn prepare_counter(
+        &mut self,
+        counter: &mut PendingCounterRequest<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            spend_counter_entry(&mut self.counter_entry_spent)?;
+            ensure!(
+                self.state == ProviderRequestState::Fresh
+                    && self.resources.is_some()
+                    && self.phase.is_none()
+                    && self.request.state == ProviderRequestState::Fresh
+                    && self.request.reader.is_none(),
+                "retained_counter_physical_preparation_spent"
+            );
+            let stage = self
+                .request
+                .stage
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("storage_native_input_stage_missing"))?;
+            counter.prepare(stage, self.policy, self.store, NativeRole::EpochController)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) {
+            counter.refuse();
+            self.refuse();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    /// Owed post after partial or whole preparation. No file/disposition or
+    /// positive-validity predicate may suppress the actual counter's posts.
+    pub(super) fn post_counter(&mut self, counter: &mut PendingCounterRequest<'_>) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.post_counter(counter)
+            } else if let Some(reader) = &mut self.request.reader {
+                counter.post_retained(&mut reader.stage)
+            } else {
+                let stage = self
+                    .request
+                    .stage
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("storage_native_input_stage_missing"))?;
+                counter.post_retained(stage)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            counter.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     pub(super) fn prepare(&mut self) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ensure!(
@@ -359,7 +429,7 @@ impl<'volume, 'role> PendingCurrentVolume<'volume, 'role> {
         Ok(())
     }
 
-    fn post_owner(&mut self) -> Result<()> {
+    pub(super) fn post_owner(&mut self) -> Result<()> {
         if let Some(phase) = &mut self.phase {
             phase.post_retained_owner()
         } else {
@@ -403,6 +473,7 @@ impl<'volume, 'role> PendingCurrentVolume<'volume, 'role> {
 
     pub(super) fn refuse(&mut self) {
         self.state = ProviderRequestState::Refused;
+        self.counter_entry_spent = true;
         self.request.refuse();
         self.admitted_profile.valid.set(false);
         if let Some(resources) = self.resources.as_deref_mut() {
@@ -660,7 +731,7 @@ impl Drop for ProfileBorrowFailure {
 // Only already evaluated results, no callback or native authority. The actual
 // original-profile post is attempted even when duplication/child checking
 // refuses or unwinds; its result cannot replace the earlier primary.
-fn settle_retained_posts(
+pub(super) fn settle_retained_posts(
     requested: std::thread::Result<Result<()>>,
     original_post: std::thread::Result<Result<()>>,
 ) -> Result<()> {
@@ -1713,16 +1784,6 @@ impl NativeVolumeContinuity {
         Ok(phase)
     }
 
-    pub(super) fn begin_current<'volume, 'role>(
-        &'volume mut self,
-        stage: EnrolledRoleStage<'role>,
-    ) -> Result<CurrentVolumePhase<'volume, 'role>> {
-        let mut pending = self.retain_current(stage);
-        pending.prepare()?;
-        pending.require_checked()?;
-        Ok(pending.move_checked())
-    }
-
     pub(super) fn retain_current<'volume, 'role>(
         &'volume mut self,
         stage: EnrolledRoleStage<'role>,
@@ -1747,6 +1808,7 @@ impl NativeVolumeContinuity {
             request: PendingProviderRequest::new(stage),
             phase: None,
             state: ProviderRequestState::Fresh,
+            counter_entry_spent: false,
         }
     }
 
@@ -1828,6 +1890,20 @@ impl NativeVolumeContinuity {
 }
 
 impl CurrentVolumePhase<'_, '_> {
+    pub(super) fn post_counter(&mut self, counter: &mut PendingCounterRequest<'_>) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            counter.post_retained(&mut self.reader.stage)
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            counter.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     /// The same actual owner and stage, even after file/disposition failure.
     /// Do not precheck resources, file or continuation before this owed post.
     /// Initial/cold construction cannot satisfy this retained-only operation.
@@ -2751,7 +2827,9 @@ mod tests {
                 }
             }
             syn::Expr::Struct(value) => {
-                value.fields.pop_punct();
+                if value.rest.is_none() {
+                    value.fields.pop_punct();
+                }
                 for field in &mut value.fields {
                     retained_normalize_expression(&mut field.expr);
                 }
@@ -2806,9 +2884,22 @@ mod tests {
         }
     }
 
+    fn retained_normalize_pattern(pattern: &mut syn::Pat) {
+        if let syn::Pat::Struct(value) = pattern {
+            // A comma before .. is required, so preserve that case verbatim.
+            if value.rest.is_none() {
+                value.fields.pop_punct();
+            }
+            for field in &mut value.fields {
+                retained_normalize_pattern(&mut field.pat);
+            }
+        }
+    }
+
     fn retained_normalize_statement(statement: &mut syn::Stmt) {
         match statement {
             syn::Stmt::Local(local) => {
+                retained_normalize_pattern(&mut local.pat);
                 if let Some(initial) = &mut local.init {
                     retained_normalize_expression(&mut initial.expr);
                     if let Some((_, diverge)) = &mut initial.diverge {
@@ -2857,7 +2948,15 @@ mod tests {
             &syn::parse_quote!(let error = || { anyhow::anyhow!("missing") };),
             syn::parse_quote!(let error = || anyhow::anyhow!("missing");)
         ));
+        assert!(retained_same_statement(
+            &syn::parse_quote!(let Owner { guard, } = held;),
+            syn::parse_quote!(let Owner { guard } = held;)
+        ));
         for (left, right) in [
+            (
+                syn::parse_quote!(let Owner { guard } = held;),
+                syn::parse_quote!(let Owner { other } = held;),
+            ),
             (
                 syn::parse_quote!(take((owner,));),
                 syn::parse_quote!(take((owner));),
@@ -3246,6 +3345,317 @@ mod tests {
                 &body.stmts[count - 1],
                 syn::Stmt::Expr(syn::parse_quote!(Ok(())), None),
             )
+    }
+
+    fn retained_physical_shape(source: &str) -> bool {
+        let Some(factory) =
+            retained_method(source, "PendingPhysicalFilePhase", "retain_acquisition")
+        else {
+            return false;
+        };
+        let expected: syn::Block = syn::parse_quote!({
+            let PendingPreparedFilePhase {
+                volume,
+                selection,
+                directory,
+                anchor,
+                file,
+                identity,
+                layout,
+                process,
+                thread,
+                disposition,
+            } = self.inputs;
+            PendingPhysicalAcquisition {
+                inputs: Some(PhysicalFileInputs {
+                    selection,
+                    directory,
+                    anchor,
+                    file,
+                    identity,
+                    layout,
+                    process,
+                    thread,
+                    disposition,
+                    _local: std::marker::PhantomData,
+                }),
+                volume: volume.retain_current(stage),
+                phase: None,
+                state: PhysicalAcquisitionState::Fresh,
+                counter_entry_spent: false,
+            }
+        });
+        if retained_block_tokens(&factory) != retained_block_tokens(&expected) {
+            return false;
+        }
+        let Some(method) = retained_method(source, "PendingPhysicalAcquisition", "prepare") else {
+            return false;
+        };
+        let Some(requested) = retained_capture(&method, "requested") else {
+            return false;
+        };
+        if requested.stmts.len() != 11
+            || method.stmts.len() != 6
+            || !retained_checked_tail(
+                &method,
+                syn::parse_quote!(PhysicalAcquisitionState::Checked),
+            )
+        {
+            return false;
+        }
+        let initial = syn::parse_quote!(
+            self.state == PhysicalAcquisitionState::Fresh
+                && self.inputs.is_some()
+                && self.phase.is_none()
+        );
+        let inputs = syn::parse_quote!(self.inputs.is_some() && self.phase.is_none());
+        if !retained_ensure(&requested.stmts[0], &initial)
+            || !retained_ensure(&requested.stmts[5], &inputs)
+        {
+            return false;
+        }
+        let fixed: [(usize, syn::Stmt); 9] = [
+            (
+                1,
+                syn::parse_quote!(self.state = PhysicalAcquisitionState::Entered;),
+            ),
+            (
+                2,
+                syn::parse_quote!(self.inputs.as_ref().expect("actual retained physical inputs").disposition.check()?;),
+            ),
+            (3, syn::parse_quote!(self.volume.prepare()?;)),
+            (4, syn::parse_quote!(self.volume.require_checked()?;)),
+            (
+                6,
+                syn::parse_quote!(let inputs = self.inputs.take().expect("prevalidated physical inputs");),
+            ),
+            (
+                7,
+                syn::parse_quote!(let phase = self.volume.move_checked();),
+            ),
+            (
+                8,
+                syn::parse_quote!(self.phase = Some(CurrentPhysicalFilePhase { inner: CurrentPreparedFilePhase {
+                phase, selection: inputs.selection, directory: inputs.directory, anchor: inputs.anchor,
+                file: inputs.file, identity: inputs.identity, layout: inputs.layout,
+                process: inputs.process, thread: inputs.thread, disposition: inputs.disposition,
+            } });),
+            ),
+            (
+                9,
+                syn::parse_quote!(self.state = PhysicalAcquisitionState::Assembled;),
+            ),
+            (
+                10,
+                syn::Stmt::Expr(
+                    syn::parse_quote!(
+                        self.phase
+                            .as_mut()
+                            .expect("installed whole physical phase")
+                            .check()
+                    ),
+                    None,
+                ),
+            ),
+        ];
+        if fixed
+            .into_iter()
+            .any(|(index, expected)| !retained_same_statement(&requested.stmts[index], expected))
+        {
+            return false;
+        }
+        if !retained_same_statement(
+            &method.stmts[1],
+            syn::parse_quote!(let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_owner()));),
+        ) || !retained_same_statement(
+            &method.stmts[2],
+            syn::parse_quote!(
+                if !matches!(&requested, Ok(Ok(()))) || !matches!(&posted, Ok(Ok(()))) {
+                    self.refuse();
+                }
+            ),
+        ) || !retained_same_statement(
+            &method.stmts[3],
+            syn::parse_quote!(settle_retained_posts(requested, posted)?;),
+        ) {
+            return false;
+        }
+        let Some(entry) = retained_method(source, "PendingPhysicalFilePhase", "acquire") else {
+            return false;
+        };
+        let expected: syn::Block = syn::parse_quote!({
+            let mut pending = self.retain_acquisition(stage);
+            pending.prepare()?;
+            pending.require_checked()?;
+            Ok(pending.move_checked())
+        });
+        if retained_block_tokens(&entry) != retained_block_tokens(&expected) {
+            return false;
+        }
+        let Some(checked) =
+            retained_method(source, "PendingPhysicalAcquisition", "require_checked")
+        else {
+            return false;
+        };
+        let expected: syn::Block = syn::parse_quote!({
+            if self.state != PhysicalAcquisitionState::Checked || self.phase.is_none() {
+                self.refuse();
+                anyhow::bail!("retained_physical_acquisition_not_checked");
+            }
+            Ok(())
+        });
+        if retained_block_tokens(&checked) != retained_block_tokens(&expected) {
+            return false;
+        }
+        let Some(moved) = retained_method(source, "PendingPhysicalAcquisition", "move_checked")
+        else {
+            return false;
+        };
+        let expected: syn::Block = syn::parse_quote!({
+            if self.state != PhysicalAcquisitionState::Checked || self.phase.is_none() {
+                self.refuse();
+                panic!("prevalidated whole physical phase required");
+            }
+            let phase = self
+                .phase
+                .take()
+                .expect("prevalidated whole physical phase");
+            self.state = PhysicalAcquisitionState::Transferred;
+            phase
+        });
+        if retained_block_tokens(&moved) != retained_block_tokens(&expected) {
+            return false;
+        }
+        let Some(post) = retained_method(source, "PendingPhysicalAcquisition", "post_owner") else {
+            return false;
+        };
+        let expected: syn::Block = syn::parse_quote!({
+            if let Some(phase) = &mut self.phase {
+                phase.inner.phase.post_retained_owner()
+            } else {
+                self.volume.post_owner()
+            }
+        });
+        if retained_block_tokens(&post) != retained_block_tokens(&expected) {
+            return false;
+        }
+        let Some(refusal) = retained_method(source, "PendingPhysicalAcquisition", "refuse") else {
+            return false;
+        };
+        let expected: syn::Block = syn::parse_quote!({
+            self.state = PhysicalAcquisitionState::Refused;
+            self.counter_entry_spent = true;
+            self.volume.refuse();
+            if let Some(inputs) = &mut self.inputs {
+                inputs.disposition.refuse();
+            }
+            if let Some(phase) = &mut self.phase {
+                phase.inner.disposition.refuse();
+                phase.inner.phase.refuse();
+            }
+        });
+        if retained_block_tokens(&refusal) != retained_block_tokens(&expected) {
+            return false;
+        }
+        let Some(drop) = retained_method(source, "PendingPhysicalAcquisition", "drop") else {
+            return false;
+        };
+        let expected: syn::Block = syn::parse_quote!({
+            if self.state != PhysicalAcquisitionState::Transferred {
+                self.refuse();
+            }
+        });
+        retained_block_tokens(&drop) == retained_block_tokens(&expected)
+    }
+
+    #[test]
+    fn retained_physical_constructor_roots_actual_disjoint_inputs_before_every_fallible_boundary() {
+        let source = include_str!("preparation/continuity.rs");
+        assert!(retained_physical_shape(source));
+        let early_drop =
+            retained_mutated_method(source, "PendingPhysicalAcquisition", "prepare", |body| {
+                *body.stmts.last_mut().unwrap() = syn::Stmt::Expr(
+                    syn::parse_quote!(Ok({
+                        drop(self.phase.take());
+                    })),
+                    None,
+                );
+            });
+        assert!(!retained_physical_shape(&early_drop));
+        for (owner, method) in [
+            ("PendingPhysicalFilePhase", "acquire"),
+            ("PendingPhysicalAcquisition", "require_checked"),
+            ("PendingPhysicalAcquisition", "move_checked"),
+        ] {
+            let bypass = retained_mutated_method(source, owner, method, |body| {
+                if owner == "PendingPhysicalFilePhase" {
+                    *body = syn::parse_quote!({
+                        let mut pending = self.retain_acquisition(stage);
+                        pending.prepare()?;
+                        drop(pending);
+                        anyhow::bail!("dropped_before_outer_posts");
+                    });
+                } else {
+                    body.stmts
+                        .insert(0, syn::parse_quote!(drop(self.phase.take());));
+                }
+            });
+            assert!(!retained_physical_shape(&bypass));
+        }
+        for mutation in 0..5 {
+            let changed = retained_mutated_capture(
+                source,
+                "PendingPhysicalAcquisition",
+                "requested",
+                |body| match mutation {
+                    0 => {
+                        body.stmts.swap(7, 10);
+                    }
+                    1 => body
+                        .stmts
+                        .insert(7, syn::parse_quote!(self.volume.prepare()?;)),
+                    2 => body.stmts[4] = syn::parse_quote!(Ok::<_, anyhow::Error>(())?;),
+                    3 => {
+                        body.stmts[7] = syn::parse_quote!(let phase = self.volume.move_checked()?;)
+                    }
+                    _ => {
+                        let install = body.stmts.remove(8);
+                        body.stmts.push(install);
+                    }
+                },
+            );
+            assert!(!retained_physical_shape(&changed));
+        }
+        let suppressed =
+            retained_mutated_method(source, "PendingPhysicalAcquisition", "post_owner", |body| {
+                body.stmts.insert(
+                    0,
+                    syn::parse_quote!(self.inputs.as_ref().unwrap().disposition.check()?;),
+                );
+            });
+        assert!(!retained_physical_shape(&suppressed));
+        let skipped =
+            retained_mutated_method(source, "PendingPhysicalAcquisition", "prepare", |body| {
+                body.stmts.insert(1, syn::parse_quote!(requested?;));
+            });
+        assert!(!retained_physical_shape(&skipped));
+        let released =
+            retained_mutated_method(source, "PendingPhysicalAcquisition", "refuse", |body| {
+                body.stmts.remove(1);
+            });
+        assert!(!retained_physical_shape(&released));
+        let renewed = retained_mutated_method(
+            source,
+            "PendingPhysicalFilePhase",
+            "retain_acquisition",
+            |body| {
+                body.stmts.insert(
+                    0,
+                    syn::parse_quote!(let stage = controller.begin_current_stage()?;),
+                );
+            },
+        );
+        assert!(!retained_physical_shape(&renewed));
     }
 
     fn retained_posts_shape(source: &str) -> bool {
@@ -3946,7 +4356,7 @@ mod tests {
     }
 
     fn storage_request_shape(source: &str) -> bool {
-        let current = method_calls(source, "NativeVolumeContinuity", "begin_current");
+        let current = method_calls(source, "NativeVolumeContinuity", "retain_current");
         let retained = method_calls(source, "NativeVolumeContinuity", "retain_current");
         let request = method_calls(source, "PendingCurrentVolume", "prepare");
         let owner_post = method_calls(source, "PendingCurrentVolume", "post_owner");
@@ -3961,9 +4371,7 @@ mod tests {
         let count = |calls: &[String], name: &str| {
             calls.iter().filter(|call| call.as_str() == name).count()
         };
-        count(&current, "retain_current") == 1
-            && count(&current, "prepare") == 1
-            && count(&current, "move_checked") == 1
+        count(&current, "PendingProviderRequest::new") == 1
             && count(&retained, "PendingProviderRequest::new") == 1
             && count(&request, "check") == 1
             && count(&request, "prepare") == 1
@@ -4060,11 +4468,11 @@ mod tests {
             },
         );
         assert!(!storage_request_shape(&incomplete));
-        assert!(!storage_request_shape(&source.replacen(
-            "self.retain_current(stage)",
-            "self.begin_phase(stage, StagePurpose::CurrentRole)",
-            1
-        )));
+        let bypass =
+            retained_mutated_method(source, "NativeVolumeContinuity", "retain_current", |body| {
+                *body = syn::parse_quote!({ panic!("bypassed_actual_retention") });
+            });
+        assert!(!storage_request_shape(&bypass));
         assert!(!storage_request_shape(&source.replacen(
             "admitted_profile.borrow_descriptor_retained(",
             "ProfileFile::admit(",
@@ -4091,7 +4499,7 @@ mod tests {
         assert_eq!(
             pending
                 .iter()
-                .filter(|call| call.as_str() == "begin_current")
+                .filter(|call| call.as_str() == "retain_acquisition")
                 .count(),
             1
         );
@@ -4234,5 +4642,248 @@ mod tests {
         }
         let duplicate = [good.as_slice(), good.as_slice()].concat();
         assert!(mount(&duplicate, 91, 8, 16).is_err());
+    }
+
+    fn fixed_counter_adapter_shape(volume: &str, physical: &str) -> bool {
+        let methods = [
+            (
+                true,
+                "PendingCurrentVolume",
+                "prepare_counter",
+                r#"{
+                let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    spend_counter_entry(&mut self.counter_entry_spent)?;
+                    ensure!(self.state==ProviderRequestState::Fresh && self.resources.is_some() && self.phase.is_none() && self.request.state==ProviderRequestState::Fresh && self.request.reader.is_none(),"retained_counter_physical_preparation_spent");
+                    let stage=self.request.stage.as_mut().ok_or_else(||anyhow::anyhow!("storage_native_input_stage_missing"))?;
+                    counter.prepare(stage,self.policy,self.store,NativeRole::EpochController)
+                }));
+                if !matches!(&requested,Ok(Ok(()))) {counter.refuse();self.refuse();}
+                match requested {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+            }"#,
+            ),
+            (
+                true,
+                "PendingCurrentVolume",
+                "post_counter",
+                r#"{
+                let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Some(phase)=&mut self.phase {phase.post_counter(counter)}
+                    else if let Some(reader)=&mut self.request.reader {counter.post_retained(&mut reader.stage)}
+                    else {
+                        let stage=self.request.stage.as_mut().ok_or_else(||anyhow::anyhow!("storage_native_input_stage_missing"))?;
+                        counter.post_retained(stage)
+                    }
+                }));
+                if !matches!(&posted,Ok(Ok(()))) {counter.refuse();self.refuse();}
+                match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+            }"#,
+            ),
+            (
+                true,
+                "CurrentVolumePhase",
+                "post_counter",
+                r#"{
+                let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {counter.post_retained(&mut self.reader.stage)}));
+                if !matches!(&posted,Ok(Ok(()))) {counter.refuse();self.refuse();}
+                match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+            }"#,
+            ),
+            (
+                false,
+                "PendingPhysicalAcquisition",
+                "prepare_counter",
+                r#"{
+                let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    spend_counter_entry(&mut self.counter_entry_spent)?;
+                    ensure!(self.state==PhysicalAcquisitionState::Fresh && self.inputs.is_some() && self.phase.is_none(),"retained_counter_physical_preparation_spent");
+                    self.volume.prepare_counter(counter)
+                }));
+                if !matches!(&requested,Ok(Ok(()))) {counter.refuse();self.refuse();}
+                match requested {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+            }"#,
+            ),
+            (
+                false,
+                "PendingPhysicalAcquisition",
+                "post_counter",
+                r#"{
+                let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Some(phase)=&mut self.phase {phase.inner.phase.post_counter(counter)}
+                    else {self.volume.post_counter(counter)}
+                }));
+                if !matches!(&posted,Ok(Ok(()))) {counter.refuse();self.refuse();}
+                match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
+            }"#,
+            ),
+            (
+                true,
+                "PendingCurrentVolume",
+                "refuse",
+                r#"{
+                self.state=ProviderRequestState::Refused;
+                self.counter_entry_spent=true;
+                self.request.refuse();
+                self.admitted_profile.valid.set(false);
+                if let Some(resources)=self.resources.as_deref_mut() {resources.admission=VolumeAdmission::Refused;}
+                if let Some(phase)=&mut self.phase {phase.refuse();}
+            }"#,
+            ),
+            (
+                false,
+                "PendingPhysicalAcquisition",
+                "refuse",
+                r#"{
+                self.state=PhysicalAcquisitionState::Refused;
+                self.counter_entry_spent=true;
+                self.volume.refuse();
+                if let Some(inputs)=&mut self.inputs {inputs.disposition.refuse();}
+                if let Some(phase)=&mut self.phase {phase.inner.disposition.refuse();phase.inner.phase.refuse();}
+            }"#,
+            ),
+        ];
+        let parsed = syn::parse_file(volume).unwrap();
+        let body = parsed.items.into_iter().find_map(|item| match item {
+            syn::Item::Fn(f) if f.sig.ident == "spend_counter_entry" => Some(f.block),
+            _ => None,
+        });
+        let Some(body) = body else {
+            return false;
+        };
+        let expected: syn::Block = syn::parse_quote!({
+            ensure!(
+                !std::mem::replace(spent, true),
+                "retained_counter_preparation_entry_spent"
+            );
+            Ok(())
+        });
+        if retained_block_tokens(&body) != retained_block_tokens(&expected) {
+            return false;
+        }
+        methods
+            .into_iter()
+            .all(|(is_volume, owner, name, expected)| {
+                let Some(actual) =
+                    retained_method(if is_volume { volume } else { physical }, owner, name)
+                else {
+                    return false;
+                };
+                let expected: syn::Block = syn::parse_str(expected).unwrap();
+                retained_block_tokens(&actual) == retained_block_tokens(&expected)
+            })
+    }
+
+    #[test]
+    fn fixed_counter_preparation_uses_only_the_actual_input_stage_and_held_selection() {
+        let volume = include_str!("native_volume.rs");
+        let physical = include_str!("preparation/continuity.rs");
+        assert!(fixed_counter_adapter_shape(volume, physical));
+        for (is_volume, owner, method) in [
+            (true, "PendingCurrentVolume", "prepare_counter"),
+            (false, "PendingPhysicalAcquisition", "prepare_counter"),
+        ] {
+            let source = if is_volume { volume } else { physical };
+            for replacement in [
+                syn::parse_quote!({ Ok(()) }),
+                syn::parse_quote!({
+                    counter.refuse();
+                    Ok(())
+                }),
+            ] {
+                let changed =
+                    retained_mutated_method(source, owner, method, |body| *body = replacement);
+                assert!(!fixed_counter_adapter_shape(
+                    if is_volume { &changed } else { volume },
+                    if is_volume { physical } else { &changed }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_counter_posts_visit_whole_reader_and_input_without_a_file_precheck_or_getter() {
+        let volume = include_str!("native_volume.rs");
+        let physical = include_str!("preparation/continuity.rs");
+        assert!(fixed_counter_adapter_shape(volume, physical));
+        for (is_volume, owner) in [
+            (true, "PendingCurrentVolume"),
+            (true, "CurrentVolumePhase"),
+            (false, "PendingPhysicalAcquisition"),
+        ] {
+            let source = if is_volume { volume } else { physical };
+            let missing = retained_mutated_method(source, owner, "post_counter", |body| {
+                *body = syn::parse_quote!({ Ok(()) })
+            });
+            assert!(!fixed_counter_adapter_shape(
+                if is_volume { &missing } else { volume },
+                if is_volume { physical } else { &missing }
+            ));
+            let gated = retained_mutated_method(source, owner, "post_counter", |body| {
+                let guard = if owner == "CurrentVolumePhase" {
+                    syn::parse_quote!(self.resources.check_current(&mut self.reader)?;)
+                } else {
+                    syn::parse_quote!(self.require_checked()?;)
+                };
+                body.stmts.insert(0, guard);
+            });
+            assert!(!fixed_counter_adapter_shape(
+                if is_volume { &gated } else { volume },
+                if is_volume { physical } else { &gated }
+            ));
+        }
+    }
+    #[test]
+    fn fixed_counter_entry_stays_spent_for_a_different_later_attempt() {
+        // Only the real negative scalar primitive, no fake counter/stage/owner.
+        let mut spent = false;
+        for attempt in [11, 29, 47] {
+            let result = super::spend_counter_entry(&mut spent);
+            assert_eq!(result.is_ok(), attempt == 11);
+            assert!(spent);
+        }
+        let volume = include_str!("native_volume.rs");
+        let physical = include_str!("preparation/continuity.rs");
+        assert!(fixed_counter_adapter_shape(volume, physical));
+        for (is_volume, owner) in [
+            (true, "PendingCurrentVolume"),
+            (false, "PendingPhysicalAcquisition"),
+        ] {
+            let source = if is_volume { volume } else { physical };
+            let reset = retained_mutated_method(source, owner, "refuse", |body| {
+                body.stmts[1] = syn::parse_quote!(self.counter_entry_spent=false;);
+            });
+            assert!(!fixed_counter_adapter_shape(
+                if is_volume { &reset } else { volume },
+                if is_volume { physical } else { &reset }
+            ));
+            for mutation in 0..2 {
+                let changed = retained_mutated_method(source, owner, "prepare_counter", |body| {
+                    let requested = body.stmts.first_mut().unwrap();
+                    let syn::Stmt::Local(local) = requested else {
+                        panic!("actual requested capture")
+                    };
+                    let syn::Expr::Call(call) = &mut *local.init.as_mut().unwrap().expr else {
+                        panic!("actual catch")
+                    };
+                    let syn::Expr::Call(wrapper) = &mut call.args[0] else {
+                        panic!("actual wrapper")
+                    };
+                    let syn::Expr::Closure(closure) = &mut wrapper.args[0] else {
+                        panic!("actual closure")
+                    };
+                    let syn::Expr::Block(capture) = &mut *closure.body else {
+                        panic!("actual closed block")
+                    };
+                    if mutation == 0 {
+                        capture.block.stmts.remove(0);
+                    } else {
+                        capture.block.stmts.swap(0, 1);
+                    }
+                });
+                assert!(!fixed_counter_adapter_shape(
+                    if is_volume { &changed } else { volume },
+                    if is_volume { physical } else { &changed }
+                ));
+            }
+        }
     }
 }
