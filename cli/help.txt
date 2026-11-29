@@ -37,7 +37,7 @@ USAGE
                 <new directory> [--agent]
   day2 ci fetch <new directory> [--agent]
   day2 ci reuse <directory> <cases> [--agent]
-  day2 ci store <directory> [--agent]
+  day2 ci store <directory> <cases> [--agent]
   day2 platform --help
 
 PLATFORM OPERATIONS
@@ -256,20 +256,22 @@ COMMANDS
                   reaches no service. For main's push run, look under
                   gs://<DAY2_CI_BUCKET>/<sdk>/<source inputs>-<cases>/ (the
                   fetched head app's source inputs) for a result an earlier
-                  push run on main stored, then under the same key below
-                  pr/ for one a pull request run stored, each newest run
-                  first, at most 8 in all, and accept the first whose
-                  custody holds, step by step: the forge's record of that
-                  run, read with GITHUB_TOKEN (a scoped run of
-                  <org>/day2-ci's verification.yml, a push on main or a
-                  pull request as its lane says, of this run's workflow
-                  commit, whose current, successful attempt is the stored
-                  one); the forge's archive of that run's commit, whose
-                  app/ must have these source inputs; for a pull request
-                  run, its head commit's git tree, which must be the head
-                  commit's tree of this run; both objects carrying
-                  its metadata and created during that attempt; a receipt
-                  for these inputs, <cases>, seed 42 and
+                  push run on main stored, and only once every one is
+                  refused, under the same key below pr/ for one a pull
+                  request run stored, each newest run first, at most 8 in
+                  all, and accept the first whose custody holds, step by
+                  step: the forge's record of that run, read with
+                  GITHUB_TOKEN (a scoped run of <org>/day2-ci's
+                  verification.yml, a push on main or a pull request as its
+                  lane says, of this run's workflow commit, whose current,
+                  successful attempt is the stored one); for a pull request
+                  run, its run.json marker, which its store created first
+                  and which must say it built; the forge's archive of that
+                  run's commit, whose app/ must have these source inputs;
+                  for a pull request run, its head commit's git tree, which
+                  must be the head commit's tree of this run; both objects
+                  carrying its metadata and created during that attempt; a
+                  receipt for these inputs, <cases>, seed 42 and
                   DAY2_CI_DISTRIBUTION; the receipt's archive; the same
                   attempt again. Reads with a read-only token from git-oidc
                   and Google STS, as ci store mints one, every request
@@ -285,25 +287,30 @@ COMMANDS
                   refused or not app CI's, or a refused listing.
   ci store        The last step of an app's org-scoped CI run, after ci fetch
                   <directory> and ci check <directory>/head [<directory>/base]
-                  <cases> <directory>/out. When ci check wrote an artifact
-                  (built, or reused and verified again: stored as this run's),
+                  <cases> <directory>/out. When there is something to write,
                   mint an OIDC token through git-oidc
                   (ACTIONS_ID_TOKEN_REQUEST_URL and _TOKEN; transient answers
                   are retried for up to 120 s), exchange it at Google STS for
-                  a storage-only access token, and upload artifact.tar.gz,
-                  then receipt.json last, create-only, to
+                  a storage-only access token, and upload, create-only, to
                   gs://<DAY2_CI_BUCKET>/<sdk>/<source inputs>-<cases>/<run>/
                   <attempt>/ for a push run on main, or below pr/ for a pull
-                  request run, each with the run as object metadata. The
-                  token request, bucket, provider audience
-                  (DAY2_CI_AUDIENCE: the pull request provider's for a pull
-                  request run), SDK release (DAY2_CI_SDK) and its tooling
-                  distribution (DAY2_CI_DISTRIBUTION) come from the
+                  request run, each with the run as object metadata: a pull
+                  request run's run.json marker first, saying whether it
+                  built, then, when ci check wrote an artifact (built, or
+                  reused and verified again: stored as this run's),
+                  artifact.tar.gz and receipt.json last. <source inputs> are
+                  the fetched head app's and <cases> are <cases>, which the
+                  receipt must name. The token request, bucket, provider
+                  audience (DAY2_CI_AUDIENCE: the pull request provider's
+                  for a pull request run), SDK release (DAY2_CI_SDK) and its
+                  tooling distribution (DAY2_CI_DISTRIBUTION) come from the
                   rendered workflow; the receipt must name that distribution
                   and the fetched head app's source inputs. A push run must
                   store; a pull request run whose change built nothing
-                  stores nothing and reaches no service. Exits 6 on any
-                  failure, in either lane, so the required job fails.
+                  stores its marker alone, and one whose head has no app/
+                  writes nothing and reaches no service. Exits 6 on any
+                  failure, in either lane, a name already taken included,
+                  so the required job fails.
 
 OPTIONS
   --demo              Use the bundled Links example; no setup or network needed.

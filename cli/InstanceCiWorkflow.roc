@@ -187,7 +187,7 @@ InstanceCiWorkflow :: [].{
 						"        env:",
 					])
 					.concat(store_inputs)
-					.concat(["        run: ${cli} ci store ${run}", ""]),
+					.concat(["        run: ${cli} ci store ${run} ${lookup(".cases")}", ""]),
 				"\n",
 			),
 		)

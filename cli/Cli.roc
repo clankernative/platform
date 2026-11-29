@@ -25,8 +25,8 @@ Cli :: [].{
 		Extension(Extension),
 		CiCheck(CiCheckRequest),
 		CiFetch(CiRun),
-		CiReuse(CiReuseRequest),
-		CiStore(CiRun),
+		CiReuse(CiKeyed),
+		CiStore(CiKeyed),
 		CiWorkflow(Instance),
 	]
 
@@ -454,20 +454,20 @@ Cli :: [].{
 		}
 	}
 
-	## day2 ci reuse DIRECTORY CASES: the second step of an app's org-scoped CI run. For main's push run it looks for the
-	## result an earlier push run on main stored under the same SDK, source inputs and CASES, and writes what it found, or
-	## why nothing, to DIRECTORY/reuse for `ci check --reuse`.
-	CiReuseRequest :: { directory : Names.LocalPath, cases : U64, format : Format }.{
-		parts : CiReuseRequest -> { directory : Names.LocalPath, cases : U64, format : Format }
+	## day2 ci reuse DIRECTORY CASES and day2 ci store DIRECTORY CASES: the second and last steps of an app's org-scoped CI
+	## run, both under the key of the SDK, the head's source inputs and CASES. For main's push run reuse looks for the
+	## result an earlier run stored under the key and writes what it found, or why nothing, to DIRECTORY/reuse for `ci
+	## check --reuse`; store stores what `ci check` wrote, and a pull request run's marker, under the key.
+	CiKeyed :: { directory : Names.LocalPath, cases : U64, format : Format }.{
+		parts : CiKeyed -> { directory : Names.LocalPath, cases : U64, format : Format }
 		parts = |request| { directory: request.directory, cases: request.cases, format: request.format }
 
-		with_format : CiReuseRequest, Format -> CiReuseRequest
+		with_format : CiKeyed, Format -> CiKeyed
 		with_format = |request, format| { ..request, format }
 	}
 
-	## day2 ci fetch DIRECTORY and day2 ci store DIRECTORY: the first and last steps of an app's org-scoped CI run. Fetch
-	## writes the run's trees and record into the new directory DIRECTORY for `ci check`; store stores what `ci check`
-	## wrote there.
+	## day2 ci fetch DIRECTORY: the first step of an app's org-scoped CI run. It writes the run's trees and record into
+	## the new directory DIRECTORY for `ci check`.
 	CiRun :: { directory : Names.LocalPath, format : Format }.{
 		parts : CiRun -> { directory : Names.LocalPath, format : Format }
 		parts = |request| { directory: request.directory, format: request.format }
@@ -794,12 +794,13 @@ Cli :: [].{
 				| ["ci", "fetch"]
 				| ["ci", "reuse"]
 				| ["ci", "reuse", _]
-				| ["ci", "store"] => Err(
+				| ["ci", "store"]
+				| ["ci", "store", _] => Err(
 					Problem.MissingArgument,
 				)
 				["ci", "fetch", directory] => Ok(Request.CiFetch(ci_run("fetch", directory, raw)?))
-				["ci", "reuse", directory, cases] => Ok(Request.CiReuse(ci_reuse(directory, cases, raw)?))
-				["ci", "store", directory] => Ok(Request.CiStore(ci_run("store", directory, raw)?))
+				["ci", "reuse", directory, cases] => Ok(Request.CiReuse(ci_keyed("reuse", directory, cases, raw)?))
+				["ci", "store", directory, cases] => Ok(Request.CiStore(ci_keyed("store", directory, cases, raw)?))
 				["ci", "check", head, cases, output] => Ok(
 					Request.CiCheck(ci_check(head, Err(Null), cases, output, raw)?),
 				)
@@ -952,7 +953,13 @@ Cli :: [].{
 				value.parts().directory.to_str(),
 				value.parts().cases.to_str(),
 			]
-			Request.CiStore(value) => ["day2", "ci", "store", value.parts().directory.to_str()]
+			Request.CiStore(value) => [
+				"day2",
+				"ci",
+				"store",
+				value.parts().directory.to_str(),
+				value.parts().cases.to_str(),
+			]
 			Request.CiWorkflow(value) => ["day2", "instance", "ci-workflow", value.directory.to_str()]
 		}
 		base.concat(
@@ -1026,26 +1033,26 @@ ci_check = |head, base, cases, output, raw| {
 	)
 }
 
-## day2 ci reuse: the run's directory is a path and the case count the instance's verification, 4 to 100; everything
-## else comes from the CI run's environment.
-ci_reuse : Str, Str, Raw -> Try(Cli.CiReuseRequest, Problem)
-ci_reuse = |directory, cases, raw| {
+## day2 ci reuse|store: the run's directory is a path and the case count the instance's verification, 4 to 100;
+## everything else comes from the CI run's environment.
+ci_keyed : Str, Str, Str, Raw -> Try(Cli.CiKeyed, Problem)
+ci_keyed = |verb, directory, cases, raw| {
 	if has_options(raw) {
-		return Err(Problem.ConflictingOptions("ci reuse accepts only --agent or --json."))
+		return Err(Problem.ConflictingOptions("ci ${verb} accepts only --agent or --json."))
 	}
 	path =
 		Names.LocalPath.from_str(directory)
-			.map_err(|_| Problem.InvalidArguments("ci reuse requires a directory of at most 4096 bytes"))?
+			.map_err(|_| Problem.InvalidArguments("ci ${verb} requires a directory of at most 4096 bytes"))?
 	count = match U64.from_str(cases) {
 		Ok(value) if value >= 4 and value <= 100 => value
 		_ => return Err(
-			Problem.InvalidArguments("ci reuse requires the verification cases as an integer from 4 to 100"),
+			Problem.InvalidArguments("ci ${verb} requires the verification cases as an integer from 4 to 100"),
 		)
 	}
-	Ok(Cli.CiReuseRequest.{ directory: path, cases: count, format: raw.format })
+	Ok(Cli.CiKeyed.{ directory: path, cases: count, format: raw.format })
 }
 
-## day2 ci fetch|store: the run's directory is a path; everything else comes from the CI run's environment.
+## day2 ci fetch: the run's directory is a path; everything else comes from the CI run's environment.
 ci_run : Str, Str, Raw -> Try(Cli.CiRun, Problem)
 ci_run = |verb, directory, raw| {
 	if has_options(raw) {

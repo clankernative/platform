@@ -34,8 +34,8 @@ Output :: { outcome : Outcome }.{
 		Extended(Cli.Extension, Names.LocalPath, InstanceExtension.Report),
 		CiChecked(Cli.CiCheckRequest, CiCheck.Report),
 		CiFetched(Cli.CiRun, CiFetch.Report),
-		CiReused(Cli.CiReuseRequest, CiReuse.Report),
-		CiStored(Cli.CiRun, CiStore.Report),
+		CiReused(Cli.CiKeyed, CiReuse.Report),
+		CiStored(Cli.CiKeyed, CiStore.Report),
 		CiWorkflowRendered(Cli.Instance, Names.LocalPath, InstanceSpec, Str),
 		Failed(Problem, Cli.Format, Cli.Command),
 	]
@@ -1005,7 +1005,7 @@ ci_fetched_text = |request, report| {
 	)
 }
 
-ci_reused_json : Cli.CiReuseRequest, CiReuse.Report -> Str
+ci_reused_json : Cli.CiKeyed, CiReuse.Report -> Str
 # As ci_fetched_json, with the host's text verbatim.
 ci_reused_json = |request, report| {
 	null : Try({}, [Null])
@@ -1025,7 +1025,7 @@ ci_reused_json = |request, report| {
 		.replace_first("\"report\":null", "\"report\":${report.text}")
 }
 
-ci_reused_text : Cli.CiReuseRequest, CiReuse.Report -> Str
+ci_reused_text : Cli.CiKeyed, CiReuse.Report -> Str
 ci_reused_text = |request, report| {
 	outcome = report.outcome
 	row = |label, value| ["  ${label}${Str.repeat(" ", 11 - label.count_utf8_bytes())}${Output.safe(value)}"]
@@ -1104,7 +1104,7 @@ ci_workflow_json = |path, spec, workflow| {
 	})
 }
 
-ci_stored_json : Cli.CiRun, CiStore.Report -> Str
+ci_stored_json : Cli.CiKeyed, CiStore.Report -> Str
 # As ci_fetched_json, with the host's text verbatim.
 ci_stored_json = |request, report| {
 	null : Try({}, [Null])
@@ -1116,7 +1116,7 @@ ci_stored_json = |request, report| {
 		ok: Bool.True,
 		command: command.name(),
 		exit_code: 0.I32,
-		context: { directory: request.parts().directory.to_str() },
+		context: { directory: request.parts().directory.to_str(), cases: request.parts().cases },
 		result: { report: null },
 		error: null,
 		next_actions: [help_action({}).dto()],
@@ -1124,7 +1124,7 @@ ci_stored_json = |request, report| {
 		.replace_first("\"report\":null", "\"report\":${report.text}")
 }
 
-ci_stored_text : Cli.CiRun, CiStore.Report -> Str
+ci_stored_text : Cli.CiKeyed, CiStore.Report -> Str
 ci_stored_text = |request, report| {
 	outcome = report.outcome
 	row = |label, value| ["  ${label}${Str.repeat(" ", 11 - label.count_utf8_bytes())}${Output.safe(value)}"]
@@ -1145,7 +1145,12 @@ ci_stored_text = |request, report| {
 			},
 		)
 	}
-	title = if outcome.stored "artifact stored" else "nothing to store"
+	title =
+		if
+			outcome.stored
+			"artifact stored"
+		else
+			if outcome.objects.is_empty() "nothing to store" else "run marker stored"
 	Str.join_with(
 		["DAY2  /  ci store  /  ${title}", "", "RUN"]
 			.concat(row("Run", run))

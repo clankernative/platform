@@ -67,7 +67,9 @@ or changes a command the workflow runs therefore couples the two:
 
 - Re-render and commit the workflow only once every app's selected SDK carries
   the commands it renders. `ci reuse` and `ci check --reuse` are such commands:
-  an app on an older SDK fails its reuse step, and so its required check.
+  an app on an older SDK fails its reuse step, and so its required check. So
+  is `ci store DIRECTORY CASES`, which an older SDK's `ci store DIRECTORY`
+  refuses.
 - After that, no app can roll back to an SDK without those commands while its
   CI passes. Rolling one back means rendering the workflow from an older
   platform, which changes the workflow for every app.
@@ -79,12 +81,13 @@ recorded in the manifest. Check each app's selected release before rendering
 
 ### Turning on the pull request lane
 
-A platform whose `ci store` stores pull request runs below `pr/`, whose `ci
-reuse` reads both lanes and whose renderer keys `DAY2_CI_AUDIENCE` by event
-(the `gitea-pr` provider's audience for `pull_request`) turns the lane on when
-its re-rendered workflow is published: that render pairs each app's tooling
-image with the pull request audience in one file. Before publishing it, in
-this order:
+A platform whose `ci store DIRECTORY CASES` stores pull request runs below
+`pr/` with their `run.json` marker, whose `ci reuse` reads both lanes and
+whose renderer keys `DAY2_CI_AUDIENCE` by event (the `gitea-pr` provider's
+audience for `pull_request`) and passes `CASES` to store turns the lane on
+when its re-rendered workflow is published: that render pairs each app's
+tooling image with the pull request audience in one file. Before publishing
+it, in this order:
 
 1. The instance's platform pin must carry the federation and grants, and
    `instance apply` must have applied them: the `gitea-pr` provider in the
@@ -101,16 +104,17 @@ this order:
    repository. With it, git-oidc mints that
    audience only for a same-repository pull request run of that scoped
    workflow.
-3. Every app must select an SDK release carrying this change, so the one
-   publish turns the lane on for all of them.
+3. Every app must select an SDK release carrying this change. The rendered
+   store step now passes `CASES`, which an older SDK's `ci store` refuses, so
+   an app still on one would fail its store step, and so its required check,
+   on every run.
 
 Then render the workflow from a platform carrying this change and publish it.
 
 - Published before 1 or 2, every pull request run of an app on such an SDK
-  whose change builds fails its store step (git-oidc refuses the mint, or STS
-  the unknown provider), and so its required check. There is no fallback.
-- An app still on an older SDK under the new workflow loses nothing: its
-  store ignores pull request runs and its reuse reads only the main lane.
+  that reaches its store step with an `app/` fails it (git-oidc refuses the
+  mint, or STS the unknown provider), and so its required check: every such
+  run now writes its marker, built or not. There is no fallback.
 - Afterwards, never render the workflow from an older platform while any app
   selects such an SDK: its pull request runs would get the push provider's
   audience, which git-oidc refuses for a pull request, and fail the same way.

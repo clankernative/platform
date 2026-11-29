@@ -54,7 +54,7 @@ CiReuse :: [].{
 	Report : { outcome : Outcome, text : Str }
 
 	## The request the recipe hands the host, which validates it again.
-	request : Cli.CiReuseRequest -> Str
+	request : Cli.CiKeyed -> Str
 	request = |reuse| {
 		parts = reuse.parts()
 		Json.to_str({ directory: parts.directory.to_str(), cases: parts.cases })
@@ -99,7 +99,7 @@ CiReuse :: [].{
 	problem = |error| Problem.CiReuseFailed(error)
 }
 
-reuse : List(Str) -> Try(Cli.CiReuseRequest, Problem)
+reuse : List(Str) -> Try(Cli.CiKeyed, Problem)
 reuse = |args| match Cli.parse(["ci", "reuse"].concat(args)) {
 	Ok(Cli.Request.CiReuse(value)) => Ok(value)
 	Ok(_) => Err(Problem.UnknownCommand)

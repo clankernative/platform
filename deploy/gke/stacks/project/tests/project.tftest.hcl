@@ -219,7 +219,7 @@ run "app_ci_admits_only_main_pushes_of_the_required_workflow" {
       google_iam_workload_identity_pool_provider.app_ci[0].workload_identity_pool_id == "day2-ci" &&
       google_iam_workload_identity_pool_provider.app_ci[0].workload_identity_pool_provider_id == "gitea"
     )
-    error_message = "one pool, day2-ci, with one provider, gitea"
+    error_message = "one pool, day2-ci, whose push provider is gitea"
   }
 
   assert {

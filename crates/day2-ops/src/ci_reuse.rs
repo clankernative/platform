@@ -28,24 +28,40 @@
 //!   that run's own commit has exactly this run's `app/` source inputs, as a
 //!   deploy binds its own commit's archive to the receipt it reads. The run
 //!   must also have run this run's `<org>/day2-ci` workflow commit, whose
-//!   rendered workflow fixed the key's SDK and cases: its own create-only
-//!   upload then took exactly the name it is found under. The tree binding is
-//!   what makes the pull request lane safe: a pull request run whose code
-//!   escaped the check step can plant a result under any key of its lane, but
-//!   it is reused only when the forge's git tree of its own head commit is
-//!   exactly the git tree of this run's head commit. Every file that pull
-//!   request's check step read, `app/` and the `.roc` and JavaScript files
-//!   outside it its formatter and linter parsed, is then main's own reviewed
-//!   file, which this run would read and run itself. A pull request that was
-//!   not up to date with main when it merged misses and main builds.
-//! - **Custody**, per stored attempt, at most [`CANDIDATES`]: the main lane's
-//!   first, then the pull request lane's, each newest run first, as
-//!   `ops/CiReuse.roc` orders the steps: `candidate` (the forge's record of
-//!   that run: app CI's scoped verification run of this repository, a push to
-//!   main or a pull request as its lane says, of this run's workflow commit,
-//!   its current attempt the stored one, terminal and successful, not this
-//!   run), `source` (the forge's archive of that run's commit, whose `app/`
-//!   source inputs must be the key's), for the pull request lane only `tree`
+//!   rendered workflow fixed the key's SDK and cases.
+//! - **Who wrote it.** In the main lane only main's own push runs write, and
+//!   every successful one stored, so a successful run's create-only uploads
+//!   took the names it is found under: one planted there first would have
+//!   collided with them. The pull request principal is the repository's, so
+//!   any pull request run's token can create names under another pull
+//!   request run's prefix. So every pull request run with a key creates its
+//!   `run.json` marker first, saying whether it built, and the pull request
+//!   lane takes a result only beside a `built: true` marker of the run's own
+//!   metadata and window. All three names are create-only and the marker is
+//!   written first: either the successful run's own writes took every name,
+//!   or one of them collided with a name created before it and the run
+//!   failed. A run that built nothing wrote `built: false`, so whatever
+//!   stands beside it is another writer's.
+//! - **Whose tree.** The tree binding is what makes a pull request result
+//!   main's: a pull request run whose code escaped the check step can plant a
+//!   result for its own run, but it is reused only when the forge's git tree
+//!   of its own head commit is exactly the git tree of this run's head
+//!   commit. Every file that pull request's check step read, `app/` and the
+//!   `.roc` and JavaScript files outside it its formatter and linter parsed,
+//!   is then main's own reviewed file, which this run would read and run
+//!   itself. A pull request that was not up to date with main when it merged
+//!   misses and main builds.
+//! - **Custody**, per stored attempt, at most [`CANDIDATES`] in all: the main
+//!   lane's, newest run first, and only once every one of them was refused,
+//!   the pull request lane's, as `ops/CiReuse.roc` orders the steps:
+//!   `candidate` (the forge's record of that run: app CI's scoped
+//!   verification run of this repository, a push to main or a pull request
+//!   as its lane says, of this run's workflow commit, its current attempt the
+//!   stored one, terminal and successful, not this run), for the pull request
+//!   lane only `marker` (its `run.json`: stored, the run's metadata, created
+//!   during the attempt, exactly `{"format":1,"built":true}`), `source` (the
+//!   forge's archive of that run's commit, whose `app/` source inputs must be
+//!   the key's), for the pull request lane only `tree`
 //!   (the forge's git tree of that commit, `commit.tree.sha` of `GET
 //!   /git/commits/<commit>`, must be this run's head commit's, read once with
 //!   the job token's `contents: read`), `receipt` (this attempt's metadata,
@@ -56,10 +72,11 @@
 //!   re-read checks are the deploy reader's own ([`app_ci`]), in the entry's
 //!   lane. Unlike a deploy, reuse does not require the newest run of a commit,
 //!   and it takes the CI repository's ID from this run's own scoped record:
-//!   the job token reads only its own repository. Main's lane goes first
-//!   because its runs ran reviewed code, and so that writes below `pr/`, which
-//!   any pull request run can make, never push a main result out of the
-//!   attempts tried.
+//!   the job token reads only its own repository. Main's lane is listed and
+//!   tried to its end first because its runs ran reviewed code, and so that
+//!   writes below `pr/`, which any pull request run can make, can never keep
+//!   a main result from being reused: `pr/` is not even listed until every
+//!   main attempt was refused.
 //! - **Credential.** git-oidc and Google STS, as `ci store` mints and
 //!   exchanges, but for `devstorage.read_only`: the push identity's object
 //!   read access, which includes listing both lanes.
@@ -71,7 +88,7 @@
 //!   mint or exchange (which store fails on itself; recorded by step, never by
 //!   provider text) and a listing reply the bucket's contents shaped (too
 //!   large, undecodable, a name outside the key, more than [`PAGES`] pages in
-//!   the two lanes) are recorded as why nothing was reused, and the command
+//!   a lane) are recorded as why nothing was reused, and the command
 //!   succeeds, so check builds the app. A stored attempt refused by a custody
 //!   check or by a non-transient read refuses only that attempt.
 //!   Misconfiguration fails the command (exit 6): an unusable request, run
@@ -123,13 +140,11 @@ pub const PULL_REQUEST: &str = "pull_request runs never reuse: only main's push 
      result an earlier run stored";
 /// Why a push run found nothing: plain absence.
 pub const ABSENT: &str = "no earlier run stored a result under this key in either lane";
-/// The stored attempts tried, at most: main's lane first, then the pull
-/// request lane, each newest first.
+/// The stored attempts tried, at most, in both lanes: main's lane first and
+/// to its end, then the pull request lane, each newest first.
 pub const CANDIDATES: usize = 8;
-/// The pages of names read, at most, in the two lanes together.
+/// The pages of names read, at most, in each lane.
 pub const PAGES: usize = 10;
-/// The lanes, in the order their stored attempts are tried.
-pub const LANE_ORDER: [Lane; 2] = [Lane::Main, Lane::PullRequest];
 /// The whole lookup's deadline, from when it starts: every request is
 /// bounded by the time left, and a step that would begin later misses.
 pub const BUDGET: Duration = Duration::from_secs(300);
@@ -255,7 +270,8 @@ pub struct Report {
     /// lane's; the pull request lane's is the same below `pr/`.
     pub bucket: Option<String>,
     pub key: Option<String>,
-    /// The stored attempts the key holds in both lanes, and those tried, in
+    /// The stored attempts the key holds in the lanes listed (the pull request
+    /// lane only once every main attempt was refused), and those tried, in
     /// the order tried.
     pub listed: u64,
     pub tried: Vec<Tried>,
@@ -306,7 +322,9 @@ enum Stage {
     Run,
     Mint,
     Exchange,
-    List,
+    /// A lane's listing: the main lane's, then, once every main attempt was
+    /// refused, the pull request lane's.
+    List(Lane),
     /// The next stored attempt, at one of its custody steps.
     Candidate(Custody),
     Done,
@@ -314,10 +332,12 @@ enum Stage {
 
 /// A stored attempt's custody steps, in `ops/CiReuse.roc`'s order: the deploy
 /// reader's run, source binding, receipt, artifact, download and re-read, and
-/// for the pull request lane the tree binding after the source binding.
+/// for the pull request lane the run's marker after its run and the tree
+/// binding after the source binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Custody {
     Run,
+    Marker,
     Source,
     Tree,
     Receipt,
@@ -330,6 +350,7 @@ impl Custody {
     fn name(self) -> &'static str {
         match self {
             Self::Run => "candidate",
+            Self::Marker => "marker",
             Self::Source => "source",
             Self::Tree => "tree",
             Self::Receipt => "receipt",
@@ -340,11 +361,13 @@ impl Custody {
     }
 
     /// The step after this one for an attempt of `lane`: only the pull
-    /// request lane binds its run's whole tree.
+    /// request lane reads its run's marker and binds its run's whole tree.
     fn next(self, lane: Lane) -> Option<Self> {
+        let pulled = lane == Lane::PullRequest;
         match self {
-            Self::Run => Some(Self::Source),
-            Self::Source if lane == Lane::PullRequest => Some(Self::Tree),
+            Self::Run if pulled => Some(Self::Marker),
+            Self::Run | Self::Marker => Some(Self::Source),
+            Self::Source if pulled => Some(Self::Tree),
             Self::Source | Self::Tree => Some(Self::Receipt),
             Self::Receipt => Some(Self::Artifact),
             Self::Artifact => Some(Self::Download),
@@ -518,7 +541,7 @@ impl Session {
             Stage::Run => "run",
             Stage::Mint => "mint",
             Stage::Exchange => "exchange",
-            Stage::List => "list",
+            Stage::List(_) => "list",
             Stage::Candidate(custody) => custody.name(),
             Stage::Done => "result",
         })
@@ -556,15 +579,28 @@ impl Session {
             reason: Some(reason),
         });
         self.examined = Examined::default();
-        if self.tried.len() == self.candidates.len() {
+        if self.tried.len() < self.candidates.len() {
+            self.stage = Stage::Candidate(Custody::Run);
+        } else {
+            self.lane_done(lane);
+        }
+        Ok(())
+    }
+
+    /// Every attempt listed in `lane` was refused, or it listed none: the pull
+    /// request lane is listed next, unless it was the one or the attempts
+    /// tried reached [`CANDIDATES`]; then the lookup misses.
+    fn lane_done(&mut self, lane: Lane) {
+        if lane == Lane::Main && self.candidates.len() < CANDIDATES {
+            self.stage = Stage::List(Lane::PullRequest);
+        } else if self.tried.is_empty() {
+            self.miss(ABSENT.to_owned());
+        } else {
             self.miss(format!(
                 "custody refused every stored result tried under this key ({})",
                 self.tried.len()
             ));
-        } else {
-            self.stage = Stage::Candidate(Custody::Run);
         }
-        Ok(())
     }
 
     /// Run the next step, which must be `name`. A step that fails transiently
@@ -586,6 +622,8 @@ impl Session {
         }
         let stage = self.stage;
         let mut refused = false;
+        // A listing reports the attempts it added: its own lane's.
+        let listed_before = self.candidates.len();
         if self.left().is_zero() {
             self.note(
                 stage,
@@ -599,7 +637,7 @@ impl Session {
                 Stage::Run => self.run(),
                 Stage::Mint => self.mint(),
                 Stage::Exchange => self.exchange(),
-                Stage::List => self.list(),
+                Stage::List(lane) => self.list(lane),
                 Stage::Candidate(custody) => self.custody(custody),
                 Stage::Done => bail!("the lookup has ended"),
             };
@@ -630,7 +668,7 @@ impl Session {
                     // misconfiguration. A reply the bucket's contents shape
                     // (too large, undecodable, a name outside the key) is
                     // something any writer could cause, so it is a miss.
-                    Stage::List if access_refused(&error) => {
+                    Stage::List(_) if access_refused(&error) => {
                         return Err(error.context(
                             "ci reuse could not list its key in the results bucket: the push \
                              identity's read access or the bucket is misconfigured",
@@ -661,7 +699,8 @@ impl Session {
         }
         let missed = self.stage == Stage::Done && self.found.is_none();
         Ok(match stage {
-            Stage::List => json!({"missed": missed, "candidates": self.candidates.iter()
+            Stage::List(_) => json!({"missed": missed, "candidates": self.candidates
+                .get(listed_before..).unwrap_or_default().iter()
                 .map(|(lane, run, attempt)| json!({"lane": lane, "run": run, "attempt": attempt}))
                 .collect::<Vec<_>>()}),
             Stage::Candidate(_) => json!({"missed": missed, "refused": refused}),
@@ -721,7 +760,7 @@ impl Session {
             .get("workflow_repository_id")
             .and_then(instance_source::proof_id)
             .context("the forge names no workflow repository for this run")?;
-        app_ci::identity(&record, source_id, &source, &json!(event.repository_id))?;
+        Lane::Main.identity(&record, source_id, &source, &json!(event.repository_id))?;
         let workflow_commit = record
             .get("workflow_commit_sha")
             .and_then(Value::as_str)
@@ -771,69 +810,66 @@ impl Session {
             within,
         )?;
         self.storage = Some((self.effects.storage)(access)?);
-        self.stage = Stage::List;
+        self.stage = Stage::List(Lane::Main);
         Ok(())
     }
 
-    /// list: every name under the key in each lane ([`LANE_ORDER`]: `<key>`, then
-    /// `pr/<key>`), at most [`PAGES`] pages in all; each
-    /// `<run>/<attempt>/receipt.json`, the commit marker `ci store` writes
-    /// last, is a stored attempt. The main lane's are tried first, then the
-    /// pull request lane's, each newest first, at most [`CANDIDATES`] in all.
-    /// A key with more pages, or with none in either lane, is a miss.
-    fn list(&mut self) -> Result<()> {
+    /// list: every name under the key in `lane` (`<key>`, or `pr/<key>`), at
+    /// most [`PAGES`] pages; each `<run>/<attempt>/receipt.json`, the commit
+    /// marker `ci store` writes last, is a stored attempt, tried newest first
+    /// while the attempts tried in both lanes stay within [`CANDIDATES`]. The
+    /// main lane is listed first and the pull request lane only once every
+    /// main attempt was refused, so nothing below `pr/` can keep a main
+    /// result from being reused. A lane with more pages is a miss, never a
+    /// partial newest-first.
+    fn list(&mut self, lane: Lane) -> Result<()> {
         let key = self.key.clone().context("the key")?;
         let bucket = self.inputs()?.bucket.clone();
-        let mut pages = 0;
-        let mut listed = 0;
-        let mut candidates = Vec::new();
-        for lane in LANE_ORDER {
-            let prefix = format!("{}{key}", lane.prefix());
-            let mut attempts = BTreeSet::new();
-            let mut page: Option<String> = None;
-            loop {
-                if pages == PAGES {
-                    self.miss(format!(
-                        "the key holds more than {PAGES} pages of results in its two lanes, more \
-                         than the lookup reads"
-                    ));
-                    return Ok(());
-                }
-                pages += 1;
-                let limit = self.left();
-                let storage = self.storage.as_mut().context("the results bucket")?;
-                let listing = retrying_within(
-                    self.effects.waiting.as_mut(),
-                    "a results listing",
-                    limit,
-                    |left| storage.list(&bucket, &prefix, page.as_deref(), Some(left)),
-                )?;
-                for name in &listing.names {
-                    let rest = name
-                        .strip_prefix(&prefix)
-                        .context("the listing names an object outside the key")?;
-                    if let Some(attempt) = stored(rest) {
-                        attempts.insert(attempt);
-                    }
-                }
-                page = listing.next;
-                if page.is_none() {
-                    break;
+        let prefix = format!("{}{key}", lane.prefix());
+        let mut attempts = BTreeSet::new();
+        let mut page: Option<String> = None;
+        for _ in 0..PAGES {
+            let limit = self.left();
+            let storage = self.storage.as_mut().context("the results bucket")?;
+            let listing = retrying_within(
+                self.effects.waiting.as_mut(),
+                "a results listing",
+                limit,
+                |left| storage.list(&bucket, &prefix, page.as_deref(), Some(left)),
+            )?;
+            for name in &listing.names {
+                let rest = name
+                    .strip_prefix(&prefix)
+                    .context("the listing names an object outside the key")?;
+                if let Some(attempt) = stored(rest) {
+                    attempts.insert(attempt);
                 }
             }
-            listed += attempts.len() as u64;
-            candidates.extend(
-                attempts
-                    .into_iter()
-                    .rev()
-                    .map(|(run, attempt)| (lane, run, attempt)),
-            );
+            page = listing.next;
+            if page.is_none() {
+                break;
+            }
         }
-        self.listed = listed;
-        candidates.truncate(CANDIDATES);
-        self.candidates = candidates;
-        if self.candidates.is_empty() {
-            self.miss(ABSENT.to_owned());
+        if page.is_some() {
+            self.miss(format!(
+                "the key holds more than {PAGES} pages of results in its {} lane, more than the \
+                 lookup reads",
+                lane_name(lane)
+            ));
+            return Ok(());
+        }
+        self.listed += attempts.len() as u64;
+        let room = CANDIDATES.saturating_sub(self.candidates.len());
+        let added = attempts.len().min(room);
+        self.candidates.extend(
+            attempts
+                .into_iter()
+                .rev()
+                .take(room)
+                .map(|(run, attempt)| (lane, run, attempt)),
+        );
+        if added == 0 {
+            self.lane_done(lane);
         } else {
             self.stage = Stage::Candidate(Custody::Run);
         }
@@ -846,6 +882,7 @@ impl Session {
         let (lane, _, _) = self.current()?;
         match custody {
             Custody::Run => self.candidate_run()?,
+            Custody::Marker => self.candidate_marker()?,
             Custody::Source => self.candidate_source()?,
             Custody::Tree => self.candidate_tree()?,
             Custody::Receipt => self.candidate_receipt()?,
@@ -923,8 +960,10 @@ impl Session {
         )?;
         // The key's SDK and cases are only the stored receipt's claim. A run of
         // the same workflow commit was rendered with this run's SDK, tooling
-        // distribution and cases, so its own upload took exactly this name:
-        // one planted here for it would have collided with it.
+        // distribution and cases, so its own uploads took exactly these names:
+        // in the main lane every successful run stored, and in the pull
+        // request lane its marker says so (`marker`). One planted here for it
+        // would have collided with them.
         ensure!(
             Some(&run.workflow_commit) == self.workflow_commit.as_ref(),
             "app CI ran it from another <org>/day2-ci workflow commit than this run's"
@@ -935,6 +974,29 @@ impl Session {
             ..Examined::default()
         };
         Ok(())
+    }
+
+    /// marker, the pull request lane only: the attempt's `run.json`, which
+    /// `ci store` creates first for every pull request run with a key, must
+    /// be stored, carry exactly the run's metadata, have been created during
+    /// its attempt and say it built. The pull request principal is the
+    /// repository's, so any pull request run could have created the
+    /// attempt's other names; the marker is what binds them to the run that
+    /// succeeded. Its create-only writes either took every name, or one of
+    /// them collided and the run failed. A run that built nothing wrote only
+    /// a `built: false` marker, so whatever stands beside it is another
+    /// writer's.
+    fn candidate_marker(&mut self) -> Result<()> {
+        let (run, head) = self.examined_run()?;
+        let bucket = self.inputs()?.bucket.clone();
+        let name = self.object_name(app_ci::MARKER)?;
+        let stored = self.object(&bucket, &name)?.context(
+            "its run marker is not stored: the run never claimed its name, so nothing under it \
+             is its own",
+        )?;
+        Lane::PullRequest.marker_object(&stored, &run, &head)?;
+        let bytes = self.media(&bucket, &name, &stored)?;
+        app_ci::built(&bytes)
     }
 
     /// source: the forge's archive of the run's own commit, read as fetch
@@ -1154,6 +1216,14 @@ impl Session {
             source: record.source,
             output,
         })?)
+    }
+}
+
+/// A lane as a reason names it.
+fn lane_name(lane: Lane) -> &'static str {
+    match lane {
+        Lane::Main => "main",
+        Lane::PullRequest => "pull request",
     }
 }
 

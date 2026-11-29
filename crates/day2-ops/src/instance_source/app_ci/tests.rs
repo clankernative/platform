@@ -411,20 +411,54 @@ fn a_pull_request_lanes_result_never_reaches_a_deploy() {
         completed_at: COMPLETED_UTC.into(),
         workflow_commit: WORKFLOW_SHA.into(),
     };
-    assert!(!run.wrote(&pulled, COMMIT));
-    assert!(run.wrote_in(Lane::PullRequest, &pulled, COMMIT));
-    assert!(!run.wrote_in(Lane::PullRequest, &metadata(), COMMIT));
+    assert!(!run.wrote(Lane::Main, &pulled, COMMIT));
+    assert!(run.wrote(Lane::PullRequest, &pulled, COMMIT));
+    assert!(!run.wrote(Lane::PullRequest, &metadata(), COMMIT));
+    // As Gitea writes a scoped pull request run's record: no head_branch at
+    // all. An empty one says the same; a branch is not a pull ref's.
     let mut pull_run = ci_run("completed", "success");
     pull_run["event"] = json!("pull_request");
-    pull_run["head_branch"] = json!("");
+    pull_run.as_object_mut().unwrap().remove("head_branch");
     pull_run["path"] = json!("verification.yml@refs/pull/9/head");
     let repository = json!(42);
-    assert!(identity(&pull_run, 412, "tools/day2-ci", &repository).is_err());
+    assert!(
+        Lane::Main
+            .identity(&pull_run, 412, "tools/day2-ci", &repository)
+            .is_err()
+    );
     assert!(
         Lane::PullRequest
             .identity(&pull_run, 412, "tools/day2-ci", &repository)
             .is_ok()
     );
+    for (branch, admitted) in [
+        (json!(""), true),
+        (json!("main"), false),
+        (Value::Null, false),
+    ] {
+        let mut run = pull_run.clone();
+        run["head_branch"] = branch.clone();
+        assert_eq!(
+            Lane::PullRequest
+                .identity(&run, 412, "tools/day2-ci", &repository)
+                .is_ok(),
+            admitted,
+            "{branch}"
+        );
+    }
+    // The marker's two bodies, exactly: only one that built is a run's own
+    // result.
+    assert!(built(br#"{"format":1,"built":true}"#).is_ok());
+    let refused: [&[u8]; 5] = [
+        br#"{"format":1,"built":false}"#,
+        br#"{"format":1,"built":true"#,
+        br#"{"built":true,"format":1}"#,
+        b"{\"format\":1,\"built\":true}\n",
+        b"",
+    ];
+    for body in refused {
+        assert!(built(body).is_err(), "{body:?}");
+    }
     assert!(
         Lane::PullRequest
             .identity(
