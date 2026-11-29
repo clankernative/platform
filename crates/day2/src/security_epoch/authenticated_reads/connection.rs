@@ -223,7 +223,7 @@ pub(in crate::security_epoch) struct PendingCounterRequest<'connection> {
 }
 
 enum PendingCounterRequestKind<'connection> {
-    Admitted(PendingAdmittedCounterRequest<'connection>),
+    Admitted(Box<PendingAdmittedCounterRequest<'connection>>),
     Unavailable(PendingUnavailableCounterRequest<'connection>),
 }
 
@@ -889,13 +889,13 @@ impl CounterConnectionSlot {
     pub(in crate::security_epoch) fn retain_request(&mut self) -> PendingCounterRequest<'_> {
         let kind = match &mut self.state {
             CounterConnectionState::Admitted(connection) => {
-                PendingCounterRequestKind::Admitted(PendingAdmittedCounterRequest {
+                PendingCounterRequestKind::Admitted(Box::new(PendingAdmittedCounterRequest {
                     connection: Some(connection.as_mut()),
                     narrow: PendingNativeNarrow::empty(),
                     acquisition: None,
                     request: None,
                     state: CounterPreparationState::Fresh,
-                })
+                }))
             }
             slot => PendingCounterRequestKind::Unavailable(PendingUnavailableCounterRequest {
                 slot,
@@ -2956,10 +2956,10 @@ mod tests {
                 "retain_request",
                 r#"{
                 let kind = match &mut self.state {
-                    CounterConnectionState::Admitted(connection) => { PendingCounterRequestKind::Admitted(PendingAdmittedCounterRequest {
+                    CounterConnectionState::Admitted(connection) => { PendingCounterRequestKind::Admitted(Box::new(PendingAdmittedCounterRequest {
                         connection:Some(connection.as_mut()), narrow:PendingNativeNarrow::empty(),
                         acquisition:None, request:None, state:CounterPreparationState::Fresh,
-                    }) }
+                    })) }
                     slot => PendingCounterRequestKind::Unavailable(PendingUnavailableCounterRequest {
                         slot,narrow:PendingNativeNarrow::empty(),acquisition:None,state:CounterPreparationState::Fresh,
                     }),
