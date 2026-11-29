@@ -660,6 +660,107 @@ impl EpochObservation {
     }
 }
 
+/// Retained read state only. It grants no native role, port or writer. The
+/// actual Source adapter must also retain its genuine request and original.
+pub(super) struct PendingEpochRead {
+    budget: Option<Budget>,
+    observation: Option<EpochObservation>,
+    state: PendingEpochReadState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingEpochReadState {
+    Entered,
+    Ready,
+    Transferred,
+    Refused,
+}
+
+impl PendingEpochRead {
+    pub(super) fn new(budget: Budget) -> Self {
+        Self {
+            budget: Some(budget),
+            observation: None,
+            state: PendingEpochReadState::Entered,
+        }
+    }
+
+    /// Clock post only, including a failed read's old budget. It neither
+    /// replaces the genuine counter envelope nor clears a refusal on success.
+    pub(super) fn remaining_native(
+        &mut self,
+        acquisition: &mut super::native_clock::NativeAcquisition,
+    ) -> Result<Duration> {
+        let result = if let Some(observed) = &mut self.observation {
+            observed.budget.remaining_native(acquisition)
+        } else if let Some(budget) = &mut self.budget {
+            budget.remaining_native(acquisition)
+        } else {
+            Err(anyhow::anyhow!(
+                "security_epoch_retained_read_budget_missing"
+            ))
+        };
+        if result.is_err() {
+            self.refuse();
+        }
+        result
+    }
+
+    pub(super) fn refuse(&mut self) {
+        self.state = PendingEpochReadState::Refused;
+        if let Some(observed) = &mut self.observation {
+            observed.refuse();
+        }
+    }
+
+    pub(super) fn move_ready(&mut self) -> Result<EpochObservation> {
+        if self.state != PendingEpochReadState::Ready
+            || self.observation.is_none()
+            || self.budget.is_some()
+        {
+            self.refuse();
+            anyhow::bail!("security_epoch_retained_read_not_ready");
+        }
+        let observed = self
+            .observation
+            .take()
+            .expect("prevalidated whole read observation");
+        self.state = PendingEpochReadState::Transferred;
+        Ok(observed)
+    }
+}
+
+impl Drop for PendingEpochRead {
+    fn drop(&mut self) {
+        if self.state != PendingEpochReadState::Transferred {
+            self.refuse();
+        }
+    }
+}
+
+const _: () = {
+    macro_rules! no_trait {
+        ($bound:path) => {{
+            trait Ambiguous<A> {
+                fn check() {}
+            }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <PendingEpochRead as Ambiguous<_>>::check;
+        }};
+    }
+    no_trait!(Clone);
+    no_trait!(Copy);
+    no_trait!(Default);
+    no_trait!(std::fmt::Debug);
+    no_trait!(serde::Serialize);
+    no_trait!(serde::Deserialize<'static>);
+    no_trait!(Send);
+    no_trait!(Sync);
+    no_trait!(AsRef<Budget>);
+    no_trait!(std::borrow::Borrow<Budget>);
+};
+
 pub(super) fn read(port: &mut impl Port, names: &Names) -> Result<EpochObservation> {
     let budget = Budget::begin(port, names.selection.max_lease_seconds)?;
     read_with_budget(port, names, budget)
@@ -668,45 +769,85 @@ pub(super) fn read(port: &mut impl Port, names: &Names) -> Result<EpochObservati
 pub(super) fn read_with_budget(
     port: &mut impl Port,
     names: &Names,
-    mut budget: Budget,
+    budget: Budget,
 ) -> Result<EpochObservation> {
-    let mut snapshot = read_once(port, &mut budget, names)?;
-    if names.activate.is_none()
-        && let Some(Versioned {
-            value:
-                AuthorityRecord {
-                    phase: Phase::ActiveFirstHolder { completion },
-                    ..
-                },
-            ..
-        }) = &snapshot.root
-    {
-        // Discovery supplies only a bounded document selector. Discard the first
-        // snapshot and reread ALL four documents in a fresh coherent transaction
-        // under the original deadline; never splice an old root and a new receipt.
-        let operation = completion.operation.clone();
-        let complete = Names::new(&names.selection, &names.bootstrap, Some(&operation))?;
-        snapshot = read_once(port, &mut budget, &complete)?;
+    let mut pending = PendingEpochRead::new(budget);
+    read_with_budget_retained(port, names, &mut pending)?;
+    pending.move_ready()
+}
+
+/// The fixed native caller retains this SAME budget/candidate through its
+/// independent owner posts. Parsing and local read success are not SourceReady.
+pub(super) fn read_with_budget_retained(
+    port: &mut impl Port,
+    names: &Names,
+    pending: &mut PendingEpochRead,
+) -> Result<()> {
+    let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         ensure!(
-            matches!(&snapshot.root, Some(root) if matches!(&root.value.phase, Phase::ActiveFirstHolder { completion } if completion.operation == operation)),
-            "security_epoch_discovery_state_changed"
+            pending.state == PendingEpochReadState::Entered
+                && pending.budget.is_some()
+                && pending.observation.is_none(),
+            "security_epoch_read_attempt_spent"
         );
+        let budget = pending
+            .budget
+            .as_mut()
+            .expect("installed actual read budget");
+        let mut snapshot = read_once(port, budget, names)?;
+        if names.activate.is_none()
+            && let Some(Versioned {
+                value:
+                    AuthorityRecord {
+                        phase: Phase::ActiveFirstHolder { completion },
+                        ..
+                    },
+                ..
+            }) = &snapshot.root
+        {
+            // Discovery supplies only a bounded document selector. Discard the first
+            // snapshot and reread ALL four documents in a fresh coherent transaction
+            // under the original deadline; never splice an old root and a new receipt.
+            let operation = completion.operation.clone();
+            let complete = Names::new(&names.selection, &names.bootstrap, Some(&operation))?;
+            snapshot = read_once(port, budget, &complete)?;
+            ensure!(
+                matches!(&snapshot.root, Some(root) if matches!(&root.value.phase, Phase::ActiveFirstHolder { completion } if completion.operation == operation)),
+                "security_epoch_discovery_state_changed"
+            );
+        }
+        kernel::reconcile(
+            &names.selection,
+            &Request::CreateInitialAuthority {
+                bootstrap: names.bootstrap.clone(),
+            },
+            &snapshot,
+        )?;
+        budget.remaining_decoding(port)?;
+        // Compute every fallible field before taking the old budget. The whole
+        // candidate is installed immediately, before any later counter postcheck.
+        let selection = Digest::of(&names.selection)?;
+        let budget = pending
+            .budget
+            .take()
+            .expect("prevalidated actual read budget");
+        pending.observation = Some(EpochObservation {
+            selection,
+            snapshot,
+            budget,
+            valid: true,
+            local: PhantomData,
+        });
+        pending.state = PendingEpochReadState::Ready;
+        Ok(())
+    }));
+    if !matches!(&requested, Ok(Ok(()))) {
+        pending.refuse();
     }
-    kernel::reconcile(
-        &names.selection,
-        &Request::CreateInitialAuthority {
-            bootstrap: names.bootstrap.clone(),
-        },
-        &snapshot,
-    )?;
-    budget.remaining_decoding(port)?;
-    Ok(EpochObservation {
-        selection: Digest::of(&names.selection)?,
-        snapshot,
-        budget,
-        valid: true,
-        local: PhantomData,
-    })
+    match requested {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(result) => result,
+    }
 }
 
 fn read_once(port: &mut impl Port, budget: &mut Budget, names: &Names) -> Result<Snapshot> {
@@ -930,6 +1071,118 @@ mod budget_tests {
             assert_eq!(budget.start, Duration::from_secs(100));
             assert_eq!(budget.limit, Duration::from_secs(30));
         }
+    }
+
+    #[test]
+    fn retained_read_budget_post_attempts_the_same_old_interval_even_when_refused() {
+        // Actual lower clock and Budget only, never a native port or owner.
+        for refused in [false, true] {
+            let mut original = super::super::native_clock::NativeAcquisition::fixture(
+                Digest::new(b"retained-budget-old"),
+                std::process::id(),
+                Duration::from_secs(10),
+                Duration::from_secs(5),
+            );
+            let budget = original.budget().unwrap();
+            let start = budget.start;
+            let limit = budget.limit;
+            let first = budget.latest;
+            let mut pending = PendingEpochRead::new(budget);
+            if refused {
+                pending.refuse();
+            }
+            assert!(pending.remaining_native(&mut original).is_ok());
+            let held = pending.budget.as_ref().unwrap();
+            assert_eq!((held.start, held.limit), (start, limit));
+            assert!(held.latest >= first);
+            if refused {
+                assert!(pending.state == PendingEpochReadState::Refused);
+            }
+            let mut backwards = super::super::native_clock::NativeAcquisition::fixture(
+                Digest::new(b"retained-budget-old"),
+                std::process::id(),
+                Duration::from_secs(9),
+                Duration::from_secs(5),
+            );
+            assert!(pending.remaining_native(&mut backwards).is_err());
+            assert!(pending.state == PendingEpochReadState::Refused);
+            assert!(pending.budget.is_some() && pending.observation.is_none());
+            assert!(pending.move_ready().is_err());
+            assert!(pending.budget.is_some());
+        }
+    }
+
+    #[test]
+    fn retained_read_whole_candidate_remains_after_refusal_and_cannot_be_revived_by_a_good_post() {
+        // Historical candidate DATA only, not a positive native role/Source.
+        let mut original = super::super::native_clock::NativeAcquisition::fixture(
+            Digest::new(b"retained-candidate-old"),
+            std::process::id(),
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        );
+        let budget = original.budget().unwrap();
+        let origin = budget.start;
+        let observed = EpochObservation {
+            selection: Digest::new(b"selected"),
+            snapshot: Snapshot {
+                root: None,
+                sentinel: None,
+                create: None,
+                activate: None,
+            },
+            budget,
+            valid: true,
+            local: PhantomData,
+        };
+        let mut pending = PendingEpochRead {
+            budget: None,
+            observation: Some(observed),
+            state: PendingEpochReadState::Ready,
+        };
+        pending.refuse();
+        assert!(pending.observation.is_some());
+        assert!(!pending.observation.as_ref().unwrap().valid);
+        assert!(pending.remaining_native(&mut original).is_ok());
+        assert!(pending.state == PendingEpochReadState::Refused);
+        assert!(pending.move_ready().is_err());
+        assert!(pending.observation.is_some());
+        assert_eq!(pending.observation.as_ref().unwrap().budget.start, origin);
+    }
+
+    #[test]
+    fn retained_read_missing_budget_is_closed_and_whole_transfer_is_one_shot() {
+        let mut original = super::super::native_clock::NativeAcquisition::fixture(
+            Digest::new(b"retained-candidate-once"),
+            std::process::id(),
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        );
+        let budget = original.budget().unwrap();
+        let observed = EpochObservation {
+            selection: Digest::new(b"selected"),
+            snapshot: Snapshot {
+                root: None,
+                sentinel: None,
+                create: None,
+                activate: None,
+            },
+            budget,
+            valid: true,
+            local: PhantomData,
+        };
+        let mut pending = PendingEpochRead {
+            budget: None,
+            observation: Some(observed),
+            state: PendingEpochReadState::Ready,
+        };
+        let actual = pending.move_ready().unwrap();
+        assert!(actual.valid);
+        assert!(pending.state == PendingEpochReadState::Transferred);
+        assert!(pending.observation.is_none());
+        assert!(pending.move_ready().is_err());
+        assert!(pending.remaining_native(&mut original).is_err());
+        assert!(pending.state == PendingEpochReadState::Refused);
     }
 
     // Arithmetic/transport-contract DATA only. This port owns no enrolled role,
