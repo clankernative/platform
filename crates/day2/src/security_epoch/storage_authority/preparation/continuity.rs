@@ -169,29 +169,62 @@ impl<'file, 'role> PendingPhysicalAcquisition<'file, 'role> {
         }
     }
 
-    pub(in crate::security_epoch::storage_authority) fn check_complete(&mut self)->Result<()> {
-        let checked=(|| {self.require_checked()?;self.phase.as_mut().expect("checked actual physical phase").check()})();
-        if checked.is_err(){self.refuse();}checked
+    pub(in crate::security_epoch::storage_authority) fn check_complete(&mut self) -> Result<()> {
+        let checked = (|| {
+            self.require_checked()?;
+            self.phase
+                .as_mut()
+                .expect("checked actual physical phase")
+                .check()
+        })();
+        if checked.is_err() {
+            self.refuse();
+        }
+        checked
     }
 
     /// Positive old-prefix guard: retain the original disposition/owner/stage
     /// checks before peer work. The independent post below is deliberately
     /// separate so a failed file guard cannot suppress its owed peer attempt.
-    pub(in crate::security_epoch::storage_authority) fn check_peer_complete(&mut self,peer:&mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity)->Result<()> {
-        let checked=(|| {
+    pub(in crate::security_epoch::storage_authority) fn check_peer_complete(
+        &mut self,
+        peer: &mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity,
+    ) -> Result<()> {
+        let checked = (|| {
             self.require_checked()?;
-            peer.check_retained_identity(self.phase.as_mut().expect("checked actual physical phase").controller_stage_after_check()?)
+            peer.check_retained_identity(
+                self.phase
+                    .as_mut()
+                    .expect("checked actual physical phase")
+                    .controller_stage_after_check()?,
+            )
         })();
-        if checked.is_err(){peer.refuse();self.refuse();}
+        if checked.is_err() {
+            peer.refuse();
+            self.refuse();
+        }
         checked
     }
 
-    pub(in crate::security_epoch::storage_authority) fn post_controller_peer(&mut self,peer:&mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity)->Result<()> {
-        let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(phase)=&mut self.phase {phase.post_controller_peer(peer)}else{self.volume.post_controller_peer(peer)}
+    pub(in crate::security_epoch::storage_authority) fn post_controller_peer(
+        &mut self,
+        peer: &mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.post_controller_peer(peer)
+            } else {
+                self.volume.post_controller_peer(peer)
+            }
         }));
-        if !matches!(&posted,Ok(Ok(()))) {peer.refuse();self.refuse();}
-        match posted {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+        if !matches!(&posted, Ok(Ok(()))) {
+            peer.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
     }
 
     pub(in crate::security_epoch::storage_authority) fn prepare(&mut self) -> Result<()> {
@@ -1548,15 +1581,23 @@ mod restore_native_retirement_tests {
 }
 
 impl CurrentPhysicalFilePhase<'_, '_> {
-    pub(in crate::security_epoch::storage_authority) fn post_counter(&mut self,counter:&mut PendingCounterRequest<'_>)->Result<()> {
+    pub(in crate::security_epoch::storage_authority) fn post_counter(
+        &mut self,
+        counter: &mut PendingCounterRequest<'_>,
+    ) -> Result<()> {
         self.inner.phase.post_counter(counter)
     }
 
-    pub(in crate::security_epoch::storage_authority) fn post_retained_owner(&mut self)->Result<()> {
+    pub(in crate::security_epoch::storage_authority) fn post_retained_owner(
+        &mut self,
+    ) -> Result<()> {
         self.inner.phase.post_retained_owner()
     }
 
-    pub(in crate::security_epoch::storage_authority) fn post_controller_peer(&mut self,peer:&mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity)->Result<()> {
+    pub(in crate::security_epoch::storage_authority) fn post_controller_peer(
+        &mut self,
+        peer: &mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity,
+    ) -> Result<()> {
         self.inner.phase.post_controller_peer(peer)
     }
 
