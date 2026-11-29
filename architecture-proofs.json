@@ -128,7 +128,7 @@
     {
       "source": "crates/day2/src/security_epoch/native_clock.rs",
       "scope": "const",
-      "fingerprint": "sha256:52ee10b91d23dbce5a2bfeea6026d162fb3b450ab88eb5b493791f02f6014e9a",
+      "fingerprint": "sha256:3c0df701340ecaa437b2691c0e687c61c68954be1616b2d2ca36eaacc6376dda",
       "registration": null
     },
     {
@@ -8257,6 +8257,7 @@
         "pub (super) fn bootstrap_context_budget (& mut self) -> Result < (Sample , Budget , Duration) >",
         "pub (super) fn budget (& mut self) -> Result < Budget >",
         "pub (super) fn complete_authentication (& mut self , mut child : Self) -> Result < () >",
+        "pub (super) fn construct_pending_narrow (& mut self , max_lease_seconds : u32 , ceiling : Duration , pending : & mut PendingNativeNarrow , stage : Option < * const () >) -> Result < () >",
         "pub (super) fn diagnostic_progress (& self) -> AcquisitionProgress",
         "pub (super) fn exchange_current_views (& mut self , other : & mut Self) -> Result < () >",
         "pub (super) fn exchange_storage_bootstrap_views (& mut self , other : & mut Self) -> Result < () >",
@@ -8296,6 +8297,10 @@
         },
         {
           "owner": "NativeAcquisition",
+          "signature": "pub (super) fn construct_pending_narrow (& mut self , max_lease_seconds : u32 , ceiling : Duration , pending : & mut PendingNativeNarrow , stage : Option < * const () >) -> Result < () >"
+        },
+        {
+          "owner": "NativeAcquisition",
           "signature": "pub (super) fn narrow (& mut self , max_lease_seconds : u32 , ceiling : Duration) -> Result < Self >"
         },
         {
@@ -8329,6 +8334,14 @@
         {
           "owner": "NativeConnectionClock",
           "signature": "pub (super) fn bind_captured_current (& mut self , mut original : NativeAcquisition) -> Result < NativeAcquisition >"
+        },
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "fn take_sampled (& mut self) -> Result < NativeAcquisition >"
+        },
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "pub (super) fn narrow_io (& mut self , stage : & mut super :: native_enrollment :: EnrolledRoleStage < '_ > , max_lease_seconds : u32) -> Result < NativeAcquisition >"
         }
       ],
       "material_uses": [
@@ -8359,6 +8372,10 @@
         {
           "owner": "NativeAcquisition",
           "signature": "pub (super) fn complete_authentication (& mut self , mut child : Self) -> Result < () >"
+        },
+        {
+          "owner": "NativeAcquisition",
+          "signature": "pub (super) fn construct_pending_narrow (& mut self , max_lease_seconds : u32 , ceiling : Duration , pending : & mut PendingNativeNarrow , stage : Option < * const () >) -> Result < () >"
         },
         {
           "owner": "NativeAcquisition",
@@ -8459,6 +8476,14 @@
         {
           "owner": "NativeConnectionClock",
           "signature": "pub (super) fn retire_checked (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "pub (super) fn enter (& mut self , parent : & mut NativeAcquisition , stage : Option < * const () >) -> Result < NativeNarrowFailure >"
+        },
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "pub (super) fn require_context (& self , parent : & NativeAcquisition , stage : Option < * const () >) -> Result < () >"
         }
       ],
       "proof_uses": [],
@@ -8532,6 +8557,39 @@
     },
     {
       "source": "crates/day2/src/security_epoch/native_clock.rs",
+      "type_name": "NativeNarrowFailure",
+      "owning_children": [],
+      "methods": [],
+      "factories": [
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "pub (super) fn enter (& mut self , parent : & mut NativeAcquisition , stage : Option < * const () >) -> Result < NativeNarrowFailure >"
+        }
+      ],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:7aed4b75189a33d9fa2ad8ed40b6be2bb1c9ecca2dbe9e172c47550221ef986a"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_clock.rs",
+      "type_name": "NativeNarrowParent",
+      "owning_children": [],
+      "methods": [],
+      "factories": [
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "pub (super) fn enter (& mut self , parent : & mut NativeAcquisition , stage : Option < * const () >) -> Result < NativeNarrowFailure >"
+        }
+      ],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_clock.rs",
       "type_name": "NativeOriginalRefusal",
       "kind": "private_material",
       "consuming_methods": [],
@@ -8557,6 +8615,55 @@
         }
       ],
       "proof_uses": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_clock.rs",
+      "type_name": "PendingNativeNarrow",
+      "owning_children": [],
+      "methods": [
+        "pub (super) fn empty () -> Self",
+        "pub (super) fn enter (& mut self , parent : & mut NativeAcquisition , stage : Option < * const () >) -> Result < NativeNarrowFailure >",
+        "pub (super) fn narrow_io (& mut self , stage : & mut super :: native_enrollment :: EnrolledRoleStage < '_ > , max_lease_seconds : u32) -> Result < NativeAcquisition >",
+        "pub (super) fn refuse (& self)",
+        "pub (super) fn require_context (& self , parent : & NativeAcquisition , stage : Option < * const () >) -> Result < () >",
+        "fn take_sampled (& mut self) -> Result < NativeAcquisition >"
+      ],
+      "factories": [
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "pub (super) fn empty () -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "NativeAcquisition",
+          "signature": "pub (super) fn construct_pending_narrow (& mut self , max_lease_seconds : u32 , ceiling : Duration , pending : & mut PendingNativeNarrow , stage : Option < * const () >) -> Result < () >"
+        },
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "fn take_sampled (& mut self) -> Result < NativeAcquisition >"
+        },
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "pub (super) fn enter (& mut self , parent : & mut NativeAcquisition , stage : Option < * const () >) -> Result < NativeNarrowFailure >"
+        },
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "pub (super) fn narrow_io (& mut self , stage : & mut super :: native_enrollment :: EnrolledRoleStage < '_ > , max_lease_seconds : u32) -> Result < NativeAcquisition >"
+        },
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "pub (super) fn refuse (& self)"
+        },
+        {
+          "owner": "PendingNativeNarrow",
+          "signature": "pub (super) fn require_context (& self , parent : & NativeAcquisition , stage : Option < * const () >) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:89c2d13ce11a263b4cf6c8e2ed48a2248768abe5699eab48295fe209c3065d40"
     },
     {
       "source": "crates/day2/src/security_epoch/native_connection_peer.rs",
@@ -9923,10 +10030,13 @@
         "pub (in crate :: security_epoch :: native_enrollment) fn check_serving_controller_statement (& mut self , statement : & Statement , pid : u32 , acquisition : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn check_serving_shell_statement (& mut self , statement : & Statement , observed : & ProcessData , acquisition : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn check_serving_statement (& mut self , statement : & Statement , kernel_process : u32 , observed : Option < & ProcessData > , acquisition : & mut NativeAcquisition) -> Result < () >",
+        "pub (in crate :: security_epoch) fn construct_pending_narrow (& mut self , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow , max_lease_seconds : u32) -> Result < () >",
         "pub (in crate :: security_epoch) fn diagnostic_progress (& self) -> crate :: security_epoch :: native_clock :: AcquisitionProgress",
+        "pub (in crate :: security_epoch) fn enter_pending_narrow (& mut self , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow) -> Result < crate :: security_epoch :: native_clock :: NativeNarrowFailure >",
         "pub (in crate :: security_epoch) fn incarnation_data (& mut self) -> Result < Digest >",
         "pub (in crate :: security_epoch) fn initial_first_holder_acquisition (& mut self , max_lease_seconds : u32) -> Result < NativeAcquisition >",
         "pub (crate) fn narrow_io_acquisition (& mut self , max_lease_seconds : u32) -> Result < NativeAcquisition >",
+        "pub (in crate :: security_epoch) fn narrow_io_acquisition_retained (& mut self , max_lease_seconds : u32 , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow) -> Result < NativeAcquisition >",
         "pub (in crate :: security_epoch :: native_enrollment) fn protected_restore_statement (& mut self) -> Result < Statement >",
         "pub (in crate :: security_epoch) fn refuse_serving (& mut self)",
         "pub (crate) fn require_current_role (& mut self) -> Result < () >",
@@ -10132,7 +10242,15 @@
         },
         {
           "owner": "EnrolledRoleStage < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn construct_pending_narrow (& mut self , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow , max_lease_seconds : u32) -> Result < () >"
+        },
+        {
+          "owner": "EnrolledRoleStage < '_ >",
           "signature": "pub (in crate :: security_epoch) fn diagnostic_progress (& self) -> crate :: security_epoch :: native_clock :: AcquisitionProgress"
+        },
+        {
+          "owner": "EnrolledRoleStage < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn enter_pending_narrow (& mut self , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow) -> Result < crate :: security_epoch :: native_clock :: NativeNarrowFailure >"
         },
         {
           "owner": "EnrolledRoleStage < '_ >",
@@ -10141,6 +10259,10 @@
         {
           "owner": "EnrolledRoleStage < '_ >",
           "signature": "pub (in crate :: security_epoch) fn initial_first_holder_acquisition (& mut self , max_lease_seconds : u32) -> Result < NativeAcquisition >"
+        },
+        {
+          "owner": "EnrolledRoleStage < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn narrow_io_acquisition_retained (& mut self , max_lease_seconds : u32 , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow) -> Result < NativeAcquisition >"
         },
         {
           "owner": "EnrolledRoleStage < '_ >",

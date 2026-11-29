@@ -4392,21 +4392,63 @@ impl EnrolledRoleStage<'_> {
         &mut self,
         max_lease_seconds: u32,
     ) -> Result<NativeAcquisition> {
-        let result = (|| {
-            self.require_purpose(StagePurpose::CurrentRole)?;
-            self.check()?;
-            let child = self
-                .acquisition
-                .as_mut()
-                .narrow(max_lease_seconds, self.deadline)?;
-            self.check()?;
-            Ok(child)
-        })();
+        let mut pending = crate::security_epoch::native_clock::PendingNativeNarrow::empty();
+        self.narrow_io_acquisition_retained(max_lease_seconds, &mut pending)
+    }
+
+    /// The actual caller retains this attempt through all of its outer posts.
+    /// On Err or unwind its child stays in that slot; no fresh acquisition or
+    /// source/role permission is produced by the empty/spent wrapper itself.
+    pub(in crate::security_epoch) fn narrow_io_acquisition_retained(
+        &mut self,
+        max_lease_seconds: u32,
+        pending: &mut crate::security_epoch::native_clock::PendingNativeNarrow,
+    ) -> Result<NativeAcquisition> {
+        let result = pending.narrow_io(self, max_lease_seconds);
         if result.is_err() {
             self.owner.refused = true;
             self.acquisition.refuse();
         }
         result
+    }
+
+    pub(in crate::security_epoch) fn enter_pending_narrow(
+        &mut self,
+        pending: &mut crate::security_epoch::native_clock::PendingNativeNarrow,
+    ) -> Result<crate::security_epoch::native_clock::NativeNarrowFailure> {
+        let stage = std::ptr::from_ref(self).cast::<()>();
+        let entered = pending.enter(self.acquisition.as_mut(), Some(stage));
+        if entered.is_err() {
+            self.owner.refused = true;
+            self.acquisition.refuse();
+        }
+        entered
+    }
+
+    pub(in crate::security_epoch) fn construct_pending_narrow(
+        &mut self,
+        pending: &mut crate::security_epoch::native_clock::PendingNativeNarrow,
+        max_lease_seconds: u32,
+    ) -> Result<()> {
+        let requested = (|| {
+            let stage = std::ptr::from_ref(self).cast::<()>();
+            self.require_purpose(StagePurpose::CurrentRole)?;
+            self.check()?;
+            self.acquisition.as_mut().construct_pending_narrow(
+                max_lease_seconds,
+                self.deadline,
+                pending,
+                Some(stage),
+            )?;
+            self.check()?;
+            Ok(())
+        })();
+        if requested.is_err() {
+            pending.refuse();
+            self.owner.refused = true;
+            self.acquisition.refuse();
+        }
+        requested
     }
 }
 
