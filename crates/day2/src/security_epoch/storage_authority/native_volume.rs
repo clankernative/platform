@@ -2777,7 +2777,7 @@ mod tests {
                         == ["anyhow", "anyhow"]
                     && syn::parse2::<syn::LitStr>(error.mac.tokens.clone()).is_ok()
                 {
-                    closure.body = Box::new(syn::Expr::Macro(error.clone()));
+                    *closure.body = syn::Expr::Macro(error.clone());
                 }
             }
             syn::Expr::Block(body) => retained_normalize_block(&mut body.block),
