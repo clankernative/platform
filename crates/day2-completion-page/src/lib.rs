@@ -508,7 +508,7 @@ mod tests {
                             else {
                                 panic!("actual state gate missing");
                             };
-                            branch.cond = Box::new(syn::parse_quote!(false));
+                            *branch.cond = syn::parse_quote!(false);
                         }
                     }
                     targets += 1;
