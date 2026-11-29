@@ -8,8 +8,7 @@
 //! without the newline. Only the shape the live path writes is accepted: a
 //! qualified SDK release and a checked main artifact.
 use crate::instance_source::{
-    self, BINDING_FIELDS, app_image, contract, hash, identifier, int, object_with,
-    verification_profile,
+    self, app_image, hash, identifier, int, object_with, verification_profile,
 };
 use anyhow::{Result, anyhow, ensure};
 use day2::python_json::{self, Layout};
@@ -134,11 +133,8 @@ pub fn check(value: &Value, app: &str, scope: &Scope) -> Result<()> {
         "unsupported deployment candidate version"
     );
     let binding = &value["binding"];
-    instance_source::unported_binding(binding)?;
-    ensure!(
-        object_with(binding, &BINDING_FIELDS),
-        "invalid candidate build binding"
-    );
+    let proof = &value["ci_artifact"];
+    instance_source::check_binding_fields(binding, scoped_proof(proof))?;
     instance_source::blob(&binding["qualified_release"], MANIFEST_LIMIT)?;
     verification_profile(&binding["verification"])?;
     ensure!(
@@ -157,15 +153,14 @@ pub fn check(value: &Value, app: &str, scope: &Scope) -> Result<()> {
             && requirements["containment"]["kind"] == "linux_qualified_v1",
         "candidate native admission belongs to another artifact"
     );
-    contract(&binding["ci_artifact"])?;
     instance_source::proof(
-        &value["ci_artifact"],
+        proof,
         binding,
         text(value, "checked_commit"),
         text(value, "source_inputs"),
     )?;
     ensure!(
-        value["artifact_id"] == value["ci_artifact"]["receipt"]["artifact_id"],
+        value["artifact_id"] == proof["receipt"]["artifact_id"],
         "candidate differs from its checked main artifact"
     );
     ensure!(binding["app"] == app, "release belongs to another app");
@@ -217,12 +212,8 @@ pub fn check(value: &Value, app: &str, scope: &Scope) -> Result<()> {
 /// binding under `registry`: its shape, its app, its pinned app-local images,
 /// its image repository and its source directory; and, though the build host
 /// reads no day2.json, that its repository is not a platform `day2-` one.
-pub fn native_binding(binding: &Value, registry: &str) -> Result<String> {
-    instance_source::unported_binding(binding)?;
-    ensure!(
-        object_with(binding, &BINDING_FIELDS),
-        "invalid candidate build binding"
-    );
+pub fn native_binding(binding: &Value, registry: &str, proof: &Value) -> Result<String> {
+    instance_source::check_binding_fields(binding, scoped_proof(proof))?;
     let app = text(binding, "app");
     ensure!(identifier(app), "invalid deployment app ID");
     ensure!(
@@ -242,13 +233,16 @@ pub fn native_binding(binding: &Value, registry: &str) -> Result<String> {
     );
     instance_source::blob(&binding["qualified_release"], MANIFEST_LIMIT)?;
     verification_profile(&binding["verification"])?;
-    contract(&binding["ci_artifact"])?;
     instance_source::identity(&binding["source"])?;
     ensure!(
         !instance_source::platform_repository(text(binding, "repository")),
         "the binding's repository is a platform repository (day2-<name>), not an app's"
     );
     Ok(app.to_owned())
+}
+
+fn scoped_proof(proof: &Value) -> bool {
+    int(&proof["version"]) == Some(instance_source::app_ci::VERSION)
 }
 
 /// The proof that `commit` reuses the cached checked result.

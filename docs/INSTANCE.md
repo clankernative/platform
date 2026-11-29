@@ -678,9 +678,10 @@ identity's credentials and the forge token of [`instance source`](#source).
 
 - **Binding.** `build` takes the same transitional binding file as `instance
   source`, checked the same way against `day2.json`. A binding without
-  `qualified_release`, `verification` and `ci_artifact`, one of the earlier
-  controller's shapes that compiled the app on the build host, is refused:
-  candidates are only ever built from the exact main commit's checked artifact.
+  `qualified_release` and `verification` is refused: candidates are only ever
+  built from a checked main artifact. Repository-local CI also requires the
+  `ci_artifact` contract. With `forge.oidc`, the scoped workflow and its
+  version 2 proof supply the CI identity, so the binding can omit that contract.
 - **Records.** In the state bucket, under
   `gs://<project>-tofu-state/day2/app-releases/<app>/`:
   - `candidates/<binding digest>/<commit>.json`: the candidate for a binding and

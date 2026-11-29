@@ -746,7 +746,7 @@ pub struct Binding {
     pub controls: String,
 }
 
-pub(crate) const BINDING_FIELDS: [&str; 10] = [
+const BINDING_FIELDS: [&str; 10] = [
     "app",
     "repository",
     "directory",
@@ -759,17 +759,25 @@ pub(crate) const BINDING_FIELDS: [&str; 10] = [
     "ci_artifact",
 ];
 
-/// A binding in one of the earlier controller's shapes without a qualified SDK
-/// release and a checked main artifact: those builds compiled the app on the
-/// build host, a path the platform does not provide.
-pub(crate) fn unported_binding(value: &Value) -> Result<()> {
+/// Every binding requires a qualified SDK and checked main artifact. Only
+/// scoped CI supplies that artifact without a repository-local CI contract.
+pub(crate) fn check_binding_fields(value: &Value, scoped: bool) -> Result<()> {
     let base = &BINDING_FIELDS[..7];
     let qualified = &BINDING_FIELDS[..9];
+    let qualified_only = object_with(value, qualified);
     ensure!(
-        !object_with(value, base) && !object_with(value, qualified),
+        !object_with(value, base) && (scoped || !qualified_only),
         "builds without a qualified SDK release and a checked main artifact are not supported: \
          the binding must name qualified_release, verification and ci_artifact"
     );
+    if scoped && qualified_only {
+        return Ok(());
+    }
+    ensure!(
+        object_with(value, &BINDING_FIELDS),
+        "invalid candidate build binding"
+    );
+    contract(&value["ci_artifact"])?;
     Ok(())
 }
 
@@ -850,17 +858,12 @@ impl Binding {
     /// the app's sdk and verification. The repository name itself is not
     /// derived; it may differ from `<org>/<app>`.
     pub fn check(value: Value, instance: &Instance) -> Result<Self> {
-        unported_binding(&value)?;
-        ensure!(
-            object_with(&value, &BINDING_FIELDS),
-            "invalid candidate build binding"
-        );
+        check_binding_fields(&value, instance.app_ci.is_some())?;
         let string = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
         let app = string("app");
         ensure!(identifier(&app), "invalid deployment app ID");
         let qualified_release = blob(&value["qualified_release"], MANIFEST_LIMIT)?;
         verification_profile(&value["verification"])?;
-        contract(&value["ci_artifact"])?;
         let repository_name = string("repository");
         ensure!(
             value["repository"].is_string() && repository(&repository_name),
@@ -892,7 +895,7 @@ impl Binding {
         );
         ensure!(
             app_image(&string("image_repository"), registry, &app, false),
-            "pinned app-local bootstrap image required"
+            "app-local image repository required"
         );
         let Some(spec) = instance.apps.iter().find(|spec| spec.id == app) else {
             bail!("the binding's app {app} is not in day2.json");
