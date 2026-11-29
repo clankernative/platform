@@ -6,7 +6,7 @@ use super::{AuthenticatedReads, ReadScope};
 use crate::security_epoch::{
     credential_material::CounterMaterial,
     firestore::{self, Budget, EpochObservation, EpochReply, Names, Port, Sample},
-    native_clock::{NativeAcquisition, NativeOriginalRefusal},
+    native_clock::{NativeAcquisition, NativeOriginalRefusal, PendingNativeNarrow},
     native_enrollment::{EnrolledRoleStage, SameEnrolledOwner},
     transport::{NativeHttp, Route},
 };
@@ -46,6 +46,529 @@ pub(in crate::security_epoch) struct CounterConnection {
 pub(in crate::security_epoch) struct CounterRequest<'connection> {
     connection: &'connection mut CounterConnection,
     request: CounterUseGuard,
+    sample_attempt: Option<CounterSampleAttempt>,
+}
+
+struct CounterSampleAttempt {
+    narrow: PendingNativeNarrow,
+    child: Option<NativeAcquisition>,
+    checked: bool,
+}
+
+impl CounterSampleAttempt {
+    fn empty() -> Self {
+        Self {
+            narrow: PendingNativeNarrow::empty(),
+            child: None,
+            checked: false,
+        }
+    }
+    fn refuse(&mut self) {
+        self.checked = false;
+        self.narrow.refuse();
+        if let Some(child) = &mut self.child {
+            child.refuse();
+        }
+    }
+}
+
+impl Drop for CounterSampleAttempt {
+    fn drop(&mut self) {
+        if !self.checked {
+            self.refuse();
+        }
+    }
+}
+
+/// Negative binding plus the actual coherent-read state. This never replaces
+/// the genuine CounterRequest that the fixed Source root continues to own.
+pub(in crate::security_epoch) struct PendingCounterRead {
+    valid: Option<Rc<Cell<bool>>>,
+    original: Option<NativeOriginalRefusal>,
+    read: Option<firestore::PendingEpochRead>,
+    state: CounterReadState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CounterReadState {
+    Fresh,
+    Entered,
+    Checked,
+    Transferred,
+    Refused,
+}
+
+impl PendingCounterRead {
+    pub(in crate::security_epoch) fn empty() -> Self {
+        Self {
+            valid: None,
+            original: None,
+            read: None,
+            state: CounterReadState::Fresh,
+        }
+    }
+
+    fn enter(&mut self, request: &CounterRequest<'_>) -> Result<()> {
+        if self.state != CounterReadState::Fresh
+            || self.valid.is_some()
+            || self.original.is_some()
+            || self.read.is_some()
+        {
+            self.refuse();
+            anyhow::bail!("epoch_counter_read_attempt_spent");
+        }
+        self.state = CounterReadState::Entered;
+        self.valid = Some(Rc::clone(&request.connection.valid));
+        self.original = Some(request.request.acquisition.retained_refusal());
+        Ok(())
+    }
+
+    fn require_binding(
+        &mut self,
+        valid: &Rc<Cell<bool>>,
+        original: &NativeOriginalRefusal,
+    ) -> Result<()> {
+        let result = (|| {
+            let captured = self
+                .valid
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("epoch_counter_read_binding_missing"))?;
+            ensure!(
+                Rc::ptr_eq(captured, valid) && captured.get(),
+                "epoch_counter_read_connection_changed_or_refused"
+            );
+            self.original
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("epoch_counter_read_original_missing"))?
+                .require_same(original)
+        })();
+        if result.is_err() {
+            self.refuse();
+            valid.set(false);
+            original.refuse();
+        }
+        result
+    }
+
+    fn require_request(&mut self, request: &mut CounterRequest<'_>) -> Result<()> {
+        let result = self.require_binding(
+            &request.connection.valid,
+            &request.request.acquisition.retained_refusal(),
+        );
+        if result.is_err() {
+            request.refuse();
+        }
+        result
+    }
+
+    pub(in crate::security_epoch) fn refuse(&mut self) {
+        self.state = CounterReadState::Refused;
+        if let Some(valid) = &self.valid {
+            valid.set(false);
+        }
+        if let Some(original) = &self.original {
+            original.refuse();
+        }
+        if let Some(read) = &mut self.read {
+            read.refuse();
+        }
+    }
+
+    pub(in crate::security_epoch) fn move_checked(&mut self) -> Result<EpochObservation> {
+        if self.state != CounterReadState::Checked || self.read.is_none() {
+            self.refuse();
+            anyhow::bail!("epoch_counter_read_not_checked");
+        }
+        let result = self
+            .read
+            .as_mut()
+            .expect("prevalidated actual retained read")
+            .move_ready();
+        if result.is_err() {
+            self.refuse();
+        }
+        let observed = result?;
+        self.state = CounterReadState::Transferred;
+        Ok(observed)
+    }
+}
+
+impl Drop for PendingCounterRead {
+    fn drop(&mut self) {
+        if self.state != CounterReadState::Transferred {
+            self.refuse();
+        }
+    }
+}
+
+fn settle_counter_read_result<T>(
+    requested: std::thread::Result<Result<T>>,
+    posted: std::thread::Result<Result<()>>,
+) -> Result<T> {
+    let value = match requested {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(result) => result?,
+    };
+    match posted {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(result) => result?,
+    };
+    Ok(value)
+}
+
+/// Caller-owned partial warm request. No field reborrows another field of
+/// this root, and no connection/stage/credential getter is exposed.
+pub(in crate::security_epoch) struct PendingCounterRequest<'connection> {
+    kind: PendingCounterRequestKind<'connection>,
+}
+
+enum PendingCounterRequestKind<'connection> {
+    Admitted(Box<PendingAdmittedCounterRequest<'connection>>),
+    Unavailable(Box<PendingUnavailableCounterRequest<'connection>>),
+}
+
+struct PendingAdmittedCounterRequest<'connection> {
+    connection: Option<&'connection mut CounterConnection>,
+    narrow: PendingNativeNarrow,
+    acquisition: Option<NativeAcquisition>,
+    request: Option<CounterRequest<'connection>>,
+    state: CounterPreparationState,
+}
+
+struct PendingUnavailableCounterRequest<'connection> {
+    slot: &'connection mut CounterConnectionState,
+    narrow: PendingNativeNarrow,
+    acquisition: Option<NativeAcquisition>,
+    state: CounterPreparationState,
+}
+
+#[derive(PartialEq, Eq)]
+enum CounterPreparationState {
+    Fresh,
+    Entered,
+    Checked,
+    Transferred,
+    Refused,
+}
+
+fn settle_counter_preparation_posts(
+    requested: std::thread::Result<Result<()>>,
+    owner_post: std::thread::Result<Result<()>>,
+    clock_post: std::thread::Result<Result<()>>,
+) -> Result<()> {
+    // All three have already executed while the caller still owns the fields.
+    for result in [requested, owner_post, clock_post] {
+        match result {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result?,
+        }
+    }
+    Ok(())
+}
+
+impl<'connection> PendingAdmittedCounterRequest<'connection> {
+    fn prepare_fields(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        policy: &InitialBootstrapPolicy,
+        store: &EpochStore,
+        purpose: NativeRole,
+    ) -> Result<()> {
+        ensure!(
+            self.state == CounterPreparationState::Fresh
+                && self.connection.is_some()
+                && self.acquisition.is_none()
+                && self.request.is_none(),
+            "epoch_counter_preparation_spent"
+        );
+        self.state = CounterPreparationState::Entered;
+        self.acquisition =
+            Some(stage.narrow_io_acquisition_retained(store.max_lease_seconds, &mut self.narrow)?);
+        let connection = self
+            .connection
+            .as_mut()
+            .expect("actual admitted counter connection");
+        let acquisition = self
+            .acquisition
+            .as_mut()
+            .expect("installed actual counter child");
+        ensure!(
+            connection.valid.get()
+                && connection.policy == *policy
+                && connection.store == *store
+                && connection.purpose == purpose
+                && connection.selection == Digest::of(store)?,
+            "epoch_counter_connection_selection_changed"
+        );
+        connection.owner.check(stage)?;
+        stage.check_current_selection(policy, store, purpose)?;
+        connection
+            .credential
+            .check(acquisition, store.max_lease_seconds)?;
+        connection.owner.meet_current_read_view(stage, acquisition)
+    }
+
+    fn assemble_checked(&mut self) -> Result<()> {
+        let assembled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.state == CounterPreparationState::Entered
+                    && self.connection.is_some()
+                    && self.acquisition.is_some()
+                    && self.request.is_none(),
+                "epoch_counter_preparation_inputs_missing"
+            );
+            let valid = Rc::clone(
+                &self
+                    .connection
+                    .as_ref()
+                    .expect("prevalidated counter connection")
+                    .valid,
+            );
+            // Match the enclosing admitted branch and validate/clone everything
+            // BEFORE the first take. Only whole external-owner moves follow.
+            let connection = self
+                .connection
+                .take()
+                .expect("prevalidated actual counter connection");
+            let acquisition = self
+                .acquisition
+                .take()
+                .expect("prevalidated actual counter child");
+            self.request = Some(CounterRequest {
+                connection,
+                request: CounterUseGuard {
+                    acquisition,
+                    valid,
+                    completed: false,
+                },
+                sample_attempt: None,
+            });
+            self.state = CounterPreparationState::Checked;
+            Ok(())
+        }));
+        if !matches!(&assembled, Ok(Ok(()))) {
+            self.refuse();
+        }
+        match assembled {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    fn post_owner(&mut self, stage: &mut EnrolledRoleStage<'_>) -> Result<()> {
+        if let Some(request) = &mut self.request {
+            request.connection.owner.check(stage)
+        } else {
+            self.connection
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("epoch_counter_preparation_connection_missing"))?
+                .owner
+                .check(stage)
+        }
+    }
+
+    fn post_clock(&mut self) -> Result<()> {
+        if let Some(request) = &mut self.request {
+            request.request.acquisition.remaining().map(|_| ())
+        } else {
+            self.acquisition
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("epoch_counter_preparation_child_missing"))?
+                .remaining()
+                .map(|_| ())
+        }
+    }
+
+    fn require_checked(&mut self) -> Result<()> {
+        if self.state != CounterPreparationState::Checked || self.request.is_none() {
+            self.refuse();
+            anyhow::bail!("epoch_counter_preparation_not_checked");
+        }
+        Ok(())
+    }
+
+    fn move_checked(&mut self) -> CounterRequest<'connection> {
+        if self.state != CounterPreparationState::Checked || self.request.is_none() {
+            self.refuse();
+            panic!("prevalidated whole counter request required");
+        }
+        let request = self
+            .request
+            .take()
+            .expect("prevalidated whole counter request");
+        self.state = CounterPreparationState::Transferred;
+        request
+    }
+
+    fn refuse(&mut self) {
+        self.state = CounterPreparationState::Refused;
+        self.narrow.refuse();
+        if let Some(connection) = &mut self.connection {
+            connection.valid.set(false);
+        }
+        if let Some(acquisition) = &mut self.acquisition {
+            acquisition.refuse();
+        }
+        if let Some(request) = &mut self.request {
+            request.refuse();
+        }
+    }
+}
+
+impl PendingUnavailableCounterRequest<'_> {
+    fn prepare_fields(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        store: &EpochStore,
+    ) -> Result<()> {
+        ensure!(
+            self.state == CounterPreparationState::Fresh && self.acquisition.is_none(),
+            "epoch_counter_preparation_spent"
+        );
+        self.state = CounterPreparationState::Entered;
+        // Preserve the original narrow-before-unavailable error order.
+        self.acquisition =
+            Some(stage.narrow_io_acquisition_retained(store.max_lease_seconds, &mut self.narrow)?);
+        *self.slot = CounterConnectionState::Refused;
+        anyhow::bail!("epoch_counter_connection_refused")
+    }
+
+    fn refuse(&mut self) {
+        self.state = CounterPreparationState::Refused;
+        *self.slot = CounterConnectionState::Refused;
+        self.narrow.refuse();
+        if let Some(acquisition) = &mut self.acquisition {
+            acquisition.refuse();
+        }
+    }
+}
+
+impl<'connection> PendingCounterRequest<'connection> {
+    pub(in crate::security_epoch) fn prepare(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        policy: &InitialBootstrapPolicy,
+        store: &EpochStore,
+        purpose: NativeRole,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self
+            .kind
+        {
+            PendingCounterRequestKind::Admitted(request) => {
+                request.prepare_fields(stage, policy, store, purpose)
+            }
+            PendingCounterRequestKind::Unavailable(request) => request.prepare_fields(stage, store),
+        }));
+        // The old final owner/clock checks, independently attempted after an
+        // earlier refusal/unwind too. Never skip an unavailable post as Known.
+        let owner_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_owner(stage)));
+        let clock_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_clock()));
+        if !matches!(&requested, Ok(Ok(())))
+            || !matches!(&owner_post, Ok(Ok(())))
+            || !matches!(&clock_post, Ok(Ok(())))
+        {
+            self.refuse();
+        }
+        settle_counter_preparation_posts(requested, owner_post, clock_post)?;
+        match &mut self.kind {
+            PendingCounterRequestKind::Admitted(request) => request.assemble_checked(),
+            PendingCounterRequestKind::Unavailable(request) => {
+                request.refuse();
+                anyhow::bail!("epoch_counter_connection_refused")
+            }
+        }
+    }
+
+    /// Owed-post operation, never readiness or a new read grant. A whole
+    /// checked request is still whole BEFORE transfer and retains its full
+    /// ordinary freshness check. Both independent native posts follow even
+    /// after a primary failure/unwind; the caller settles its earlier primary.
+    pub(in crate::security_epoch) fn post_retained(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let whole =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.kind {
+                PendingCounterRequestKind::Admitted(request) => match &mut request.request {
+                    Some(request) => request.check(stage),
+                    None => Ok(()),
+                },
+                PendingCounterRequestKind::Unavailable(_) => {
+                    anyhow::bail!("epoch_counter_connection_refused")
+                }
+            }));
+        let owner_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_owner(stage)));
+        let clock_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_clock()));
+        if !matches!(&whole, Ok(Ok(())))
+            || !matches!(&owner_post, Ok(Ok(())))
+            || !matches!(&clock_post, Ok(Ok(())))
+        {
+            self.refuse();
+        }
+        settle_counter_preparation_posts(whole, owner_post, clock_post)
+    }
+
+    fn post_clock(&mut self) -> Result<()> {
+        match &mut self.kind {
+            PendingCounterRequestKind::Admitted(request) => request.post_clock(),
+            PendingCounterRequestKind::Unavailable(request) => request
+                .acquisition
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("epoch_counter_preparation_child_missing"))?
+                .remaining()
+                .map(|_| ()),
+        }
+    }
+
+    fn post_owner(&mut self, stage: &mut EnrolledRoleStage<'_>) -> Result<()> {
+        match &mut self.kind {
+            PendingCounterRequestKind::Admitted(request) => request.post_owner(stage),
+            PendingCounterRequestKind::Unavailable(_) => {
+                anyhow::bail!("epoch_counter_connection_refused")
+            }
+        }
+    }
+
+    pub(in crate::security_epoch) fn require_checked(&mut self) -> Result<()> {
+        match &mut self.kind {
+            PendingCounterRequestKind::Admitted(request) => request.require_checked(),
+            PendingCounterRequestKind::Unavailable(request) => {
+                request.refuse();
+                anyhow::bail!("epoch_counter_connection_refused")
+            }
+        }
+    }
+
+    pub(in crate::security_epoch) fn move_checked(&mut self) -> CounterRequest<'connection> {
+        match &mut self.kind {
+            PendingCounterRequestKind::Admitted(request) => request.move_checked(),
+            PendingCounterRequestKind::Unavailable(request) => {
+                request.refuse();
+                panic!("unavailable counter cannot transfer");
+            }
+        }
+    }
+
+    pub(in crate::security_epoch) fn refuse(&mut self) {
+        match &mut self.kind {
+            PendingCounterRequestKind::Admitted(request) => request.refuse(),
+            PendingCounterRequestKind::Unavailable(request) => request.refuse(),
+        }
+    }
+}
+
+impl Drop for PendingCounterRequest<'_> {
+    fn drop(&mut self) {
+        match &mut self.kind {
+            PendingCounterRequestKind::Admitted(request)
+                if request.state == CounterPreparationState::Transferred => {}
+            _ => self.refuse(),
+        }
+    }
 }
 
 /// Negative continuation of the ACTUAL finished restored read. It owns the
@@ -355,57 +878,35 @@ impl CounterConnectionSlot {
         store: &EpochStore,
         purpose: NativeRole,
     ) -> Result<CounterRequest<'connection>> {
-        let mut acquisition = stage.narrow_io_acquisition(store.max_lease_seconds)?;
-        if !matches!(&self.state, CounterConnectionState::Admitted(_)) {
-            self.refuse();
-            acquisition.refuse();
-            anyhow::bail!("epoch_counter_connection_refused");
-        }
-        let CounterConnectionState::Admitted(connection) = &mut self.state else {
-            acquisition.refuse();
-            anyhow::bail!("epoch_counter_connection_refused");
+        let mut pending = self.retain_request();
+        pending.prepare(stage, policy, store, purpose)?;
+        pending.require_checked()?;
+        Ok(pending.move_checked())
+    }
+
+    /// Capture only actual external custody before any narrowing/check. The
+    /// unavailable branch owns no connection and can never authenticate one.
+    pub(in crate::security_epoch) fn retain_request(&mut self) -> PendingCounterRequest<'_> {
+        let kind = match &mut self.state {
+            CounterConnectionState::Admitted(connection) => {
+                PendingCounterRequestKind::Admitted(Box::new(PendingAdmittedCounterRequest {
+                    connection: Some(connection.as_mut()),
+                    narrow: PendingNativeNarrow::empty(),
+                    acquisition: None,
+                    request: None,
+                    state: CounterPreparationState::Fresh,
+                }))
+            }
+            slot => {
+                PendingCounterRequestKind::Unavailable(Box::new(PendingUnavailableCounterRequest {
+                    slot,
+                    narrow: PendingNativeNarrow::empty(),
+                    acquisition: None,
+                    state: CounterPreparationState::Fresh,
+                }))
+            }
         };
-        let checked = (|| {
-            ensure!(
-                connection.valid.get()
-                    && connection.policy == *policy
-                    && connection.store == *store
-                    && connection.purpose == purpose
-                    && connection.selection == Digest::of(store)?,
-                "epoch_counter_connection_selection_changed"
-            );
-            // Join the actual live admitted process/task/clock anchors before
-            // using a token deadline across distinct request domains.
-            connection.owner.check(stage)?;
-            stage.check_current_selection(policy, store, purpose)?;
-            connection
-                .credential
-                .check(&mut acquisition, store.max_lease_seconds)?;
-            connection
-                .owner
-                .meet_current_read_view(stage, &mut acquisition)?;
-            connection.owner.check(stage)?;
-            acquisition.remaining()?;
-            Ok(())
-        })();
-        match checked {
-            Ok(()) => {
-                let request = CounterUseGuard {
-                    acquisition,
-                    valid: Rc::clone(&connection.valid),
-                    completed: false,
-                };
-                Ok(CounterRequest {
-                    connection,
-                    request,
-                })
-            }
-            Err(error) => {
-                connection.valid.set(false);
-                acquisition.refuse();
-                Err(error)
-            }
-        }
+        PendingCounterRequest { kind }
     }
 
     /// Fixed restored Controller entry. Only the actual never-attempted slot
@@ -544,7 +1045,7 @@ impl CounterConnectionSlot {
 
 impl CounterRequest<'_> {
     fn sample(&mut self, stage: &mut EnrolledRoleStage<'_>) -> Result<Sample> {
-        let result = (|| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ensure!(
                 self.connection.valid.get() && !self.request.completed,
                 "epoch_counter_request_refused"
@@ -555,8 +1056,29 @@ impl CounterRequest<'_> {
                 &self.connection.store,
                 self.connection.purpose,
             )?;
-            let actual = stage.narrow_io_acquisition(self.connection.store.max_lease_seconds)?;
-            self.request.acquisition.join_current_view(actual)?;
+            ensure!(
+                self.sample_attempt
+                    .as_ref()
+                    .is_none_or(|attempt| attempt.checked),
+                "epoch_counter_sample_attempt_refused"
+            );
+            // A previous successful attempt may retire only after its whole
+            // old local body succeeded. No failed/uncertain slot is cleared.
+            self.sample_attempt = Some(CounterSampleAttempt::empty());
+            let attempt = self
+                .sample_attempt
+                .as_mut()
+                .expect("installed actual sample attempt");
+            attempt.child = Some(stage.narrow_io_acquisition_retained(
+                self.connection.store.max_lease_seconds,
+                &mut attempt.narrow,
+            )?);
+            self.request.acquisition.join_current_view_retained(
+                attempt
+                    .child
+                    .as_mut()
+                    .expect("installed actual sample child"),
+            )?;
             self.connection.credential.check(
                 &mut self.request.acquisition,
                 self.connection.store.max_lease_seconds,
@@ -566,12 +1088,20 @@ impl CounterRequest<'_> {
                 .meet_current_read_view(stage, &mut self.request.acquisition)?;
             self.request.acquisition.sample()?;
             self.connection.owner.check(stage)?;
-            self.request.acquisition.sample()
-        })();
-        if result.is_err() {
+            let sample = self.request.acquisition.sample()?;
+            self.sample_attempt
+                .as_mut()
+                .expect("actual completed sample attempt")
+                .checked = true;
+            Ok(sample)
+        }));
+        if !matches!(&result, Ok(Ok(_))) {
             self.refuse();
         }
-        result
+        match result {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
     }
 
     pub(in crate::security_epoch) fn check(
@@ -587,7 +1117,22 @@ impl CounterRequest<'_> {
         selection: &EpochStore,
         names: &Names,
     ) -> Result<EpochObservation> {
-        let result = (|| {
+        let mut pending = PendingCounterRead::empty();
+        self.read_retained(stage, selection, names, &mut pending)?;
+        pending.move_checked()
+    }
+
+    /// The fixed Source caller keeps this exact pending holder and actual
+    /// request through its own remaining parent posts, including Err/unwind.
+    pub(in crate::security_epoch) fn read_retained(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        selection: &EpochStore,
+        names: &Names,
+        pending: &mut PendingCounterRead,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.enter(self)?;
             ensure!(
                 self.connection.selection == Digest::of(selection)?
                     && names.matches_selection(selection),
@@ -595,21 +1140,94 @@ impl CounterRequest<'_> {
             );
             self.check(stage)?;
             let budget = self.request.acquisition.budget()?;
-            let observed = firestore::read_with_budget(
+            pending.read = Some(firestore::PendingEpochRead::new(budget));
+            firestore::read_with_budget_retained(
                 &mut CounterReadPort {
                     request: self,
                     stage,
                 },
                 names,
-                budget,
-            )?;
-            self.check(stage)?;
-            Ok(observed)
-        })();
-        if result.is_err() {
+                pending
+                    .read
+                    .as_mut()
+                    .expect("installed actual coherent read"),
+            )
+        }));
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_retained_read(stage, pending)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posted, Ok(Ok(()))) {
             self.refuse();
+            pending.refuse();
         }
-        result
+        settle_counter_read_result(requested, posted)?;
+        // Local completion only. It is not SourceReady, and does not bypass
+        // the fixed Source root's remaining physical/frame/selection posts.
+        pending.state = CounterReadState::Checked;
+        Ok(())
+    }
+
+    /// The fixed initial Source selection validates the existing candidate
+    /// before moving it out of its retained budget holder. Every failure,
+    /// including panic, still owes the actual request/binding/old-budget post.
+    pub(in crate::security_epoch) fn check_retained_initial_snapshot(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        pending: &mut PendingCounterRead,
+        selection: &EpochStore,
+        completion: &super::super::kernel::Request,
+        activation: &Digest,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.require_request(self)?;
+            ensure!(
+                pending.state == CounterReadState::Checked,
+                "epoch_counter_read_not_checked"
+            );
+            self.check(stage)?;
+            pending
+                .read
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("epoch_counter_read_budget_missing"))?
+                .check_initial_snapshot_data(selection, completion, activation)
+        }));
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_retained_read(stage, pending)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posted, Ok(Ok(()))) {
+            self.refuse();
+            pending.refuse();
+        }
+        settle_counter_read_result(requested, posted)
+    }
+
+    pub(in crate::security_epoch) fn post_retained_read(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        pending: &mut PendingCounterRead,
+    ) -> Result<()> {
+        let actual = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage)));
+        let binding = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.require_request(self)
+        }));
+        // Neither a refused holder nor a failed binding can skip this owed
+        // sample of the SAME old budget inside the actual request envelope.
+        let budget = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending
+                .read
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("epoch_counter_read_budget_missing"))?
+                .remaining_native(&mut self.request.acquisition)
+                .map(|_| ())
+        }));
+        if !matches!(&actual, Ok(Ok(())))
+            || !matches!(&binding, Ok(Ok(())))
+            || !matches!(&budget, Ok(Ok(())))
+        {
+            self.refuse();
+            pending.refuse();
+        }
+        settle_counter_preparation_posts(actual, binding, budget)
     }
 
     pub(in crate::security_epoch) fn check_observation(
@@ -896,6 +1514,9 @@ impl CounterRequest<'_> {
 
     pub(in crate::security_epoch) fn refuse(&mut self) {
         self.request.refuse();
+        if let Some(attempt) = &mut self.sample_attempt {
+            attempt.refuse();
+        }
     }
 
     fn post(
@@ -1005,6 +1626,13 @@ const _: () = {
     local_owner!(CounterConnectionSlot);
     local_owner!(CounterConnection);
     local_owner!(CounterRequest<'static>);
+    local_owner!(PendingCounterRead);
+    local_owner!(CounterSampleAttempt);
+    assert_not_impl!(CounterSampleAttempt, AsRef<NativeAcquisition>);
+    assert_not_impl!(CounterSampleAttempt, std::borrow::Borrow<NativeAcquisition>);
+    local_owner!(PendingCounterRequest<'static>);
+    local_owner!(PendingAdmittedCounterRequest<'static>);
+    local_owner!(PendingUnavailableCounterRequest<'static>);
     local_owner!(CounterUseGuard);
     local_owner!(RestoredEpochObservation);
     local_owner!(CompletedRestoredCounterRead);
@@ -1472,8 +2100,8 @@ mod tests {
         normalize(stream).to_string()
     }
 
-    fn completed_body(owner: &str, name: &str) -> syn::Block {
-        let file = syn::parse_file(include_str!("connection.rs")).unwrap();
+    fn parsed_completed_body(source: &str, owner: &str, name: &str) -> syn::Block {
+        let file = syn::parse_file(source).unwrap();
         let mut bodies=file.items.into_iter().filter_map(|item| {
             let syn::Item::Impl(item)=item else {return None;};
             if !matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.len()==1 && path.path.segments[0].ident==owner) {return None;}
@@ -1484,6 +2112,10 @@ mod tests {
         let result = bodies.next().expect("actual unique closed method");
         assert!(bodies.next().is_none());
         result
+    }
+
+    fn completed_body(owner: &str, name: &str) -> syn::Block {
+        parsed_completed_body(include_str!("connection.rs"), owner, name)
     }
 
     fn same_completed_body(actual: &syn::Block, expected: &str) -> bool {
@@ -2202,199 +2834,645 @@ mod tests {
     }
 
     fn current_read_cap_shape(source: &str, request: bool) -> bool {
-        fn path(expression: &syn::Expr, names: &[&str]) -> bool {
-            match (expression, names.split_last()) {
-                (syn::Expr::Path(path), Some((name, []))) => path.path.is_ident(name),
-                (syn::Expr::Field(field), Some((name, parent))) => {
-                    matches!(&field.member, syn::Member::Named(actual) if actual == name)
-                        && path(&field.base, parent)
-                }
-                _ => false,
-            }
-        }
-        fn actual_mut(expression: &syn::Expr, names: &[&str]) -> bool {
-            matches!(expression, syn::Expr::Reference(reference)
-                if reference.mutability.is_some() && path(&reference.expr, names))
-        }
-        fn direct_call(statement: &syn::Stmt) -> Option<&syn::ExprMethodCall> {
-            match statement {
-                syn::Stmt::Expr(syn::Expr::Try(attempt), Some(_)) => match &*attempt.expr {
-                    syn::Expr::MethodCall(call) => Some(call),
-                    _ => None,
-                },
-                _ => None,
-            }
-        }
-        let parsed = syn::parse_file(source).unwrap();
-        let (owner, method, binding) = if request {
-            ("CounterConnectionSlot", "request", "checked")
+        if request {
+            retained_counter_preparation_shape(source)
         } else {
-            ("CounterRequest", "sample", "result")
-        };
-        let body = parsed.items.iter().find_map(|item| {
-            let syn::Item::Impl(implementation) = item else {
-                return None;
-            };
-            if !matches!(&*implementation.self_ty, syn::Type::Path(path)
-                if path.path.segments.last().is_some_and(|name| name.ident == owner))
-            {
-                return None;
-            }
-            implementation.items.iter().find_map(|item| {
-                let syn::ImplItem::Fn(function) = item else {
-                    return None;
-                };
-                if function.sig.ident != method {
-                    return None;
-                }
-                function.block.stmts.iter().find_map(|statement| {
-                    let syn::Stmt::Local(local) = statement else {
-                        return None;
-                    };
-                    if !matches!(&local.pat, syn::Pat::Ident(name) if name.ident == binding) {
-                        return None;
-                    }
-                    let syn::Expr::Call(call) = &*local.init.as_ref()?.expr else {
-                        return None;
-                    };
-                    let syn::Expr::Paren(parenthesized) = &*call.func else {
-                        return None;
-                    };
-                    let syn::Expr::Closure(closure) = &*parenthesized.expr else {
-                        return None;
-                    };
-                    let syn::Expr::Block(body) = &*closure.body else {
-                        return None;
-                    };
-                    Some(&body.block)
-                })
-            })
-        });
-        let Some(body) = body else {
-            return false;
-        };
-        let (credential, owner, acquisition, lease): (&[&str], &[&str], &[&str], &[&str]) =
-            if request {
-                (
-                    &["connection", "credential"],
-                    &["connection", "owner"],
-                    &["acquisition"],
-                    &["store", "max_lease_seconds"],
-                )
-            } else {
-                (
-                    &["self", "connection", "credential"],
-                    &["self", "connection", "owner"],
-                    &["self", "request", "acquisition"],
-                    &["self", "connection", "store", "max_lease_seconds"],
-                )
-            };
-        body.stmts
-            .windows(4)
-            .enumerate()
-            .any(|(index, statements)| {
-                let Some(check) = direct_call(&statements[0]) else {
-                    return false;
-                };
-                let Some(meet) = direct_call(&statements[1]) else {
-                    return false;
-                };
-                let Some(post) = direct_call(&statements[2]) else {
-                    return false;
-                };
-                let Some(final_check) = direct_call(&statements[3]) else {
-                    return false;
-                };
-                let joined = request
-                    || index
-                        .checked_sub(1)
-                        .and_then(|index| direct_call(&body.stmts[index]))
-                        .is_some_and(|call| {
-                            call.method == "join_current_view"
-                                && path(&call.receiver, acquisition)
-                                && call.args.len() == 1
-                                && path(&call.args[0], &["actual"])
-                        });
-                // The request checks its owner then remaining interval; sample
-                // charges an observation, checks its owner, then returns a final
-                // observation. No I/O, conditional or ignored result may intervene.
-                let postchecks = if request {
-                    post.method == "check"
-                        && path(&post.receiver, owner)
-                        && post.args.len() == 1
-                        && path(&post.args[0], &["stage"])
-                        && final_check.method == "remaining"
-                        && path(&final_check.receiver, acquisition)
-                        && final_check.args.is_empty()
-                } else {
-                    post.method == "sample"
-                        && path(&post.receiver, acquisition)
-                        && post.args.is_empty()
-                        && final_check.method == "check"
-                        && path(&final_check.receiver, owner)
-                        && final_check.args.len() == 1
-                        && path(&final_check.args[0], &["stage"])
-                };
-                joined
-                    && postchecks
-                    && check.method == "check"
-                    && path(&check.receiver, credential)
-                    && check.args.len() == 2
-                    && actual_mut(&check.args[0], acquisition)
-                    && path(&check.args[1], lease)
-                    && meet.method == "meet_current_read_view"
-                    && path(&meet.receiver, owner)
-                    && meet.args.len() == 2
-                    && path(&meet.args[0], &["stage"])
-                    && actual_mut(&meet.args[1], acquisition)
-            })
+            retained_sample_shape(source, include_str!("../native_clock.rs"))
+        }
     }
 
     #[test]
     fn actual_counter_requests_propagate_narrowed_caps_before_release_postchecks() {
-        // Pin the surviving native consumer rather than the deleted retained
-        // Current factory. These finite AST controls manufacture no authority.
+        use quote::ToTokens as _;
+        // Actual retained request body/posts and actual sample, not the retired
+        // wrapper. Every original ignore/conditional/foreign/order negative remains.
         let source = include_str!("connection.rs");
-        for (request, receiver, acquisition) in [
-            (true, "connection\n                .owner", "acquisition"),
-            (
-                false,
-                "self.connection\n                .owner",
-                "self.request.acquisition",
-            ),
-        ] {
-            assert!(current_read_cap_shape(source, request));
-            let actual = format!(
-                "{receiver}\n                .meet_current_read_view(stage, &mut {acquisition})?;"
-            );
-            assert_eq!(source.matches(&actual).count(), 1);
-            let credential = if request {
-                "connection\n                .credential\n                .check(&mut acquisition, store.max_lease_seconds)?;"
+        let rewrite = |source: &str, request: bool, from: &str, to: &str| {
+            let mut parsed = syn::parse_file(source).unwrap();
+            let mut count = 0;
+            let (owner, method) = if request {
+                ("PendingAdmittedCounterRequest", "prepare_fields")
             } else {
-                "self.connection.credential.check(\n                &mut self.request.acquisition,\n                self.connection.store.max_lease_seconds,\n            )?;"
+                ("CounterRequest", "sample")
             };
+            for item in &mut parsed.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(p) if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+                {
+                    continue;
+                }
+                for member in &mut item.items {
+                    let syn::ImplItem::Fn(f) = member else {
+                        continue;
+                    };
+                    if f.sig.ident != method {
+                        continue;
+                    }
+                    count += 1;
+                    let rendered = completed_tokens(f.block.to_token_stream());
+                    assert_eq!(
+                        rendered.matches(from).count(),
+                        1,
+                        "actual {owner}::{method} cap target"
+                    );
+                    f.block = syn::parse_str(&rendered.replacen(from, to, 1)).unwrap();
+                }
+            }
+            assert_eq!(count, 1);
+            parsed.to_token_stream().to_string()
+        };
+        for request in [true, false] {
+            let (receiver, acquisition, credential) = if request {
+                (
+                    "connection.owner",
+                    "acquisition",
+                    "connection.credential.check(acquisition,store.max_lease_seconds)",
+                )
+            } else {
+                (
+                    "self.connection.owner",
+                    "&mut self.request.acquisition",
+                    "self.connection.credential.check(&mut self.request.acquisition,self.connection.store.max_lease_seconds)",
+                )
+            };
+            assert!(current_read_cap_shape(source, request));
+            let expr = format!("{receiver}.meet_current_read_view(stage,{acquisition})");
+            let actual = completed_tokens(
+                syn::parse_str::<syn::Expr>(&expr)
+                    .unwrap()
+                    .to_token_stream(),
+            );
+            let credential = completed_tokens(
+                syn::parse_str::<syn::Expr>(credential)
+                    .unwrap()
+                    .to_token_stream(),
+            );
             for replacement in [
-                String::new(),
-                actual.replace("?;", ";"),
-                format!("let _ = {}", actual.replace("?;", ";")),
-                format!("if false {{ {actual} }}"),
-                actual.replace(receiver, "foreign.owner"),
-                actual.replace("(stage,", "(unrelated_stage,"),
-                actual.replace(&format!("&mut {acquisition}"), "&mut unrelated"),
+                "Ok(())".to_owned(),
+                format!("{{{expr};Ok(())}}"),
+                format!("{{let _={expr};Ok(())}}"),
+                format!("{{if false {{{expr}?;}} Ok(())}}"),
+                expr.replace(receiver, "foreign.owner"),
+                expr.replace("(stage,", "(unrelated_stage,"),
+                expr.replace(acquisition, "&mut unrelated"),
             ] {
-                let changed = source.replacen(&actual, &replacement, 1);
+                let replacement = completed_tokens(
+                    syn::parse_str::<syn::Expr>(&replacement)
+                        .unwrap()
+                        .to_token_stream(),
+                );
+                let changed = rewrite(source, request, &actual, &replacement);
                 assert_ne!(source, changed);
                 assert!(!current_read_cap_shape(&changed, request));
             }
-            let without_meet = source.replacen(&actual, "", 1);
-            let reordered = without_meet.replacen(credential, &format!("{actual} {credential}"), 1);
+            // Move the real meet BEFORE credential narrowing, retaining a
+            // propagated Result at both original syntactic positions.
+            let without = rewrite(source, request, &actual, "Ok(())");
+            let reordered = rewrite(
+                &without,
+                request,
+                &credential,
+                &format!("{{{expr}?;{credential}}}"),
+            );
             assert_ne!(source, reordered);
             assert!(!current_read_cap_shape(&reordered, request));
         }
     }
 
+    fn retained_counter_preparation_shape(source: &str) -> bool {
+        let bodies = [
+            (
+                "CounterConnectionSlot",
+                "request",
+                r#"{
+                let mut pending = self.retain_request();
+                pending.prepare(stage,policy,store,purpose)?;
+                pending.require_checked()?;
+                Ok(pending.move_checked())
+            }"#,
+            ),
+            (
+                "CounterConnectionSlot",
+                "retain_request",
+                r#"{
+                let kind = match &mut self.state {
+                    CounterConnectionState::Admitted(connection) => { PendingCounterRequestKind::Admitted(Box::new(PendingAdmittedCounterRequest {
+                        connection:Some(connection.as_mut()), narrow:PendingNativeNarrow::empty(),
+                        acquisition:None, request:None, state:CounterPreparationState::Fresh,
+                    })) }
+                    slot => { PendingCounterRequestKind::Unavailable(Box::new(PendingUnavailableCounterRequest {
+                        slot,narrow:PendingNativeNarrow::empty(),acquisition:None,state:CounterPreparationState::Fresh,
+                    })) }
+                };
+                PendingCounterRequest { kind }
+            }"#,
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "prepare_fields",
+                r#"{
+                ensure!(self.state == CounterPreparationState::Fresh && self.connection.is_some() && self.acquisition.is_none() && self.request.is_none(), "epoch_counter_preparation_spent");
+                self.state = CounterPreparationState::Entered;
+                self.acquisition = Some(stage.narrow_io_acquisition_retained(store.max_lease_seconds, &mut self.narrow)?);
+                let connection = self.connection.as_mut().expect("actual admitted counter connection");
+                let acquisition = self.acquisition.as_mut().expect("installed actual counter child");
+                ensure!(connection.valid.get() && connection.policy == *policy && connection.store == *store
+                    && connection.purpose == purpose && connection.selection == Digest::of(store)?, "epoch_counter_connection_selection_changed");
+                connection.owner.check(stage)?;
+                stage.check_current_selection(policy,store,purpose)?;
+                connection.credential.check(acquisition,store.max_lease_seconds)?;
+                connection.owner.meet_current_read_view(stage,acquisition)
+            }"#,
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "assemble_checked",
+                r#"{
+                let assembled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ensure!(self.state == CounterPreparationState::Entered && self.connection.is_some() && self.acquisition.is_some() && self.request.is_none(), "epoch_counter_preparation_inputs_missing");
+                    let valid = Rc::clone(&self.connection.as_ref().expect("prevalidated counter connection").valid);
+                    let connection = self.connection.take().expect("prevalidated actual counter connection");
+                    let acquisition = self.acquisition.take().expect("prevalidated actual counter child");
+                    self.request = Some(CounterRequest { connection, request:CounterUseGuard { acquisition, valid, completed:false }, sample_attempt:None });
+                    self.state = CounterPreparationState::Checked;
+                    Ok(())
+                }));
+                if !matches!(&assembled,Ok(Ok(()))) { self.refuse(); }
+                match assembled { Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result }
+            }"#,
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "post_owner",
+                r#"{
+                if let Some(request) = &mut self.request {
+                    request.connection.owner.check(stage)
+                } else {
+                    self.connection.as_mut().ok_or_else(||anyhow::anyhow!("epoch_counter_preparation_connection_missing"))?.owner.check(stage)
+                }
+            }"#,
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "post_clock",
+                r#"{
+                if let Some(request) = &mut self.request {
+                    request.request.acquisition.remaining().map(|_|())
+                } else {
+                    self.acquisition.as_mut().ok_or_else(||anyhow::anyhow!("epoch_counter_preparation_child_missing"))?.remaining().map(|_|())
+                }
+            }"#,
+            ),
+            (
+                "PendingCounterRequest",
+                "prepare",
+                r#"{
+                let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.kind {
+                    PendingCounterRequestKind::Admitted(request)=>{ request.prepare_fields(stage,policy,store,purpose) }
+                    PendingCounterRequestKind::Unavailable(request)=>request.prepare_fields(stage,store),
+                }));
+                let owner_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_owner(stage)));
+                let clock_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_clock()));
+                if !matches!(&requested,Ok(Ok(()))) || !matches!(&owner_post,Ok(Ok(()))) || !matches!(&clock_post,Ok(Ok(()))) {
+                    self.refuse();
+                }
+                settle_counter_preparation_posts(requested,owner_post,clock_post)?;
+                match &mut self.kind {
+                    PendingCounterRequestKind::Admitted(request)=>request.assemble_checked(),
+                    PendingCounterRequestKind::Unavailable(request)=>{ request.refuse(); anyhow::bail!("epoch_counter_connection_refused") }
+                }
+            }"#,
+            ),
+            (
+                "PendingUnavailableCounterRequest",
+                "prepare_fields",
+                r#"{
+                ensure!(self.state==CounterPreparationState::Fresh && self.acquisition.is_none(),"epoch_counter_preparation_spent");
+                self.state=CounterPreparationState::Entered;
+                self.acquisition=Some(stage.narrow_io_acquisition_retained(store.max_lease_seconds,&mut self.narrow)?);
+                *self.slot=CounterConnectionState::Refused;
+                anyhow::bail!("epoch_counter_connection_refused")
+            }"#,
+            ),
+            (
+                "PendingUnavailableCounterRequest",
+                "refuse",
+                r#"{
+                self.state=CounterPreparationState::Refused;
+                *self.slot=CounterConnectionState::Refused;
+                self.narrow.refuse();
+                if let Some(acquisition)=&mut self.acquisition {acquisition.refuse();}
+            }"#,
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "require_checked",
+                r#"{
+                if self.state!=CounterPreparationState::Checked || self.request.is_none() {
+                    self.refuse(); anyhow::bail!("epoch_counter_preparation_not_checked");
+                }
+                Ok(())
+            }"#,
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "move_checked",
+                r#"{
+                if self.state!=CounterPreparationState::Checked || self.request.is_none() {
+                    self.refuse(); panic!("prevalidated whole counter request required");
+                }
+                let request=self.request.take().expect("prevalidated whole counter request");
+                self.state=CounterPreparationState::Transferred;
+                request
+            }"#,
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "refuse",
+                r#"{
+                self.state=CounterPreparationState::Refused;
+                self.narrow.refuse();
+                if let Some(connection)=&mut self.connection {connection.valid.set(false);}
+                if let Some(acquisition)=&mut self.acquisition {acquisition.refuse();}
+                if let Some(request)=&mut self.request {request.refuse();}
+            }"#,
+            ),
+            (
+                "PendingCounterRequest",
+                "post_retained",
+                r#"{
+                let whole=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.kind {
+                    PendingCounterRequestKind::Admitted(request)=>match &mut request.request {
+                        Some(request)=>request.check(stage),None=>Ok(()),
+                    },
+                    PendingCounterRequestKind::Unavailable(_)=>{anyhow::bail!("epoch_counter_connection_refused")}
+                }));
+                let owner_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_owner(stage)));
+                let clock_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_clock()));
+                if !matches!(&whole,Ok(Ok(()))) || !matches!(&owner_post,Ok(Ok(()))) || !matches!(&clock_post,Ok(Ok(()))) {self.refuse();}
+                settle_counter_preparation_posts(whole,owner_post,clock_post)
+            }"#,
+            ),
+            (
+                "PendingCounterRequest",
+                "post_owner",
+                r#"{
+                match &mut self.kind {
+                    PendingCounterRequestKind::Admitted(request)=>request.post_owner(stage),
+                    PendingCounterRequestKind::Unavailable(_)=>{anyhow::bail!("epoch_counter_connection_refused")}
+                }
+            }"#,
+            ),
+            (
+                "PendingCounterRequest",
+                "post_clock",
+                r#"{
+                match &mut self.kind {
+                    PendingCounterRequestKind::Admitted(request)=>request.post_clock(),
+                    PendingCounterRequestKind::Unavailable(request)=>request.acquisition.as_mut().ok_or_else(||anyhow::anyhow!("epoch_counter_preparation_child_missing"))?.remaining().map(|_|()),
+                }
+            }"#,
+            ),
+            (
+                "PendingCounterRequest",
+                "require_checked",
+                r#"{
+                match &mut self.kind {
+                    PendingCounterRequestKind::Admitted(request)=>request.require_checked(),
+                    PendingCounterRequestKind::Unavailable(request)=>{request.refuse();anyhow::bail!("epoch_counter_connection_refused")}
+                }
+            }"#,
+            ),
+            (
+                "PendingCounterRequest",
+                "move_checked",
+                r#"{
+                match &mut self.kind {
+                    PendingCounterRequestKind::Admitted(request)=>request.move_checked(),
+                    PendingCounterRequestKind::Unavailable(request)=>{request.refuse();panic!("unavailable counter cannot transfer");}
+                }
+            }"#,
+            ),
+            (
+                "PendingCounterRequest",
+                "refuse",
+                r#"{
+                match &mut self.kind {
+                    PendingCounterRequestKind::Admitted(request)=>request.refuse(),
+                    PendingCounterRequestKind::Unavailable(request)=>request.refuse(),
+                }
+            }"#,
+            ),
+            (
+                "PendingCounterRequest",
+                "drop",
+                r#"{
+                match &mut self.kind {
+                    PendingCounterRequestKind::Admitted(request) if request.state==CounterPreparationState::Transferred=>{}
+                    _=>self.refuse(),
+                }
+            }"#,
+            ),
+        ];
+        bodies.into_iter().all(|(owner, name, expected)| {
+            same_completed_body(&parsed_completed_body(source, owner, name), expected)
+        })
+    }
+
+    #[test]
+    fn retained_counter_preparation_keeps_all_real_fields_through_independent_posts_and_whole_move()
+    {
+        use quote::ToTokens as _;
+        let source = include_str!("connection.rs");
+        assert!(retained_counter_preparation_shape(source));
+        for (owner, method, from, to) in [
+            (
+                "CounterConnectionSlot",
+                "request",
+                "pending . prepare (stage , policy , store , purpose)",
+                "Ok(())",
+            ),
+            (
+                "CounterConnectionSlot",
+                "retain_request",
+                "Some (connection . as_mut ())",
+                "None",
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "prepare_fields",
+                "connection . owner . check (stage) ? ;",
+                "",
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "prepare_fields",
+                "narrow_io_acquisition_retained",
+                "narrow_io_acquisition",
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "assemble_checked",
+                "let valid = Rc :: clone (& self . connection . as_ref () . expect (\"prevalidated counter connection\") . valid) ;",
+                "",
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "assemble_checked",
+                "self . state = CounterPreparationState :: Checked ;",
+                "drop(self.request.take()); self.state=CounterPreparationState::Checked;",
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "post_owner",
+                "request . connection . owner . check (stage)",
+                "Ok(())",
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "post_clock",
+                "request . request . acquisition . remaining ()",
+                "Ok(())",
+            ),
+            (
+                "PendingCounterRequest",
+                "prepare",
+                "self . post_owner (stage)",
+                "Ok(())",
+            ),
+            (
+                "PendingCounterRequest",
+                "prepare",
+                "self . post_clock ()",
+                "Ok(())",
+            ),
+            (
+                "PendingCounterRequest",
+                "prepare",
+                "settle_counter_preparation_posts (requested , owner_post , clock_post) ? ;",
+                "",
+            ),
+            (
+                "PendingCounterRequest",
+                "post_retained",
+                "WHOLE_BODY",
+                "{Ok(())}",
+            ),
+            (
+                "PendingCounterRequest",
+                "post_retained",
+                "request . check (stage)",
+                "Ok(())",
+            ),
+            (
+                "PendingCounterRequest",
+                "post_retained",
+                "self . post_owner (stage)",
+                "Ok(())",
+            ),
+            (
+                "PendingCounterRequest",
+                "post_retained",
+                "self . post_clock ()",
+                "Ok(())",
+            ),
+            (
+                "PendingCounterRequest",
+                "post_owner",
+                "WHOLE_BODY",
+                "{Ok(())}",
+            ),
+            (
+                "PendingCounterRequest",
+                "post_clock",
+                "WHOLE_BODY",
+                "{Ok(())}",
+            ),
+            (
+                "PendingCounterRequest",
+                "require_checked",
+                "WHOLE_BODY",
+                "{Ok(())}",
+            ),
+            ("PendingCounterRequest", "refuse", "WHOLE_BODY", "{}"),
+            ("PendingCounterRequest", "drop", "WHOLE_BODY", "{}"),
+            (
+                "PendingUnavailableCounterRequest",
+                "prepare_fields",
+                "WHOLE_BODY",
+                "{Ok(())}",
+            ),
+            (
+                "PendingUnavailableCounterRequest",
+                "refuse",
+                "WHOLE_BODY",
+                "{}",
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "require_checked",
+                "WHOLE_BODY",
+                "{Ok(())}",
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "refuse",
+                "WHOLE_BODY",
+                "{}",
+            ),
+            (
+                "PendingAdmittedCounterRequest",
+                "move_checked",
+                "self . state = CounterPreparationState :: Transferred ;",
+                "self.state=CounterPreparationState::Checked;",
+            ),
+        ] {
+            let mut parsed = syn::parse_file(source).unwrap();
+            let mut selected = 0;
+            for item in &mut parsed.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.len()==1 && path.path.segments[0].ident==owner)
+                {
+                    continue;
+                }
+                for item in &mut item.items {
+                    let syn::ImplItem::Fn(item) = item else {
+                        continue;
+                    };
+                    if item.sig.ident != method {
+                        continue;
+                    }
+                    selected += 1;
+                    let rendered = completed_tokens(item.block.to_token_stream());
+                    item.block = if from == "WHOLE_BODY" {
+                        syn::parse_str(to).unwrap()
+                    } else {
+                        assert_eq!(
+                            rendered.matches(from).count(),
+                            1,
+                            "actual selected {owner}::{method} mutant target"
+                        );
+                        syn::parse_str(&rendered.replacen(from, to, 1)).unwrap()
+                    };
+                }
+            }
+            assert_eq!(selected, 1);
+            assert!(
+                !retained_counter_preparation_shape(&parsed.to_token_stream().to_string()),
+                "actual {owner}::{method} bypass admitted"
+            );
+        }
+    }
+
+    #[test]
+    fn retained_counter_unavailable_real_slot_is_terminal_without_a_native_owner() {
+        use super::{
+            CounterConnectionSlot, CounterConnectionState, CounterPreparationState,
+            PendingCounterRequestKind,
+        };
+        for initially_refused in [false, true] {
+            let mut slot = CounterConnectionSlot::new();
+            if initially_refused {
+                slot.refuse();
+            }
+            {
+                let mut pending = slot.retain_request();
+                assert!(matches!(
+                    &pending.kind,
+                    PendingCounterRequestKind::Unavailable(_)
+                ));
+                assert!(pending.require_checked().is_err());
+                assert!(pending.require_checked().is_err());
+                assert!(
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                        || pending.move_checked()
+                    ))
+                    .is_err()
+                );
+                assert!(
+                    matches!(&pending.kind,PendingCounterRequestKind::Unavailable(input) if input.state==CounterPreparationState::Refused && input.acquisition.is_none())
+                );
+            }
+            assert!(matches!(slot.state, CounterConnectionState::Refused));
+        }
+    }
+
+    #[test]
+    fn retained_counter_result_settlement_preserves_the_first_typed_error_or_panic_without_formatting()
+     {
+        #[derive(Debug)]
+        struct Typed;
+        impl std::fmt::Display for Typed {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("foreign error formatting forbidden")
+            }
+        }
+        impl std::error::Error for Typed {}
+        for first in 0..3 {
+            for panic in [false, true] {
+                let mut results: [std::thread::Result<anyhow::Result<()>>; 3] =
+                    std::array::from_fn(|_| Ok(Ok(())));
+                let error = anyhow::Error::new(Typed);
+                let error_pointer = error.downcast_ref::<Typed>().unwrap() as *const Typed;
+                let payload = Box::new(37u64);
+                let panic_pointer = &*payload as *const u64;
+                results[first] = if panic { Err(payload) } else { Ok(Err(error)) };
+                for later in results.iter_mut().skip(first + 1) {
+                    *later = Ok(Err(anyhow::anyhow!("later failure")));
+                }
+                let [requested, owner_post, clock_post] = results;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    super::settle_counter_preparation_posts(requested, owner_post, clock_post)
+                }));
+                if panic {
+                    let Err(payload) = result else {
+                        panic!("actual first panic");
+                    };
+                    assert_eq!(
+                        payload.downcast_ref::<u64>().unwrap() as *const u64,
+                        panic_pointer
+                    );
+                } else {
+                    let error = result
+                        .expect("first typed error is returned")
+                        .err()
+                        .unwrap();
+                    assert_eq!(
+                        error.downcast_ref::<Typed>().unwrap() as *const Typed,
+                        error_pointer
+                    );
+                }
+            }
+        }
+        let primary = anyhow::Error::new(Typed);
+        let pointer = primary.downcast_ref::<Typed>().unwrap() as *const Typed;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::settle_counter_preparation_posts(
+                Ok(Err(primary)),
+                Err(Box::new(91u8)),
+                Ok(Ok(())),
+            )
+        }));
+        let error = result
+            .expect("later panic cannot displace earlier typed error")
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.downcast_ref::<Typed>().unwrap() as *const Typed,
+            pointer
+        );
+        assert!(
+            super::settle_counter_preparation_posts(Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))).is_ok()
+        );
+    }
+
     fn retained_request_shape(source: &str) -> bool {
         let request = method_calls(source, "CounterConnectionSlot", "request");
+        let prefix = method_calls(source, "PendingAdmittedCounterRequest", "prepare_fields");
         let cold = method_calls(source, "CounterConnectionSlot", "admit");
         let sample = method_calls(source, "CounterRequest", "sample");
         let admission = method_calls(source, "AuthenticatedReads", "into_counter_connection");
@@ -2412,9 +3490,9 @@ mod tests {
                     && call != "into_counter_connection"
                     && call != "admit"
             })
-            && request.iter().any(|call| call == "check_current_selection")
-            && request.iter().any(|call| call == "meet_current_read_view")
-            && request.iter().any(|call| call == "gate:Admitted")
+            && prefix.iter().any(|call| call == "check_current_selection")
+            && prefix.iter().any(|call| call == "meet_current_read_view")
+            && retained_counter_preparation_shape(source)
             && sample
                 .iter()
                 .filter(|call| call.as_str() == "check")
@@ -2422,7 +3500,9 @@ mod tests {
                 == 3
             && sample.iter().any(|call| call == "check_current_selection")
             && sample.iter().any(|call| call == "meet_current_read_view")
-            && sample.iter().any(|call| call == "join_current_view")
+            && sample
+                .iter()
+                .any(|call| call == "join_current_view_retained")
             && sample
                 .iter()
                 .all(|call| !call.contains("acquire") && call != "read" && call != "request")
@@ -2447,7 +3527,7 @@ mod tests {
             source.replacen("self.connection.owner.check(stage)?;", "", 1),
             source.replace("stage.check_current_selection(", "stage.check_selection("),
             source.replace(".meet_current_read_view(", ".unchecked_current_read_view("),
-            source.replacen(".join_current_view(", ".join_storage_bootstrap_view(", 1),
+            source.replacen(".join_current_view_retained(", ".join_storage_bootstrap_view(", 1),
             source.replacen("self.stage.capture_same_owner()?", "unavailable_owner()", 1),
             source.replacen(".admit_counter(", ".unqualified_counter(", 1),
             source.replacen(
@@ -2456,13 +3536,13 @@ mod tests {
                 1,
             ),
             source.replacen(
-                "CounterConnectionState::Admitted(connection) = &mut self.state",
-                "CounterConnectionState::Admitted(connection) = available_elsewhere()",
+                "connection: Some(connection.as_mut()),",
+                "connection: None,",
                 1,
             ),
             source.replacen(
-                "let checked = (|| {",
-                "let checked = (|| { self.admit(stage, policy, store, purpose)?;",
+                "let mut pending = self.retain_request();",
+                "self.admit(stage, policy, store, purpose)?; let mut pending = self.retain_request();",
                 1,
             ),
         ] {
@@ -2594,6 +3674,940 @@ mod tests {
             assert!(
                 !guarded(&changed),
                 "selected {method} boundary bypass admitted"
+            );
+        }
+    }
+    fn retained_sample_shape(source: &str, clock: &str) -> bool {
+        let expected = r#"{
+            let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ensure!(self.connection.valid.get() && !self.request.completed,"epoch_counter_request_refused");
+                self.connection.owner.check(stage)?;
+                stage.check_current_selection(&self.connection.policy,&self.connection.store,self.connection.purpose)?;
+                ensure!(self.sample_attempt.as_ref().is_none_or(|attempt|attempt.checked),"epoch_counter_sample_attempt_refused");
+                self.sample_attempt=Some(CounterSampleAttempt::empty());
+                let attempt=self.sample_attempt.as_mut().expect("installed actual sample attempt");
+                attempt.child=Some(stage.narrow_io_acquisition_retained(self.connection.store.max_lease_seconds,&mut attempt.narrow)?);
+                self.request.acquisition.join_current_view_retained(attempt.child.as_mut().expect("installed actual sample child"))?;
+                self.connection.credential.check(&mut self.request.acquisition,self.connection.store.max_lease_seconds)?;
+                self.connection.owner.meet_current_read_view(stage,&mut self.request.acquisition)?;
+                self.request.acquisition.sample()?;
+                self.connection.owner.check(stage)?;
+                let sample=self.request.acquisition.sample()?;
+                self.sample_attempt.as_mut().expect("actual completed sample attempt").checked=true;
+                Ok(sample)
+            }));
+            if !matches!(&result,Ok(Ok(_))) {self.refuse();}
+            match result {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+        }"#;
+        let methods = [
+            (source, "CounterRequest", "sample", expected),
+            (
+                source,
+                "CounterRequest",
+                "refuse",
+                r#"{self.request.refuse();if let Some(attempt)=&mut self.sample_attempt {attempt.refuse();}}"#,
+            ),
+            (
+                source,
+                "CounterSampleAttempt",
+                "empty",
+                r#"{Self{narrow:PendingNativeNarrow::empty(),child:None,checked:false}}"#,
+            ),
+            (
+                source,
+                "CounterSampleAttempt",
+                "refuse",
+                r#"{self.checked=false;self.narrow.refuse();if let Some(child)=&mut self.child {child.refuse();}}"#,
+            ),
+            (
+                source,
+                "CounterSampleAttempt",
+                "drop",
+                r#"{if !self.checked {self.refuse();}}"#,
+            ),
+            (
+                clock,
+                "NativeAcquisition",
+                "join_current_view_retained",
+                r#"{self.join_view_retained(current,AcquisitionScope::Current)}"#,
+            ),
+            (
+                clock,
+                "NativeAcquisition",
+                "join_view",
+                r#"{self.join_view_retained(&mut current,scope)}"#,
+            ),
+            (
+                clock,
+                "NativeAcquisition",
+                "join_view_retained",
+                r#"{
+                let result=(||{
+                    ensure!(self.valid && current.valid && self.scope==scope && current.scope==scope && Rc::ptr_eq(&self.observation,&current.observation)
+                        && self.domain==current.domain && self.process==current.process && self.origin==current.origin && self.deadline<=current.deadline
+                        && self.deadline>self.origin && current.deadline>current.origin && current.deadline-current.origin<=scope.limit(),"epoch_native_current_read_clock_changed");
+                    let sample=current.sample()?;
+                    self.observe(sample.elapsed)?;
+                    self.sample()?;
+                    Ok(())
+                })();
+                if result.is_err(){current.refuse();self.refuse();}
+                result
+            }"#,
+            ),
+        ];
+        methods.into_iter().all(|(text, owner, method, body)| {
+            same_completed_body(&parsed_completed_body(text, owner, method), body)
+        })
+    }
+
+    #[test]
+    fn retained_sample_actual_body_keeps_the_child_until_every_old_check_and_final_real_sample() {
+        use quote::ToTokens as _;
+        let source = include_str!("connection.rs");
+        let clock = include_str!("../native_clock.rs");
+        assert!(retained_sample_shape(source, clock));
+        for (in_clock, owner, method, from, to) in [
+            (
+                false,
+                "CounterRequest",
+                "refuse",
+                "self . request . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "refuse",
+                "if let Some (attempt) = & mut self . sample_attempt { attempt . refuse () ; }",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "sample",
+                "self . sample_attempt = Some (CounterSampleAttempt :: empty ()) ;",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "sample",
+                "self . sample_attempt . as_ref () . is_none_or (| attempt | attempt . checked)",
+                "true",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "sample",
+                "narrow_io_acquisition_retained",
+                "narrow_io_acquisition",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "sample",
+                "self . sample_attempt . as_mut () . expect (\"actual completed sample attempt\") . checked = true ;",
+                "",
+            ),
+            (
+                false,
+                "CounterSampleAttempt",
+                "drop",
+                "self . refuse () ;",
+                "",
+            ),
+            (
+                true,
+                "NativeAcquisition",
+                "join_view_retained",
+                "self . deadline <= current . deadline",
+                "true",
+            ),
+            (
+                true,
+                "NativeAcquisition",
+                "join_view_retained",
+                "Rc :: ptr_eq (& self . observation , & current . observation)",
+                "true",
+            ),
+            (
+                true,
+                "NativeAcquisition",
+                "join_view_retained",
+                "current . sample () ?",
+                "Ok::<_,anyhow::Error>(crate::security_epoch::firestore::Sample{domain:self.domain.clone(),elapsed:self.origin})?",
+            ),
+        ] {
+            let mut parsed = syn::parse_file(if in_clock { clock } else { source }).unwrap();
+            let mut selected = 0;
+            for item in &mut parsed.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(p) if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+                {
+                    continue;
+                }
+                for member in &mut item.items {
+                    let syn::ImplItem::Fn(f) = member else {
+                        continue;
+                    };
+                    if f.sig.ident != method {
+                        continue;
+                    }
+                    selected += 1;
+                    let rendered = completed_tokens(f.block.to_token_stream());
+                    assert_eq!(
+                        rendered.matches(from).count(),
+                        1,
+                        "actual {owner}::{method} mutation target"
+                    );
+                    f.block = syn::parse_str(&rendered.replacen(from, to, 1)).unwrap();
+                }
+            }
+            assert_eq!(selected, 1);
+            let changed = parsed.to_token_stream().to_string();
+            assert!(!retained_sample_shape(
+                if in_clock { source } else { &changed },
+                if in_clock { &changed } else { clock }
+            ));
+        }
+    }
+
+    #[test]
+    fn retained_sample_negative_cleanup_and_successful_retirement_use_only_actual_clock_primitives()
+    {
+        use super::CounterSampleAttempt;
+        // Lower clock/negative-resource model only. No CounterConnection,
+        // EnrolledRoleStage, Current, native Source or issuer is constructed.
+        for checked in [false, true] {
+            let mut parent = NativeAcquisition::fixture(
+                Digest::new(b"sample-model"),
+                std::process::id(),
+                Duration::from_secs(10),
+                Duration::from_secs(5),
+            );
+            let child = parent.narrow(5, Duration::from_secs(15)).unwrap();
+            let attempt = CounterSampleAttempt {
+                narrow: super::PendingNativeNarrow::empty(),
+                child: Some(child),
+                checked,
+            };
+            drop(attempt);
+            assert_eq!(parent.sample().is_ok(), checked);
+        }
+        let mut parent = NativeAcquisition::fixture(
+            Digest::new(b"sample-explicit-negative"),
+            std::process::id(),
+            Duration::from_secs(10),
+            Duration::from_secs(5),
+        );
+        let child = parent.narrow(5, Duration::from_secs(15)).unwrap();
+        let mut attempt = CounterSampleAttempt {
+            narrow: super::PendingNativeNarrow::empty(),
+            child: Some(child),
+            checked: true,
+        };
+        attempt.refuse();
+        assert!(!attempt.checked);
+        assert!(attempt.child.is_some());
+        assert!(parent.sample().is_err());
+        attempt.refuse();
+        assert!(!attempt.checked && attempt.child.is_some());
+    }
+    #[test]
+    fn retained_read_negative_binding_drop_and_unwind_refuse_even_before_budget_install() {
+        // Real negative original/Rc primitives only; no enrolled owner, native
+        // CounterConnection, CounterRequest, Source or provider is constructed.
+        for (has_budget, unwind) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut original = NativeAcquisition::fixture(
+                Digest::new(b"retained-read-negative"),
+                std::process::id(),
+                Duration::from_secs(10),
+                Duration::from_secs(5),
+            );
+            let valid = Rc::new(Cell::new(true));
+            let read = if has_budget {
+                Some(super::firestore::PendingEpochRead::new(
+                    original.budget().unwrap(),
+                ))
+            } else {
+                None
+            };
+            let pending = super::PendingCounterRead {
+                valid: Some(Rc::clone(&valid)),
+                original: Some(original.retained_refusal()),
+                read,
+                state: super::CounterReadState::Entered,
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _actual = pending;
+                if unwind {
+                    std::panic::panic_any(23_u32);
+                }
+            }));
+            assert_eq!(result.is_err(), unwind);
+            assert!(!valid.get());
+            assert!(original.sample().is_err());
+        }
+    }
+
+    #[test]
+    fn retained_read_binding_compares_actual_rc_and_original_and_never_repairs_refusal() {
+        // Identity/negative primitives only, never a positive native request.
+        for change in [0, 1, 2, 3] {
+            let mut captured = NativeAcquisition::fixture(
+                Digest::new(b"retained-read-binding"),
+                std::process::id(),
+                Duration::from_secs(10),
+                Duration::from_secs(5),
+            );
+            let mut foreign = NativeAcquisition::fixture(
+                Digest::new(b"retained-read-binding"),
+                std::process::id(),
+                Duration::from_secs(10),
+                Duration::from_secs(5),
+            );
+            let valid = Rc::new(Cell::new(true));
+            let other = Rc::new(Cell::new(true));
+            let mut pending = super::PendingCounterRead {
+                valid: Some(Rc::clone(&valid)),
+                original: Some(captured.retained_refusal()),
+                read: None,
+                state: super::CounterReadState::Entered,
+            };
+            if change == 2 {
+                pending.refuse();
+            }
+            let (selected, original) = match change {
+                0 => (&valid, captured.retained_refusal()),
+                1 => (&other, captured.retained_refusal()),
+                2 => (&valid, captured.retained_refusal()),
+                _ => (&valid, foreign.retained_refusal()),
+            };
+            assert_eq!(
+                pending.require_binding(selected, &original).is_ok(),
+                change == 0
+            );
+            if change != 0 {
+                assert!(!valid.get());
+                assert!(!selected.get());
+                assert!(captured.sample().is_err());
+                assert!(
+                    pending
+                        .require_binding(&valid, &captured.retained_refusal())
+                        .is_err()
+                );
+                assert!(pending.state == super::CounterReadState::Refused);
+                if change == 3 {
+                    assert!(foreign.sample().is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retained_read_settlement_keeps_older_typed_error_and_unwind_after_actual_posts() {
+        #[derive(Debug)]
+        struct Primary(std::sync::Arc<()>);
+        impl std::fmt::Display for Primary {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("foreign Display must not run")
+            }
+        }
+        impl std::error::Error for Primary {}
+        let identity = std::sync::Arc::new(());
+        let old: anyhow::Error = Primary(identity.clone()).into();
+        let out = super::settle_counter_read_result::<()>(
+            Ok(Err(old)),
+            Ok(Err(anyhow::anyhow!("post refused"))),
+        )
+        .unwrap_err();
+        assert!(std::sync::Arc::ptr_eq(
+            &out.downcast_ref::<Primary>().unwrap().0,
+            &identity
+        ));
+        let raised = std::panic::catch_unwind(|| {
+            super::settle_counter_read_result::<()>(Err(Box::new(79_u32)), Err(Box::new(81_u32)))
+        });
+        assert_eq!(*raised.unwrap_err().downcast::<u32>().unwrap(), 79);
+        assert!(super::settle_counter_read_result(Ok(Ok(7_u32)), Ok(Ok(()))).unwrap() == 7);
+
+        // Post-only refusal/unwind is independently terminal. Testing only
+        // two failing inputs would allow a settler that ignores its post.
+        for requested_kind in 0..3 {
+            for posted_kind in 0..3 {
+                let requested_identity = std::sync::Arc::new(());
+                let posted_identity = std::sync::Arc::new(());
+                let requested = match requested_kind {
+                    0 => Ok(Ok(7_u32)),
+                    1 => Ok(Err(Primary(requested_identity.clone()).into())),
+                    _ => Err(Box::new(requested_identity.clone()) as Box<dyn std::any::Any + Send>),
+                };
+                let posted = match posted_kind {
+                    0 => Ok(Ok(())),
+                    1 => Ok(Err(Primary(posted_identity.clone()).into())),
+                    _ => Err(Box::new(posted_identity.clone()) as Box<dyn std::any::Any + Send>),
+                };
+                let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    super::settle_counter_read_result(requested, posted)
+                }));
+                let (first_kind, first_identity) = if requested_kind == 0 {
+                    (posted_kind, &posted_identity)
+                } else {
+                    (requested_kind, &requested_identity)
+                };
+                match (first_kind, settled) {
+                    (0, Ok(Ok(value))) => assert_eq!(value, 7),
+                    (1, Ok(Err(error))) => assert!(std::sync::Arc::ptr_eq(
+                        &error.downcast_ref::<Primary>().unwrap().0,
+                        first_identity,
+                    )),
+                    (2, Err(payload)) => assert!(std::sync::Arc::ptr_eq(
+                        &payload.downcast::<std::sync::Arc<()>>().unwrap(),
+                        first_identity,
+                    )),
+                    _ => panic!("retained read primary or post was discarded"),
+                }
+            }
+        }
+    }
+
+    fn retained_coherent_read_shape(source: &str, firestore: &str) -> bool {
+        let expected = [
+            (
+                source,
+                "PendingCounterRead",
+                "empty",
+                r#"{ Self { valid : None , original : None , read : None , state : CounterReadState :: Fresh } }"#,
+            ),
+            (
+                source,
+                "PendingCounterRead",
+                "enter",
+                r#"{ if self . state != CounterReadState :: Fresh || self . valid . is_some () || self . original . is_some () || self . read . is_some () { self . refuse () ; anyhow :: bail ! ("epoch_counter_read_attempt_spent") ; } self . state = CounterReadState :: Entered ; self . valid = Some (Rc :: clone (& request . connection . valid)) ; self . original = Some (request . request . acquisition . retained_refusal ()) ; Ok (()) }"#,
+            ),
+            (
+                source,
+                "PendingCounterRead",
+                "require_binding",
+                r#"{ let result = (| | { let captured = self . valid . as_ref () . ok_or_else (| | anyhow :: anyhow ! ("epoch_counter_read_binding_missing")) ? ; ensure ! (Rc :: ptr_eq (captured , valid) && captured . get () , "epoch_counter_read_connection_changed_or_refused") ; self . original . as_ref () . ok_or_else (| | anyhow :: anyhow ! ("epoch_counter_read_original_missing")) ? . require_same (original) }) () ; if result . is_err () { self . refuse () ; valid . set (false) ; original . refuse () ; } result }"#,
+            ),
+            (
+                source,
+                "PendingCounterRead",
+                "require_request",
+                r#"{ let result = self . require_binding (& request . connection . valid , & request . request . acquisition . retained_refusal ()) ; if result . is_err () { request . refuse () ; } result }"#,
+            ),
+            (
+                source,
+                "PendingCounterRead",
+                "refuse",
+                r#"{ self . state = CounterReadState :: Refused ; if let Some (valid) = & self . valid { valid . set (false) ; } if let Some (original) = & self . original { original . refuse () ; } if let Some (read) = & mut self . read { read . refuse () ; } }"#,
+            ),
+            (
+                source,
+                "PendingCounterRead",
+                "move_checked",
+                r#"{ if self . state != CounterReadState :: Checked || self . read . is_none () { self . refuse () ; anyhow :: bail ! ("epoch_counter_read_not_checked") ; } let result = self . read . as_mut () . expect ("prevalidated actual retained read") . move_ready () ; if result . is_err () { self . refuse () ; } let observed = result ? ; self . state = CounterReadState :: Transferred ; Ok (observed) }"#,
+            ),
+            (
+                source,
+                "PendingCounterRead",
+                "drop",
+                r#"{ if self . state != CounterReadState :: Transferred { self . refuse () ; } }"#,
+            ),
+            (
+                source,
+                "CounterRequest",
+                "read",
+                r#"{ let mut pending = PendingCounterRead :: empty () ; self . read_retained (stage , selection , names , & mut pending) ? ; pending . move_checked () }"#,
+            ),
+            (
+                source,
+                "CounterRequest",
+                "read_retained",
+                r#"{ let requested = std :: panic :: catch_unwind (std :: panic :: AssertUnwindSafe (| | { pending . enter (self) ? ; ensure ! (self . connection . selection == Digest :: of (selection) ? && names . matches_selection (selection) , "epoch_counter_request_selection_changed") ; self . check (stage) ? ; let budget = self . request . acquisition . budget () ? ; pending . read = Some (firestore :: PendingEpochRead :: new (budget)) ; firestore :: read_with_budget_retained (& mut CounterReadPort { request : self , stage } , names , pending . read . as_mut () . expect ("installed actual coherent read") ,) })) ; let posted = std :: panic :: catch_unwind (std :: panic :: AssertUnwindSafe (| | { self . post_retained_read (stage , pending) })) ; if ! matches ! (& requested , Ok (Ok (()))) || ! matches ! (& posted , Ok (Ok (()))) { self . refuse () ; pending . refuse () ; } settle_counter_read_result (requested , posted) ? ; pending . state = CounterReadState :: Checked ; Ok (()) }"#,
+            ),
+            (
+                source,
+                "CounterRequest",
+                "post_retained_read",
+                r#"{ let actual = std :: panic :: catch_unwind (std :: panic :: AssertUnwindSafe (| | self . check (stage))) ; let binding = std :: panic :: catch_unwind (std :: panic :: AssertUnwindSafe (| | { pending . require_request (self) })) ; let budget = std :: panic :: catch_unwind (std :: panic :: AssertUnwindSafe (| | { pending . read . as_mut () . ok_or_else (| | anyhow :: anyhow ! ("epoch_counter_read_budget_missing")) ? . remaining_native (& mut self . request . acquisition) . map (| _ | ()) })) ; if ! matches ! (& actual , Ok (Ok (()))) || ! matches ! (& binding , Ok (Ok (()))) || ! matches ! (& budget , Ok (Ok (()))) { self . refuse () ; pending . refuse () ; } settle_counter_preparation_posts (actual , binding , budget) }"#,
+            ),
+            (
+                firestore,
+                "PendingEpochRead",
+                "new",
+                r#"{ Self { budget : Some (budget) , observation : None , state : PendingEpochReadState :: Entered } }"#,
+            ),
+            (
+                firestore,
+                "PendingEpochRead",
+                "remaining_native",
+                r#"{ let result = if let Some (observed) = & mut self . observation { observed . budget . remaining_native (acquisition) } else if let Some (budget) = & mut self . budget { budget . remaining_native (acquisition) } else { Err (anyhow :: anyhow ! ("security_epoch_retained_read_budget_missing")) } ; if result . is_err () { self . refuse () ; } result }"#,
+            ),
+            (
+                firestore,
+                "PendingEpochRead",
+                "refuse",
+                r#"{ self . state = PendingEpochReadState :: Refused ; if let Some (observed) = & mut self . observation { observed . refuse () ; } }"#,
+            ),
+            (
+                firestore,
+                "PendingEpochRead",
+                "move_ready",
+                r#"{ if self . state != PendingEpochReadState :: Ready || self . observation . is_none () || self . budget . is_some () { self . refuse () ; anyhow :: bail ! ("security_epoch_retained_read_not_ready") ; } let observed = self . observation . take () . expect ("prevalidated whole read observation") ; self . state = PendingEpochReadState :: Transferred ; Ok (observed) }"#,
+            ),
+            (
+                firestore,
+                "PendingEpochRead",
+                "drop",
+                r#"{ if self . state != PendingEpochReadState :: Transferred { self . refuse () ; } }"#,
+            ),
+            (
+                firestore,
+                "TOP",
+                "read_with_budget",
+                r#"{ let mut pending = PendingEpochRead :: new (budget) ; read_with_budget_retained (port , names , & mut pending) ? ; pending . move_ready () }"#,
+            ),
+            (
+                firestore,
+                "TOP",
+                "read_with_budget_retained",
+                r#"{ let requested = std :: panic :: catch_unwind (std :: panic :: AssertUnwindSafe (| | { ensure ! (pending . state == PendingEpochReadState :: Entered && pending . budget . is_some () && pending . observation . is_none () , "security_epoch_read_attempt_spent") ; let budget = pending . budget . as_mut () . expect ("installed actual read budget") ; let mut snapshot = read_once (port , budget , names) ? ; if names . activate . is_none () && let Some (Versioned { value : AuthorityRecord { phase : Phase :: ActiveFirstHolder { completion } , .. } , .. }) = & snapshot . root { let operation = completion . operation . clone () ; let complete = Names :: new (& names . selection , & names . bootstrap , Some (& operation)) ? ; snapshot = read_once (port , budget , & complete) ? ; ensure ! (matches ! (& snapshot . root , Some (root) if matches ! (& root . value . phase , Phase :: ActiveFirstHolder { completion } if completion . operation == operation)) , "security_epoch_discovery_state_changed") ; } kernel :: reconcile (& names . selection , & Request :: CreateInitialAuthority { bootstrap : names . bootstrap . clone () , } , & snapshot ,) ? ; budget . remaining_decoding (port) ? ; let selection = Digest :: of (& names . selection) ? ; let budget = pending . budget . take () . expect ("prevalidated actual read budget") ; pending . observation = Some (EpochObservation { selection , snapshot , budget , valid : true , local : PhantomData , }) ; pending . state = PendingEpochReadState :: Ready ; Ok (()) })) ; if ! matches ! (& requested , Ok (Ok (()))) { pending . refuse () ; } match requested { Err (panic) => std :: panic :: resume_unwind (panic) , Ok (result) => result } }"#,
+            ),
+        ];
+        expected.into_iter().all(|(text, owner, name, expected)| {
+            let actual = if owner == "TOP" {
+                let found: Vec<_> = syn::parse_file(text)
+                    .unwrap()
+                    .items
+                    .into_iter()
+                    .filter_map(|item| match item {
+                        syn::Item::Fn(f) if f.sig.ident == name => Some(f.block),
+                        _ => None,
+                    })
+                    .collect();
+                if found.len() != 1 {
+                    return false;
+                }
+                *found.into_iter().next().unwrap()
+            } else {
+                parsed_completed_body(text, owner, name)
+            };
+            same_completed_body(&actual, expected)
+        })
+    }
+
+    #[test]
+    fn retained_coherent_read_actual_dispatch_keeps_old_budget_candidate_and_every_independent_post()
+     {
+        use quote::ToTokens as _;
+        let source = include_str!("connection.rs");
+        let firestore = include_str!("../firestore.rs");
+        assert!(retained_coherent_read_shape(source, firestore));
+        for (in_firestore, owner, name, from, to) in [
+            (
+                false,
+                "CounterRequest",
+                "read_retained",
+                "pending . enter (self)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "read_retained",
+                "self . check (stage)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "read_retained",
+                "self . request . acquisition . budget ()",
+                "foreign.budget()",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "read_retained",
+                "self . post_retained_read (stage , pending)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "read_retained",
+                "pending . state = CounterReadState :: Checked ;",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "post_retained_read",
+                "self . check (stage)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "post_retained_read",
+                "pending . require_request (self)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "post_retained_read",
+                "remaining_native",
+                "remaining_replaced",
+            ),
+            (
+                false,
+                "PendingCounterRead",
+                "refuse",
+                "valid . set (false) ;",
+                "",
+            ),
+            (
+                false,
+                "PendingCounterRead",
+                "refuse",
+                "original . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "PendingCounterRead",
+                "refuse",
+                "read . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "PendingCounterRead",
+                "drop",
+                "self . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "PendingCounterRead",
+                "require_binding",
+                "Rc :: ptr_eq (captured , valid)",
+                "true",
+            ),
+            (
+                false,
+                "PendingCounterRead",
+                "require_binding",
+                "require_same",
+                "unchecked_same",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "remaining_native",
+                "WHOLE_BODY",
+                "{Ok(std::time::Duration::from_secs(1))}",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "refuse",
+                "self . state = PendingEpochReadState :: Refused ;",
+                "",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "move_ready",
+                "self . state != PendingEpochReadState :: Ready",
+                "false",
+            ),
+            (true, "PendingEpochRead", "drop", "self . refuse () ;", ""),
+            (
+                true,
+                "TOP",
+                "read_with_budget_retained",
+                "kernel :: reconcile",
+                "unchecked_reconcile",
+            ),
+            (
+                true,
+                "TOP",
+                "read_with_budget_retained",
+                "budget . remaining_decoding (port)",
+                "Ok(())",
+            ),
+            (
+                true,
+                "TOP",
+                "read_with_budget_retained",
+                "Digest :: of (& names . selection)",
+                "foreign_selection()",
+            ),
+            (
+                true,
+                "TOP",
+                "read_with_budget_retained",
+                "pending . refuse () ;",
+                "",
+            ),
+            (
+                true,
+                "TOP",
+                "read_with_budget",
+                "pending . move_ready ()",
+                "foreign_observation()",
+            ),
+        ] {
+            let mut file = syn::parse_file(if in_firestore { firestore } else { source }).unwrap();
+            let mut selected = 0;
+            let rewrite = |body: &mut syn::Block| {
+                let rendered = completed_tokens(body.to_token_stream());
+                if from == "WHOLE_BODY" {
+                    *body = syn::parse_str(to).unwrap();
+                } else {
+                    assert_eq!(
+                        rendered.matches(from).count(),
+                        1,
+                        "actual {owner}::{name} mutation target"
+                    );
+                    *body = syn::parse_str(&rendered.replacen(from, to, 1)).unwrap();
+                }
+            };
+            for item in &mut file.items {
+                if owner == "TOP" {
+                    if let syn::Item::Fn(f) = item
+                        && f.sig.ident == name
+                    {
+                        selected += 1;
+                        rewrite(&mut f.block);
+                    }
+                    continue;
+                }
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(p)if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+                {
+                    continue;
+                }
+                for member in &mut item.items {
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        selected += 1;
+                        rewrite(&mut f.block);
+                    }
+                }
+            }
+            assert_eq!(selected, 1);
+            let changed = file.to_token_stream().to_string();
+            assert!(
+                !retained_coherent_read_shape(
+                    if in_firestore { source } else { &changed },
+                    if in_firestore { &changed } else { firestore }
+                ),
+                "bypass {owner}::{name}"
+            );
+        }
+    }
+
+    fn retained_initial_validation_shape(source: &str, firestore: &str) -> bool {
+        let expected = [
+            (
+                source,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                r#"{
+                let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    pending.require_request(self)?;
+                    ensure!(pending.state==CounterReadState::Checked,"epoch_counter_read_not_checked");
+                    self.check(stage)?;
+                    pending.read.as_mut().ok_or_else(||anyhow::anyhow!("epoch_counter_read_budget_missing"))?
+                        .check_initial_snapshot_data(selection,completion,activation)
+                }));
+                let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{self.post_retained_read(stage,pending)}));
+                if !matches!(&requested,Ok(Ok(()))) || !matches!(&posted,Ok(Ok(()))) {self.refuse();pending.refuse();}
+                settle_counter_read_result(requested,posted)
+            }"#,
+            ),
+            (
+                firestore,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                r#"{
+                let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ensure!(self.state==PendingEpochReadState::Ready && self.budget.is_none() && self.observation.is_some(),"security_epoch_retained_read_not_ready");
+                    let observed=self.observation.as_mut().expect("retained whole candidate");
+                    observed.check_binding(selection)?;
+                    super::bootstrap::check_active_snapshot(selection,completion,activation,observed.snapshot(),)
+                }));
+                if !matches!(&requested,Ok(Ok(()))) {self.refuse();}
+                match requested {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+            }"#,
+            ),
+        ];
+        expected.into_iter().all(|(text, owner, name, expected)| {
+            same_completed_body(&parsed_completed_body(text, owner, name), expected)
+        })
+    }
+
+    #[test]
+    fn retained_initial_validation_binds_the_actual_candidate_and_independently_posts_before_transfer()
+     {
+        use quote::ToTokens as _;
+        let source = include_str!("connection.rs");
+        let firestore = include_str!("../firestore.rs");
+        assert!(retained_initial_validation_shape(source, firestore));
+        for (lower, owner, name, from, to) in [
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "pending . require_request (self)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "pending . state == CounterReadState :: Checked",
+                "true",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "self . check (stage)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                ". check_initial_snapshot_data (selection , completion , activation)",
+                ". check_initial_snapshot_data (selection , completion , &foreign_activation())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "self . post_retained_read (stage , pending)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "self . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "pending . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "settle_counter_read_result (requested , posted)",
+                "Ok(())",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "self . state == PendingEpochReadState :: Ready",
+                "true",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "self . budget . is_none ()",
+                "true",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "self . observation . is_some ()",
+                "true",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "observed . check_binding (selection)",
+                "Ok(())",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "super :: bootstrap :: check_active_snapshot (selection , completion , activation , observed . snapshot ())",
+                "Ok(())",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "self . refuse () ;",
+                "",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "std :: panic :: resume_unwind (panic)",
+                "Ok(())",
+            ),
+        ] {
+            let text = if lower { firestore } else { source };
+            let mut parsed = syn::parse_file(text).unwrap();
+            let mut targets = 0;
+            for item in &mut parsed.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(p)if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+                {
+                    continue;
+                }
+                for member in &mut item.items {
+                    let syn::ImplItem::Fn(method) = member else {
+                        continue;
+                    };
+                    if method.sig.ident != name {
+                        continue;
+                    }
+                    targets += 1;
+                    let body = completed_tokens(method.block.to_token_stream());
+                    assert_eq!(
+                        body.matches(from).count(),
+                        1,
+                        "actual {owner}::{name} mutation target"
+                    );
+                    method.block = syn::parse_str(&body.replacen(from, to, 1)).unwrap();
+                }
+            }
+            assert_eq!(targets, 1);
+            let changed = parsed.to_token_stream().to_string();
+            assert!(
+                !retained_initial_validation_shape(
+                    if lower { source } else { &changed },
+                    if lower { &changed } else { firestore }
+                ),
+                "{owner}::{name} bypass"
             );
         }
     }

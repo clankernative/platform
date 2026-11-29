@@ -26,13 +26,13 @@ const INITIAL_IO_CHUNK_BYTES: usize = 1024 * 1024;
 mod app;
 mod continuity;
 pub(crate) use app::{AppFileContinuity, AppPreparedFile};
-pub(super) use continuity::PendingPhysicalFilePhase;
 #[cfg(test)]
 pub(in crate::security_epoch) use continuity::lifecycle_fixture;
 pub(crate) use continuity::{
     CurrentPhysicalFilePhase, CurrentPreparedFilePhase, PreparedFileContinuity,
     PreparedRetentionOutcome,
 };
+pub(super) use continuity::{PendingPhysicalAcquisition, PendingPhysicalFilePhase};
 
 /// Complete admitted image DATA with a fixed leaf. There is no caller pathname,
 /// descriptor adoption or arbitrary image constructor.

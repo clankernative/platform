@@ -4305,6 +4305,14 @@ impl EnrolledProcessRoleOwner {
 }
 
 impl EnrolledRoleStage<'_> {
+    /// Negative custody for the actual retained stage, including a panic before
+    /// its first narrowed child exists. No check, sample, I/O, disposal or
+    /// positive state is produced by refusing the existing owner/frame.
+    pub(in crate::security_epoch) fn refuse(&mut self) {
+        self.owner.refused = true;
+        self.acquisition.refuse();
+    }
+
     /// A newly created native peer connection requires a complete fresh issuer
     /// admission. Only cold peer factories call this; later requests borrow
     /// their retained peer. Authentication narrows this request's ORIGINAL
