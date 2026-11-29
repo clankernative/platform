@@ -135,8 +135,8 @@ Nothing below can be configured, restated or overridden.
 | Instance repository | `<org>/day2-instance` |
 | CI repository | `<org>/day2-ci` |
 | Required app check | `<org>/day2-ci: day2 / verification (pull_request)` |
-| App CI workload identity | pool `day2-ci`, provider `gitea`, in the `project` root when `forge.oidc` is set; the store step's audience is `https://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/day2-ci/providers/gitea` |
-| App CI principal | `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/day2-ci/attribute.repository_id/<forge ID of <org>/<id>>` |
+| App CI workload identity | pool `day2-ci` with providers `gitea` (push runs on main) and `gitea-pr` (pull request runs), in the `project` root when `forge.oidc` is set; the store step's audience is `https://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/day2-ci/providers/<provider>`, the run event's provider |
+| App CI principal | push runs: `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/day2-ci/attribute.repository_id/<forge ID of <org>/<id>>`; pull request runs: the same with `attribute.pull_request_repository_id` |
 | App CI token request | `<forge.oidc>/token?v=1&repository=<org>/<id>`, rendered into the store step when `forge.oidc` is set |
 | Artifact registry | `<region>-docker.pkg.dev/<project>` |
 | SDK image registry | `<region>-docker.pkg.dev/<project>/day2` |
@@ -152,7 +152,7 @@ Nothing below can be configured, restated or overridden.
 | App state | bucket `<project>-<id>-state`, prefix `day2-app/<id>` |
 | App edge state | bucket `<project>-tofu-state`, prefix `platform/app/<id>` |
 | App backups | `<project>-<id>-backups` |
-| App CI results | `<project>-<id>-ci`, where the required workflow's store step writes; in the app's `app-edge` root when `forge.oidc` is set |
+| App CI results | `<project>-<id>-ci`, where the required workflow's store step writes: push runs on main under `<sdk>/`, pull request runs under `pr/<sdk>/`; in the app's `app-edge` root when `forge.oidc` is set |
 | App resources | from `size`: `standard` 512 MiB, `large` 2048 MiB; both 1000m CPU, 1024 processes, 4 concurrent requests, 30 s shutdown and a 5 GiB SQLite volume |
 | Extension downloads | `/downloads/<id>.crx` (the CRX filename `<id>.crx`) and `/downloads/updates.xml`, when `extension` is set: the app edge's `public_download_paths`, sorted, and the only download paths that bypass IAP |
 | Extension update URL | `https://<id>.<domains.apps>/downloads/updates.xml`, when `extension` is set |
@@ -904,12 +904,14 @@ a push run, its reuse directory (see [Workflow](#workflow)).
 
 1. `day2 ci fetch DIRECTORY` reads the run and its trees from the forge.
 2. `day2 ci reuse DIRECTORY CASES` looks, for main's push run, for the result
-   an earlier push run on main stored under the same key (see [Reuse](#reuse)).
+   an earlier run stored under the same key: an earlier push run on main's, or
+   a pull request run's (see [Reuse](#reuse)).
 3. `day2 ci check [--reuse DIRECTORY/reuse] DIRECTORY/head [DIRECTORY/base]
    CASES DIRECTORY/out` checks them, reading only local trees (see
    [Check](#check) and the CLI's [README](../cli/README.md)).
 4. `day2 ci store DIRECTORY` stores what the check wrote in the app's CI
-   bucket.
+   bucket, in the run's lane: a push run on main's in the main lane, a pull
+   request run's below `pr/` (see [Store](#store)).
 
 The bucket and the federation it trusts are rendered roots' resources (see
 [Infrastructure](#infrastructure)).
@@ -935,8 +937,9 @@ pins the fixture instance's file.
 - **Triggers.** `pull_request` and `push` to `main`.
 - **Repositories.** A map, keyed by app repository and rendered inline into
   each expression that needs it, gives each app its tooling image, `verification`
-  cases, CI bucket, provider audience, `sdk` and tooling distribution. The
-  job's `if:` runs only for
+  cases, CI bucket, provider audiences (`audience`, keyed by event:
+  `pull_request` names provider `gitea-pr`, `push` provider `gitea`), `sdk` and
+  tooling distribution. The job's `if:` runs only for
   repositories in the map. The map is never a repository or org variable: a
   repository variable overrides an org one, so an app could redirect its own CI.
 - **Job.** `runs-on: [self-hosted, <org>, linux, X64]`, the SDK tooling image
@@ -951,8 +954,9 @@ pins the fixture instance's file.
   included, and on the app repository it also reads run logs, artifacts and
   tasks: what anyone who can read the repository's Actions already sees.
   Fetch reads the merge base from the event, so no pull request permission
-  is needed. Reuse also reads its own repository's commit archives, which
-  `contents: read` covers.
+  is needed. Reuse also reads its own repository's commit archives and
+  commit records (`git/commits`, for their trees), which `contents: read`
+  covers.
 - **Steps.** fetch, reuse, check and store, each one
   `/workspace/platform/cli/day2` command in `/tmp/day2-ci`. Only fetch and
   reuse, which run before any app code, receive `GITHUB_TOKEN`, and only reuse
@@ -961,7 +965,11 @@ pins the fixture instance's file.
   the token request `ACTIONS_ID_TOKEN_REQUEST_URL: <forge.oidc>/token?v=1&repository=${{
   github.repository }}` included: Gitea mints no OIDC token itself, and a
   value in a step's own `env:` is one an earlier step cannot replace through
-  `$GITHUB_ENV`. Reuse also gets the `verification` cases, as check does.
+  `$GITHUB_ENV`. `DAY2_CI_AUDIENCE` is the run event's
+  (`<map>[github.repository].audience[github.event_name]`): store federates a
+  push run on main as the push provider and a pull request run as the pull
+  request provider; reuse reads it only on a push run. Reuse also gets the
+  `verification` cases, as check does.
 - **Extension.** The check step's `env:` holds `DAY2_CI_EXTENSION`, the app's
   extension pin from the map: `null`, or its ID, CRX filename and update URL
   (`${{ toJSON(<map>[github.repository].extension) }}`). Check verifies the
@@ -983,8 +991,9 @@ pins the fixture instance's file.
   (`${{ github.event_name == 'pull_request' && '/tmp/day2-ci/base' || '--reuse
   /tmp/day2-ci/reuse' }}`), because `ci check` takes its base as an optional
   positional and a reuse directory only without one. That expression is the
-  one choice the YAML makes; reuse itself decides a pull request reuses
-  nothing.
+  one choice the YAML makes, beside the audience the map keys by event; reuse
+  itself decides a pull request reuses nothing, and store which lane a run
+  writes.
 - **Rollout.** The workflow runs `ci reuse` and `ci check --reuse` from each
   app's tooling image, the one its selected SDK release (`apps.<id>.sdk`)
   pins. Render and commit this workflow only once every app's selected SDK
@@ -995,7 +1004,12 @@ pins the fixture instance's file.
   check this: a release manifest names its `platform_commit`, but telling
   whether that commit carries a command needs the platform's history, which
   neither the pure renderer nor its host inputs (gcloud and the release
-  cache) have, and the manifest has no field for it.
+  cache) have, and the manifest has no field for it. The pull request lane
+  adds two preconditions, in [RELEASING.md](../RELEASING.md#app-ci-commands-across-sdk-releases):
+  the `gitea-pr` provider, its conditioned grants and git-oidc's pull request
+  grant must be live, and every app's selected SDK must store pull request
+  runs and reuse from both lanes, before the workflow with the event-keyed
+  audience is committed.
 - **Trust.** Check runs the app's code (its Roc build and tests, its
   verification campaign) in the same container as the other steps, and the
   platform claims no hostile-code containment. Keeping the tokens out of the
@@ -1008,14 +1022,17 @@ pins the fixture instance's file.
   - read a token that a runner exports to every step. act's
     `ACTIONS_RUNTIME_TOKEN` is unverified here.
 
-  So a pull request run's artifact cannot be trusted, and store keeps none
-  ([Store](#store)). Main's push run runs reviewed code. Store checks a
-  push run's record, receipt and inputs for consistency, not for tampering,
-  and it ignores proxy variables. Running check as another user, with the
-  platform and the run directory read-only except `out/`, is the open fix.
-  Reuse runs before check, so no app code has run when it reads, and a push
-  run that reuses runs no app code at all: check's remaining lanes only read
-  and lint the tree.
+  So a pull request run's artifact, and anything its store step uploads, is
+  its author's evidence, not the platform's. Store keeps it apart: below
+  `pr/`, with an identity that can create objects nowhere else and read
+  nothing, which a deploy never reads, and main reuses it only through the
+  forge's binding of its source ([Reuse](#reuse)). Main's push run runs
+  reviewed code. Store checks a run's record, receipt and inputs for
+  consistency, not for tampering, and it ignores proxy variables. Running
+  check as another user, with the platform and the run directory read-only
+  except `out/`, is the open fix. Reuse runs before check, so no app code has
+  run when it reads, and a push run that reuses runs no app code at all:
+  check's remaining lanes only read and lint the tree.
 
 ### Fetch
 
@@ -1073,19 +1090,26 @@ store step, that receives the job token.
 
 `ci reuse DIRECTORY CASES` is the job's second step. About half of main's
 merges leave `app/` unchanged, so their push run's key matches an earlier
-one's. Reuse finds that earlier result, so check can verify it again in well
-under a minute instead of building the app and running its campaign.
+one's, and most of the rest merge an `app/` a pull request run already built
+and verified. Reuse finds that earlier result, in either of
+[store](#store)'s lanes, so check can verify it again in well under a minute
+instead of building the app and running its campaign.
 
 - **Only push runs.** A `pull_request` record reuses nothing: the command
   reports "pull_request runs never reuse" and succeeds. It reads no store
-  input, mints no token, reaches no service and writes nothing. Reusing a pull
-  request's result is not done here.
+  input, mints no token, reaches no service and writes nothing. Only main's
+  push run reuses, a pull request's result included.
+- **Lanes.** The main lane, `<sdk>/<source inputs>-<cases>/`, holds earlier
+  push runs on main; the pull request lane, the same key below `pr/`, holds
+  same-repository pull request runs that built. Both are read with the push
+  identity's read access.
 - **Trust.** A stored entry's key and its receipt's `source_inputs` were both
   written by that run's own `ci store` from `DIRECTORY/head/app`, which the
   check step's app code could rewrite, and the platform claims no hostile-code
   containment (see [Workflow](#workflow)). Neither proves which source the
   result is for. So a result is reused only when the forge binds it: it was
-  built and verified by a successful app CI push run on main whose current
+  built and verified by a successful app CI run of this repository, of its
+  lane's kind (a push run on main, or a pull request run), whose current
   attempt stored it, and the forge's archive of that run's own commit has
   exactly this run's `app/` source inputs, computed by the function a deploy
   binds its own commit's archive with. The key's SDK and cases are likewise
@@ -1093,10 +1117,35 @@ under a minute instead of building the app and running its campaign.
   `<org>/day2-ci` workflow commit: that rendered workflow fixed the app's SDK,
   tooling distribution and cases, so the run's own create-only upload took
   exactly the name a result for it would be found under, and one planted
-  there for it would have collided with it. A main commit that plants its
-  archive under another tree's key, or under a key of an SDK the app has not
-  selected yet, is therefore refused, and a later commit never reuses it. A
-  re-render of the workflow therefore starts reuse over.
+  there for it would have collided with it. A commit that plants its archive
+  under another tree's key, or under a key of an SDK the app has not selected
+  yet, is therefore refused, and a later commit never reuses it. A re-render
+  of the workflow therefore starts reuse over.
+  - **The pull request lane.** A pull request's code is unreviewed, and code
+    the check step runs can rewrite what store uploads. What it can reach is
+    bounded by identity: the pull request provider's principal creates objects
+    only below `pr/`, reads none, and never matches the push grant (see
+    [Infrastructure](#infrastructure)), so a pull request run cannot touch
+    main's lane, and a deploy never reads `pr/`. Within `pr/` it can plant a
+    result under any key, but the tree binding decides: main reuses it only
+    when the git tree of the run's own head commit is exactly the git tree of
+    main's head commit. Main then reads and runs every one of those files
+    itself, so a planted result gains nothing that code could not take on
+    main's own push run. Only same-repository pull requests reach here: fetch
+    refuses a fork's, so its run never succeeds, and git-oidc mints no token
+    for one.
+  - **The whole tree, not only `app/`.** The source inputs cover `app/`,
+    which is all the build and the campaign read, and they still bind both
+    lanes. A pull request's check step also parses the head tree's `.roc` and
+    JavaScript files outside `app/` with the pinned formatter and linter, and
+    one of those files could exploit them. So a pull request run's result is
+    reused only when the forge's git tree of its head commit (`commit.tree.sha`
+    of `GET /repos/<org>/<id>/git/commits/<commit>`) equals the forge's git
+    tree of this run's head commit. Then every file that check read, inside
+    `app/` and out, is main's own reviewed file. Equal trees are the case
+    reuse exists for: a pull request that was up to date with main merges a
+    commit with the same tree. One that was not up to date misses, and main
+    builds. A main lane result needs no tree: it ran reviewed code.
 - **Run.** `DIRECTORY/event.json` must be this run's record, checked as
   [store](#store) checks it, and `DIRECTORY/reuse` must not exist yet.
 - **Key.** `<sdk>/<source inputs>-<cases>/` from `DAY2_CI_SDK`, the source
@@ -1116,69 +1165,103 @@ under a minute instead of building the app and running its campaign.
      repository, so `<org>/day2-ci` itself is not read.
   2. `mint` and `exchange`: git-oidc and Google STS, as store mints and
      exchanges, but for `https://www.googleapis.com/auth/devstorage.read_only`.
-     The push identity's `roles/storage.objectViewer` includes listing.
-  3. `list`: every name under the key, one GCS JSON API page of at most 1000
-     names at a time (`fields=items(name),nextPageToken`), at most 10 pages.
-     Each `<run>/<attempt>/receipt.json`, the commit marker store writes last,
-     is a stored attempt. A key with more pages is a miss, never a partial
-     newest-first.
-  4. For each stored attempt, newest run first (then newest attempt), at most
-     8, the recipe runs its custody steps until one refuses it:
+     The push identity's `roles/storage.objectViewer` includes listing, both
+     lanes included.
+  3. `list`: every name under the key in the main lane, then under `pr/` and
+     the key, one GCS JSON API page of at most 1000 names at a time
+     (`fields=items(name),nextPageToken`), at most 10 pages in all. Each
+     `<run>/<attempt>/receipt.json`, the commit marker store writes last, is
+     a stored attempt. A key with more pages in its two lanes is a miss, never
+     a partial newest-first.
+  4. For each stored attempt, at most 8 in all, the main lane's first and then
+     the pull request lane's, each newest run first (then newest attempt), the
+     recipe runs its custody steps until one refuses it. Main's lane goes
+     first because its runs ran reviewed code, and so that any pull request
+     run's writes below `pr/` can never push a main result out of the 8 tried.
      1. `candidate`: the forge's record of that run must be app CI's scoped
-        `verification.yml` run of a push on main, the run asked for, of this
+        `verification.yml` run of this repository, the run asked for, of this
         run's `<org>/day2-ci` workflow commit, with its current attempt the
-        stored one, terminal and successful. This run's own earlier attempt is
-        never reused.
+        stored one, terminal and successful. In the main lane it is a push on
+        main (`event` `push`, `head_branch` `main`, `path`
+        `verification.yml@refs/heads/main`); in the pull request lane a pull
+        request (`event` `pull_request`, `path`
+        `verification.yml@refs/pull/<number>/head` and an empty `head_branch`,
+        as Gitea reports a pull ref). A run of the other kind is refused. This
+        run's own earlier attempt is never reused.
      2. `source`: the forge's archive of that run's commit (`GET
         /repos/<org>/<id>/archive/<commit>.tar.gz`, at most 64 MiB, as fetch
         and deploy read one) must have exactly this run's `app/` source
-        inputs. It is read before any of the attempt's objects.
-     3. `receipt`: it must carry exactly that run's metadata (its commit as
-        `head`), have a `timeCreated` inside the attempt's window, and be a
-        complete run's receipt, decoded exactly, for the key's source inputs
-        and cases with seed 42 and `DAY2_CI_DISTRIBUTION`.
-     4. `artifact` and `download`: the artifact, with the same metadata and
+        inputs. For a pull request run that commit is its head. It is read
+        before any of the attempt's objects.
+     3. `tree`, the pull request lane only: the forge's record of that run's
+        head commit (`GET /repos/<org>/<id>/git/commits/<commit>` with
+        `stat`, `verification` and `files` off) must be that commit's
+        (`sha`) and name a canonical `commit.tree.sha` equal to the one this
+        run's own head commit names, read the same way once, at the first
+        pull request attempt. A different tree refuses the attempt ("its
+        head's tree is not this run's head tree"), and so does a record that
+        names no tree or answers for another commit. The recipe runs this
+        step only for a pull request attempt; the host refuses it for a main
+        one and refuses to skip it for a pull request one.
+     4. `receipt`: it must carry exactly that run's metadata (its commit as
+        `head`, its lane's event as `event`), have a `timeCreated` inside the
+        attempt's window, and be a complete run's receipt, decoded exactly,
+        for the key's source inputs and cases with seed 42 and
+        `DAY2_CI_DISTRIBUTION`.
+     5. `artifact` and `download`: the artifact, with the same metadata and
         window, must be the receipt's size and then its digest.
-     5. `attempt`: the run, read again, must be the same successful attempt
-        of the same commit. Only then is the attempt reused.
+     6. `attempt`: the run, read again, must be the same successful attempt
+        of the same commit, of the same kind. Only then is the attempt reused.
 
      The `candidate` identity, object, receipt, archive and re-read checks
      are the [deploy reader's](#deploy-reads) own code
-     (`instance_source::app_ci`). Reuse differs from a deploy in what it
-     selects: a deploy takes only the newest scoped run for its commit and
-     reads the CI repository's ID from `<org>/day2-ci`; reuse accepts any
-     current, successful, source-bound attempt of this run's workflow commit
-     under the key and takes the ID from this run's own scoped record.
+     (`instance_source::app_ci`), in the attempt's lane. Reuse differs from a
+     deploy in what it selects: a deploy takes only the newest scoped push run
+     on main for its commit and reads the CI repository's ID from
+     `<org>/day2-ci`; reuse accepts any current, successful, source-bound (and,
+     for a pull request, tree-bound)
+     attempt of this run's workflow commit under the key, in either lane, and
+     takes the ID from this run's own scoped record.
   5. `result`: `DIRECTORY/reuse/` (0700) with the reused `app.tar.gz` and
      `receipt.json` (the stored bytes) and, last, `reuse.json`: `format` (1),
      `reused`, `reason` (why nothing was reused, else null) and `source` (the
-     reused attempt's `run`, `attempt`, `head`, `workflow_commit`, `started_at`,
-     `completed_at`, `bucket`, and its `receipt` and `artifact` objects' `name`,
-     `generation` and `time_created`; else null).
+     reused attempt's `lane`, `main` or `pull_request`, `run`, `attempt`,
+     `head`, `workflow_commit`, `started_at`, `completed_at`, `bucket`, and
+     its `receipt` and `artifact` objects' `name`, below `pr/` exactly for the
+     pull request lane, `generation` and `time_created`; else null). Store
+     then stores the result as this run's own main entry, whichever lane it
+     came from.
 - **Deadline.** The lookup ends 300 s after it starts. Every forge, git-oidc,
   STS and bucket request, downloads included, is bounded by the time left as
   well as by its own deadline, and retries ([fetch](#fetch)'s wait) stop there
   too. A step that would begin later misses without a request.
-- **Misses.** Absence under the key, every stored attempt refused, a read that
-  stayed transient after its retries, the deadline, and a refused mint or
-  exchange (store fails on those itself), and a listing reply the bucket's
-  contents shaped (too large, undecodable, a name outside the key), which any
-  writer under the key could cause, end the lookup. Each is recorded as the
-  reason and the command succeeds, so check builds as it always does. A
-  refused mint or exchange is recorded by its step only: provider text never
-  enters the record. A
-  stored attempt refused by a custody check, or by a read the forge or the
-  bucket refuses outright (a run or archive the forge no longer has, an
-  object GCS refuses), refuses only that attempt; the next is tried.
+- **Misses.** Absence under the key in both lanes, every stored attempt
+  refused, a read that stayed transient after its retries, the deadline, and a
+  refused mint or exchange (store fails on those itself), and a listing reply
+  the bucket's contents shaped (too large, undecodable, a name outside the
+  key, more than 10 pages in the two lanes), which any writer under the key
+  could cause, end the lookup. Each is recorded as the reason and the command
+  succeeds, so check builds as it always does. A pull request run that floods
+  its lane under a key can therefore cost main a build of that `app/`, never a
+  wrong reuse. A refused mint or exchange is recorded by its step only:
+  provider text never enters the record. A stored attempt refused by a
+  custody check, or by a read the forge or the bucket refuses outright (a run
+  or archive the forge no longer has, an object GCS refuses), refuses only
+  that attempt; the next is tried.
 - **Failures** exit 6 (`ci_reuse_failed`), because they are misconfiguration
   that a rebuild would hide: an unusable request, run record or directory; a
   missing or invalid job token or store input; this run's own forge record
   refused outright (401, 403, 404), not app CI's scoped run of this push, or
-  without its workflow commit; a listing GCS refuses outright (401, 403, 404).
+  without its workflow commit; this run's own head commit, read at the first
+  pull request attempt's `tree` step, refused outright or naming no tree; a
+  listing GCS refuses outright (401, 403, 404) in either lane. A transient
+  read of this run's head commit is a miss, as any transient read is.
 - **Report** (pinned by `cli/fixtures/ci-reuse-report.json`): the run,
-  `reused` and `reason`, the `bucket` and `key`, the stored attempts `listed`,
-  each attempt `tried` with its verdict, the `source` and the `output`
-  directory. No token is ever printed.
+  `reused` and `reason`, the `bucket` and `key` (the main lane's; the pull
+  request lane's is the same below `pr/`), the stored attempts `listed` in
+  both lanes, each attempt `tried` with its `lane` and verdict, in the order
+  tried, the `source` with its `lane` and the `output` directory. No token is
+  ever printed.
 
 ### Check
 
@@ -1186,6 +1269,17 @@ under a minute instead of building the app and running its campaign.
 the CLI's [README](../cli/README.md). In app CI the push run passes `--reuse
 DIRECTORY/reuse`; `--reuse` with a base tree is refused.
 
+- **A pull request's base.** Routing against `BASE` only skips what the change
+  cannot affect, and the native build is the one lane worth skipping: a change
+  that selects the native lane runs every lane. The receipt records the
+  source inputs, the build's artifact, archive and counts, the SDK tooling, the
+  profile and the lanes, and nothing of the base; with every lane run, a pull
+  request run that builds writes byte for byte what a push run of the same
+  head on the same tooling writes, which is what lets main reuse it (see
+  [Reuse](#reuse)). Without that, the base would decide the receipt's `lanes`,
+  and a run that skipped a cheap lane, nearly every pull request, would write
+  nothing to reuse. A change that selects no native lane builds nothing, so it
+  writes no artifact (`not_built`), and main builds or reuses as before.
 - **A miss** (`reuse.json` with a reason, alone in the directory) changes
   nothing: every lane runs and the build writes the artifact. The report's
   `reuse` is the record.
@@ -1196,8 +1290,10 @@ DIRECTORY/reuse`; `--reuse` with a base tree is refused.
   and its seed 42; its `sdk_distribution` is this tooling image's own
   precompiled distribution (identity and size); the archive is the receipt's;
   and the record's object names end in this key's
-  `<source inputs>-<cases>/<run>/<attempt>/` (check knows no SDK digest or
-  bucket; reuse, which does, chose them). Any failure exits 6 (`the
+  `<source inputs>-<cases>/<run>/<attempt>/` and are below `pr/` exactly when
+  its `lane` is `pull_request` (check knows no SDK digest or bucket; reuse,
+  which does, chose them). A pull request run's result is verified exactly as
+  a main run's. Any failure exits 6 (`the
   reused result fails verification`): only a bad reuse record can produce one,
   so it is never a silent rebuild.
 - **Then** the JavaScript, Roc format and extension checks run; the native
@@ -1207,37 +1303,47 @@ DIRECTORY/reuse`; `--reuse` with a base tree is refused.
 
 ### Store
 
-`ci store DIRECTORY` is the job's last step. For main's push run it stores the
-artifact `ci check` wrote to `DIRECTORY/out`, write-once, in the app's CI bucket:
+`ci store DIRECTORY` is the job's last step. It stores the artifact `ci check`
+wrote to `DIRECTORY/out`, write-once, in the app's CI bucket, in the run's lane:
+for main's push run in the main lane,
 
 ```text
 gs://<project>-<id>-ci/<sdk>/<source inputs>-<cases>/<run>/<attempt>/artifact.tar.gz
 gs://<project>-<id>-ci/<sdk>/<source inputs>-<cases>/<run>/<attempt>/receipt.json
 ```
 
+and for a pull request run in the pull request lane, the same names below
+`pr/`:
+
+```text
+gs://<project>-<id>-ci/pr/<sdk>/<source inputs>-<cases>/<run>/<attempt>/artifact.tar.gz
+gs://<project>-<id>-ci/pr/<sdk>/<source inputs>-<cases>/<run>/<attempt>/receipt.json
+```
+
 `<sdk>` is the hex of the app's selected release manifest digest, `<source
 inputs>` the hex of the receipt's source inputs and `<cases>` its verification
 cases. `<run>` and `<attempt>` are the run's.
 
-- **Only push runs.** A `pull_request` record stores nothing, whether or not
-  `ci check` wrote an artifact. The command reports "pull_request runs are
-  verified, not stored" and succeeds. It reads no store input, mints no token
-  and reaches no service. A push run checks every lane, so a missing artifact
-  is a failure. The workload identity provider admits only `push` runs on
-  `refs/heads/main`, so git-oidc needs no pull request grant for this audience.
+- **Lanes.** The lanes are kept apart by identity, not by the command: the
+  workflow gives a push run the push provider's audience, whose principal may
+  create and read objects anywhere in the bucket, and a pull request run the
+  pull request provider's, whose principal may only create objects below
+  `pr/` (see [Infrastructure](#infrastructure)). A deploy reads only the main
+  lane: every name it reads begins with its release's digest, and every
+  object it accepts carries `event` `push`. Main's push run [reuses](#reuse)
+  from both.
+- **Nothing to store.** A pull request run whose change selects no native
+  lane builds nothing (see [Check](#check)), so `DIRECTORY/out` does not
+  exist: the command reports that ci check built no artifact and succeeds. It
+  reads no store input, mints no token and reaches no service. A push run
+  checks every lane, so a missing artifact is a failure.
 - **A reused result is stored as this run's own.** When check verified an
-  earlier main run's result instead of building, store stores it unchanged:
-  under this run's `<run>/<attempt>/`, with this run's metadata and nothing
-  more. The object metadata is the same exact map, so a deploy (which may run
-  an older platform than the app's tooling image) reads the entry as any
-  other. Where it came from is in check's and reuse's reports.
-- **Not a goal: reusing a pull request's result on main.** The check step runs
-  the pull request's code in the job's container. That code can rewrite
-  `DIRECTORY` and set later steps' variables through `$GITHUB_ENV` (see
-  [Workflow](#workflow)), so a pull request run's artifact is its author's
-  evidence, not the platform's. Main's push run, of reviewed code, builds or
-  [reuses](#reuse) an earlier main run's result, and stores its own. Reusing
-  a pull request's result waits until check is isolated from store.
+  earlier run's result instead of building, whichever lane it came from,
+  store stores it unchanged: in the main lane, under this run's
+  `<run>/<attempt>/`, with this run's metadata and nothing more. The object
+  metadata is the same exact map, so a deploy (which may run an older
+  platform than the app's tooling image) reads the entry as any other. Where
+  it came from, lane included, is in check's and reuse's reports.
 - **Run.** `DIRECTORY/event.json` must be this run's record: its repository,
   event, head commit, run, attempt and workflow commit are checked against the
   step's own `GITHUB_*` variables.
@@ -1248,7 +1354,10 @@ cases. `<run>` and `<attempt>` are the run's.
     port, credentials or other query.
   - `DAY2_CI_BUCKET` must be `<project>-<id>-ci` for the run's app.
   - `DAY2_CI_AUDIENCE` is the workload identity provider's audience,
-    `https://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`.
+    `https://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`:
+    `gitea` for a push run, `gitea-pr` for a pull request run. A wrong one
+    fails at git-oidc or STS, which admit each event only for its own
+    provider.
   - `DAY2_CI_SDK` is the app's selected release.
   - `DAY2_CI_DISTRIBUTION` is that release's tooling distribution.
 - **Output.** `DIRECTORY/out` must hold exactly `app.tar.gz` and
@@ -1269,8 +1378,9 @@ cases. `<run>` and `<attempt>` are the run's.
   ignored.
 - **Uploads.** Each is a multipart upload with `ifGenerationMatch=0`, so an
   object is never replaced. The object's custom metadata holds `run`,
-  `attempt`, `head`, `event` and, when the runner exports it,
-  `workflow_commit`. Uploads go in this order:
+  `attempt`, `head`, `event` (`push` or `pull_request`) and, when the runner
+  exports it, `workflow_commit`: the same keys in both lanes. Uploads go in
+  this order:
   1. `artifact.tar.gz`. Its bytes are read once, and their digest must still
      be the receipt's, immediately before they are sent.
   2. `receipt.json` last, the commit marker, unchanged since it was checked.
@@ -1279,7 +1389,8 @@ cases. `<run>` and `<attempt>` are the run's.
   and the metadata sent.
 - **Failures** exit 6 with `ci_store_failed`: a refused mint or exchange, a
   precondition failure (this run and attempt already stored), a changed
-  artifact or receipt, anything. The required job fails with it.
+  artifact or receipt, anything, in either lane. The required job fails with
+  it, a pull request's as main's: there is no fallback.
 
 ### Infrastructure
 
@@ -1288,21 +1399,36 @@ only when `day2.json` sets `forge.oidc`. Without it, no root renders an app CI
 variable, nothing is read from the forge, every root plans exactly as before,
 and `instance render`, `plan` and `apply` say why under `APP CI`.
 
-- **Federation, in `project`.** Workload identity pool `day2-ci` and its OIDC
-  provider `gitea`, once per instance: the project layer is the instance's
+- **Federation, in `project`.** Workload identity pool `day2-ci` and its two
+  OIDC providers, `gitea` for push runs on main and `gitea-pr` for pull
+  request runs, once per instance: the project layer is the instance's
   identity, applied first, so the pool exists before any app edge names its
   principal sets. The pool impersonates no service account and grants nothing.
-  - Issuer `forge.oidc`; the only allowed audience is the provider's canonical
-    URL, which `ci store` requests.
-  - Attribute condition, exactly: `assertion.is_scoped == 'true' &&
+  - Issuer `forge.oidc` for both; each provider's only allowed audience is its
+    own canonical URL, which `ci store` requests for its event.
+  - `gitea`'s attribute condition, exactly: `assertion.is_scoped == 'true' &&
     assertion.workflow_repository_id == '<day2-ci ID>' &&
     assertion.repository_owner_id == '<org ID>' &&
     assertion.workflow_ref.startsWith('<org>/day2-ci/.gitea/scoped_workflows/verification.yml@')
     && assertion.event_name == 'push' && assertion.ref == 'refs/heads/main'`.
-  - Mapping: `google.subject = 'gitea:' + assertion.sub` (git-oidc's
+  - `gitea`'s mapping: `google.subject = 'gitea:' + assertion.sub` (git-oidc's
     `repo:<org>/<app>:ref:refs/heads/main`, at most 76 bytes for an app
     repository, under Google's 127) and `attribute.repository_id`, the app
     repository's ID.
+  - `gitea-pr`'s attribute condition is the same scoped-workflow, source and
+    org claims with `assertion.event_name == 'pull_request' &&
+    assertion.ref.startsWith('refs/pull/')` in place of the push's. git-oidc
+    mints such a token only for a same-repository pull request run of a
+    scoped workflow it grants exactly: `<org>/day2-ci` as the workflow
+    repository, this audience and `.gitea/scoped_workflows/verification.yml`
+    as the workflow path (see [RELEASING.md](../RELEASING.md#turning-on-the-pull-request-lane)).
+  - `gitea-pr`'s mapping: the same `google.subject` (git-oidc's
+    `repo:<org>/<app>:ref:refs/pull/<number>/head`, at most 95 bytes for a
+    19-digit number, under Google's 127) and
+    `attribute.pull_request_repository_id`, the app repository's ID. A
+    principal set names an attribute of the whole pool, so mapping
+    `attribute.repository_id` here would let a pull request token match the
+    push grant; its own attribute matches only the pull request grant.
 - **Results bucket, in each `app-edge`.** `<project>-<id>-ci`, rendered from
   the same derivation `ci store` and the workflow use, in the instance region:
   uniform bucket-level access, public access prevention enforced, no
@@ -1311,9 +1437,15 @@ and `instance render`, `plan` and `apply` say why under `APP CI`.
   global name is never released while a build may read it; removing
   `forge.oidc` once buckets exist fails those app edges' plans.
 - **Grants, per bucket, and nothing else.** `roles/storage.objectCreator` and
-  `roles/storage.objectViewer` for the app CI principal, the principal set of
-  the app repository's ID in `day2-ci`; `roles/storage.objectViewer` for the
-  apply identity, which builds candidates.
+  `roles/storage.objectViewer` for the app CI push principal, the principal
+  set of the app repository's ID (`attribute.repository_id`) in `day2-ci`;
+  `roles/storage.objectCreator` alone for the app CI pull request principal
+  (`attribute.pull_request_repository_id`), conditioned on
+  `resource.name.startsWith("projects/_/buckets/<project>-<id>-ci/objects/pr/")`,
+  which uniform bucket-level access makes enforceable; and
+  `roles/storage.objectViewer` for the apply identity, which builds
+  candidates. The pull request principal reads nothing: an upload's reply
+  describes the object it created. Neither role overwrites or deletes.
 - **Forge IDs.** The trust is pinned to native IDs, discovered on every run and
   never configured. After the credentials, plan and apply read
   `<org>/day2-ci` (its ID and its owner's) for the project root and
@@ -1357,7 +1489,8 @@ the same.
   `ci store` keys results by the run's repository name.
 - **Custody** is the forge's run record, never a commit status, which any writer
   on the app repository can post. Its object, receipt, archive and re-read
-  checks are the code [reuse](#reuse) applies to an earlier main run's result.
+  checks are the code [reuse](#reuse) applies to an earlier run's result, here
+  for the main lane only.
   `run` reads `<org>/day2-ci` (exactly that
   name, owned by the org) for its ID, then lists
   `GET /repos/<org>/<id>/actions/workflows/verification.yml/runs` with

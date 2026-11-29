@@ -22,6 +22,7 @@ pub(crate) const SUBJECT: &str = concat!(
 pub(crate) const ACCESS: &str = "ya29.synthetic-access-token";
 pub(crate) const BUCKET_NAME: &str = "exampleco-tools-links-ci";
 pub(crate) const AUDIENCE_URL: &str = "https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/day2-ci/providers/gitea";
+pub(crate) const PULL_REQUEST_AUDIENCE_URL: &str = "https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/day2-ci/providers/gitea-pr";
 const GOLDEN_REPORT: &str = include_str!("../../../../cli/fixtures/ci-store-report.json");
 
 pub(crate) fn sdk() -> String {
@@ -500,9 +501,81 @@ fn without_a_workflow_commit_the_metadata_omits_it() -> Result<()> {
 }
 
 #[test]
-fn a_pull_request_run_is_verified_not_stored_and_reaches_no_service() -> Result<()> {
-    // Even with an artifact: code the check step ran could have written it.
+fn a_pull_request_run_stores_below_pr_with_the_same_rules() -> Result<()> {
     let mut run = Run::new("pull_request", true);
+    run.inputs.audience = PULL_REQUEST_AUDIENCE_URL.into();
+    assert_eq!(run.session()?.plan(), json!({"artifact": true}));
+    let report: Report = serde_json::from_value(run.store()?)?;
+    let seen = run.servers.seen();
+    assert_eq!(
+        seen.iter()
+            .map(|seen| (seen.method.as_str(), seen.path()))
+            .collect::<Vec<_>>(),
+        [
+            ("GET", "/token"),
+            ("POST", "/v1/token"),
+            ("POST", "/upload/storage/v1/b/exampleco-tools-links-ci/o"),
+            ("POST", "/upload/storage/v1/b/exampleco-tools-links-ci/o"),
+        ]
+    );
+    // The pull request identity's audience, which the rendered workflow gives
+    // a pull request run, for the token and the exchange.
+    assert_eq!(
+        seen[0].query("audience").as_deref(),
+        Some(PULL_REQUEST_AUDIENCE_URL)
+    );
+    let exchange: Value = serde_json::from_slice(&seen[1].body)?;
+    assert_eq!(
+        exchange["audience"],
+        PULL_REQUEST_AUDIENCE_URL.trim_start_matches("https:")
+    );
+    // Below pr/, create-only, the artifact first and the receipt last, with
+    // the same metadata keys a push run's carry.
+    let prefix = format!("pr/{}", run.prefix());
+    let metadata = json!({"run": "41", "attempt": "2", "head": HEAD,
+        "event": "pull_request", "workflow_commit": WORKFLOW});
+    for (upload, file, bytes) in [
+        (&seen[2], "artifact.tar.gz", artifact()),
+        (
+            &seen[3],
+            "receipt.json",
+            fs::read(run.path("ci/out/receipt.json"))?,
+        ),
+    ] {
+        assert_eq!(upload.query("ifGenerationMatch").as_deref(), Some("0"));
+        let (resource, data) = upload.parts();
+        assert_eq!(resource["name"], format!("{prefix}/{file}"));
+        assert_eq!(resource["metadata"], metadata);
+        assert_eq!(data, bytes);
+    }
+    assert_eq!(
+        (report.stored, &report.reason, report.prefix.as_deref()),
+        (true, &None, Some(prefix.as_str()))
+    );
+    assert_eq!(report.event, "pull_request");
+    // Its receipt and inputs are checked as a push run's: another head's
+    // receipt is refused before anything is sent.
+    let run = Run::new("pull_request", true);
+    fs::write(run.path("ci/head/app/App.roc"), b"App :: [].{ other }\n")?;
+    assert!(run.failure().contains("fetched head"));
+    assert!(run.servers.seen().is_empty());
+    // A store failure fails the job, as on main: a refused mint, or this run
+    // and attempt already stored.
+    let run = Run::new("pull_request", true);
+    run.servers.script.lock().unwrap().mint =
+        [(403, "no pull-request grant for this audience\n".to_owned())].into();
+    assert!(run.failure().contains("HTTP 403"));
+    let run = Run::new("pull_request", true);
+    run.servers.script.lock().unwrap().refuse = Some(("artifact.tar.gz".to_owned(), 412));
+    assert!(run.failure().contains("status=Some(412)"));
+    assert_eq!(run.servers.seen().len(), 3);
+    Ok(())
+}
+
+#[test]
+fn a_run_that_built_nothing_stores_nothing_and_reaches_no_service() -> Result<()> {
+    // A pull request whose change selects no native lane: check wrote nothing.
+    let mut run = Run::new("pull_request", false);
     // No store input is read: a step without them succeeds.
     for input in [
         &mut run.inputs.id_token_url,
@@ -517,12 +590,9 @@ fn a_pull_request_run_is_verified_not_stored_and_reaches_no_service() -> Result<
     let session = run.session()?;
     assert_eq!(session.plan(), json!({"artifact": false}));
     let report: Report = serde_json::from_value(run.store()?)?;
-    assert!(!report.stored);
-    assert!(
-        report
-            .reason
-            .unwrap()
-            .starts_with("pull_request runs are verified, not stored")
+    assert_eq!(
+        (report.stored, report.reason.as_deref()),
+        (false, Some(NOTHING))
     );
     assert_eq!((report.bucket, report.prefix), (None, None));
     assert!(run.servers.seen().is_empty());
@@ -530,10 +600,6 @@ fn a_pull_request_run_is_verified_not_stored_and_reaches_no_service() -> Result<
     let mut session = run.session()?;
     let error = format!("{:#}", session.step("mint").unwrap_err());
     assert!(error.contains("runs result next"), "{error}");
-    // A routed pull request run, without an artifact, is the same.
-    let routed = Run::new("pull_request", false);
-    let report: Report = serde_json::from_value(routed.store()?)?;
-    assert!(!report.stored && routed.servers.seen().is_empty());
     // A push checks every lane: no artifact is a failure.
     let push = Run::new("push", false);
     assert!(push.failure().contains("must store its artifact"));

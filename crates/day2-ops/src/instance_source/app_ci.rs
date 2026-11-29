@@ -12,10 +12,11 @@
 //! tooling distribution. Without `forge.oidc` none of this runs.
 //!
 //! `ci reuse` (crate::ci_reuse) applies these run, object, receipt, archive and
-//! re-read checks to an earlier main run's stored result too, after binding
-//! that run's own commit archive to the key's source inputs as a deploy binds
-//! its commit's. It selects differently: any current, successful attempt
-//! under the key, not only the newest run of one commit.
+//! re-read checks to an earlier run's stored result too, after binding that
+//! run's own commit archive to the key's source inputs as a deploy binds its
+//! commit's. It selects differently: any current, successful attempt under the
+//! key, not only the newest run of one commit, in either [`Lane`]. A deploy
+//! reads only [`Lane::Main`].
 use crate::ci_check::{RECEIPT_LIMIT, Receipt as Checked};
 use crate::ci_results::{Stored, decimal};
 use crate::instance_source::{
@@ -38,6 +39,163 @@ pub const ARTIFACT: &str = "artifact.tar.gz";
 
 /// The provenance a candidate records for an artifact read from app CI.
 pub const VERSION: i128 = 2;
+
+/// The two lanes of an app's results bucket. `ci store` writes a push run on
+/// main under `<sdk>/...` with the push identity, and a same-repository pull
+/// request run under `pr/<sdk>/...` with the pull request identity, which can
+/// create objects only below `pr/`. A deploy reads only `Main`: every name it
+/// reads begins with its release's digest hex ([`object_name`]) and every
+/// object it accepts carries `event` `push` ([`Run::wrote`]), so no `pr/`
+/// object can reach it. Main's push run reuses from both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lane {
+    Main,
+    PullRequest,
+}
+
+impl Lane {
+    /// The lane a run of `event` stores into: `push` (on main, which fetch
+    /// alone admits) or `pull_request`.
+    pub fn of(event: &str) -> Option<Self> {
+        match event {
+            "push" => Some(Self::Main),
+            "pull_request" => Some(Self::PullRequest),
+            _ => None,
+        }
+    }
+
+    /// The run event that stores into the lane, which its objects carry as
+    /// `event`.
+    pub fn event(self) -> &'static str {
+        match self {
+            Self::Main => "push",
+            Self::PullRequest => "pull_request",
+        }
+    }
+
+    /// What every name in the lane begins with: nothing, or `pr/`.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Main => "",
+            Self::PullRequest => "pr/",
+        }
+    }
+
+    /// [`key`] in this lane.
+    pub fn key(self, sdk: &str, inputs: &str, cases: impl std::fmt::Display) -> String {
+        format!("{}{}", self.prefix(), key(sdk, inputs, cases))
+    }
+
+    /// A run is app CI's run of this lane: scoped, from the pinned source, on
+    /// the app repository, with an attempt and an exact workflow commit, and
+    /// for `Main` the push to main (`path` `verification.yml@refs/heads/main`),
+    /// for `PullRequest` a pull request (`event` `pull_request`, `path`
+    /// `verification.yml@refs/pull/<number>/head`, which also names its ref,
+    /// and no branch, as Gitea reports a pull ref).
+    pub fn identity(
+        self,
+        run: &Value,
+        source_id: u64,
+        source: &str,
+        repository_id: &Value,
+    ) -> Result<()> {
+        let workflow = run.get("workflow_repository");
+        let path = run.get("path").and_then(Value::as_str).unwrap_or_default();
+        let triggered = match self {
+            Self::Main => {
+                run.get("event") == Some(&json!("push"))
+                    && run.get("head_branch") == Some(&json!("main"))
+                    && path == PATH
+            }
+            Self::PullRequest => {
+                run.get("event") == Some(&json!("pull_request"))
+                    && run.get("head_branch") == Some(&json!(""))
+                    && pull_path(path)
+            }
+        };
+        ensure!(
+            run.get("is_scoped") == Some(&Value::Bool(true))
+                && run.get("workflow_repository_id") == Some(&json!(source_id))
+                && workflow.and_then(|value| value.get("id")) == Some(&json!(source_id))
+                && workflow.and_then(|value| value.get("full_name")) == Some(&json!(source))
+                && triggered
+                && run.get("repository").and_then(|value| value.get("id")) == Some(repository_id)
+                && run
+                    .get("run_attempt")
+                    .and_then(int)
+                    .is_some_and(|attempt| attempt > 0)
+                && run
+                    .get("workflow_commit_sha")
+                    .and_then(Value::as_str)
+                    .is_some_and(commit),
+            "the forge's run is not app CI's scoped verification run of {}",
+            match self {
+                Self::Main => "a push to main",
+                Self::PullRequest => "a pull request",
+            }
+        );
+        Ok(())
+    }
+
+    /// The attempt's receipt object in this lane ([`receipt_object`]).
+    pub fn receipt_object(self, stored: &Stored, run: &Run, commit: &str) -> Result<()> {
+        stored_by(self, stored, run, commit, RECEIPT)?;
+        ensure!(
+            (1..=RECEIPT_LIMIT).contains(&stored.size),
+            "app CI's receipt exceeds its budget"
+        );
+        Ok(())
+    }
+
+    /// The attempt's artifact object in this lane ([`artifact_object`]).
+    pub fn artifact_object(
+        self,
+        stored: &Stored,
+        run: &Run,
+        commit: &str,
+        expected: &BlobIdentity,
+    ) -> Result<()> {
+        stored_by(self, stored, run, commit, ARTIFACT)?;
+        ensure!(
+            stored.size == expected.bytes && expected.bytes <= ARTIFACT_LIMIT,
+            "app CI's artifact is not the size its receipt names"
+        );
+        Ok(())
+    }
+
+    /// The run, read again, is still this lane's run of `commit`, the same
+    /// successful attempt with the same window ([`unchanged`]).
+    pub fn unchanged(
+        self,
+        latest: &Value,
+        commit: &str,
+        source_id: u64,
+        source: &str,
+        repository_id: &Value,
+        run: &Run,
+    ) -> Result<()> {
+        ensure!(
+            latest.get("head_sha") == Some(&json!(commit)),
+            "app CI's run changed its commit"
+        );
+        self.identity(latest, source_id, source, repository_id)?;
+        ensure!(
+            completed(latest)? == Some(run.clone()),
+            "app CI's attempt changed during the artifact download"
+        );
+        Ok(())
+    }
+}
+
+/// `verification.yml@refs/pull/<number>/head`, the number positive decimal.
+fn pull_path(path: &str) -> bool {
+    path.strip_prefix(WORKFLOW)
+        .and_then(|rest| rest.strip_prefix("@refs/pull/"))
+        .and_then(|rest| rest.strip_suffix("/head"))
+        .and_then(decimal)
+        .is_some_and(|number| number > 0)
+}
 
 /// App CI's names, which the CLI renders from day2.json only when it sets
 /// `forge.oidc`.
@@ -113,14 +271,20 @@ impl Run {
         }
     }
 
-    /// The metadata `ci store` writes for this run of `commit`: run, attempt,
-    /// head and event, and the workflow commit when the runner exported it.
+    /// The metadata `ci store` writes for this push run on main of `commit`:
+    /// run, attempt, head and event (`push`), and the workflow commit when the
+    /// runner exported it.
     pub fn wrote(&self, metadata: &BTreeMap<String, String>, commit: &str) -> bool {
+        self.wrote_in(Lane::Main, metadata, commit)
+    }
+
+    /// As [`Run::wrote`], for a run of `lane`, whose objects carry its event.
+    pub fn wrote_in(&self, lane: Lane, metadata: &BTreeMap<String, String>, commit: &str) -> bool {
         let mut expected = BTreeMap::from([
             ("run".to_owned(), self.id.to_string()),
             ("attempt".to_owned(), self.attempt.to_string()),
             ("head".to_owned(), commit.to_owned()),
-            ("event".to_owned(), "push".to_owned()),
+            ("event".to_owned(), lane.event().to_owned()),
         ]);
         if metadata.contains_key("workflow_commit") {
             expected.insert("workflow_commit".to_owned(), self.workflow_commit.clone());
@@ -188,29 +352,10 @@ pub fn newest<'a>(
 }
 
 /// A run is app CI's: scoped, from the pinned source, on the app repository,
-/// of the push to main, with an attempt and an exact workflow commit.
+/// of the push to main, with an attempt and an exact workflow commit
+/// ([`Lane::identity`] for `Main`).
 pub fn identity(run: &Value, source_id: u64, source: &str, repository_id: &Value) -> Result<()> {
-    let workflow = run.get("workflow_repository");
-    ensure!(
-        run.get("is_scoped") == Some(&Value::Bool(true))
-            && run.get("workflow_repository_id") == Some(&json!(source_id))
-            && workflow.and_then(|value| value.get("id")) == Some(&json!(source_id))
-            && workflow.and_then(|value| value.get("full_name")) == Some(&json!(source))
-            && run.get("event") == Some(&json!("push"))
-            && run.get("head_branch") == Some(&json!("main"))
-            && run.get("path") == Some(&json!(PATH))
-            && run.get("repository").and_then(|value| value.get("id")) == Some(repository_id)
-            && run
-                .get("run_attempt")
-                .and_then(int)
-                .is_some_and(|attempt| attempt > 0)
-            && run
-                .get("workflow_commit_sha")
-                .and_then(Value::as_str)
-                .is_some_and(commit),
-        "the forge's run is not app CI's scoped verification run of a push to main"
-    );
-    Ok(())
+    Lane::Main.identity(run, source_id, source, repository_id)
 }
 
 /// The run once its current attempt is terminal: successful, or a refusal.
@@ -276,9 +421,10 @@ fn canonical(value: &str) -> bool {
     day2::google_workspace_calendar::rfc3339_seconds(value).and_then(utc) == Some(value.to_owned())
 }
 
-/// `<sdk>/<source inputs>-<cases>/`: the key `ci store` writes every result
-/// of one SDK release, source inputs and case count under, one
-/// `<run>/<attempt>/` below it per stored attempt. `ci reuse` lists it.
+/// `<sdk>/<source inputs>-<cases>/`: the key `ci store` writes every main
+/// push run's result of one SDK release, source inputs and case count under,
+/// one `<run>/<attempt>/` below it per stored attempt; a pull request run's is
+/// below `pr/` and the same key ([`Lane::key`]). `ci reuse` lists both.
 pub fn key(sdk: &str, inputs: &str, cases: impl std::fmt::Display) -> String {
     let hex = |digest: &str| digest.trim_start_matches("sha256:").to_owned();
     format!("{}/{}-{cases}/", hex(sdk), hex(inputs))
@@ -299,10 +445,11 @@ pub fn object_name(binding: &Binding, inputs: &str, run: &Run, file: &str) -> St
     )
 }
 
-/// A stored object is this attempt's: written by it, inside its window.
-fn stored_by(stored: &Stored, run: &Run, commit: &str, what: &str) -> Result<()> {
+/// A stored object is this attempt's: written by it in `lane`, inside its
+/// window.
+fn stored_by(lane: Lane, stored: &Stored, run: &Run, commit: &str, what: &str) -> Result<()> {
     ensure!(
-        run.wrote(&stored.metadata, commit),
+        run.wrote_in(lane, &stored.metadata, commit),
         "app CI's {what} does not carry this run's metadata"
     );
     ensure!(
@@ -312,19 +459,15 @@ fn stored_by(stored: &Stored, run: &Run, commit: &str, what: &str) -> Result<()>
     Ok(())
 }
 
-// The custody checks below are the deploy reader's, in its order. `ci reuse`
-// applies the same functions to an earlier main run's stored result, once the
-// forge's archive of that run's commit binds its source inputs.
+// The custody checks below are the deploy reader's, in its order, for the
+// main lane. `ci reuse` applies the same checks to an earlier run's stored
+// result in either lane ([`Lane`]'s methods), once the forge's archive of that
+// run's commit binds its source inputs.
 
 /// The attempt's receipt object, before its bytes are read: this run's,
 /// created during its attempt, within the receipt budget.
 pub fn receipt_object(stored: &Stored, run: &Run, commit: &str) -> Result<()> {
-    stored_by(stored, run, commit, RECEIPT)?;
-    ensure!(
-        (1..=RECEIPT_LIMIT).contains(&stored.size),
-        "app CI's receipt exceeds its budget"
-    );
-    Ok(())
+    Lane::Main.receipt_object(stored, run, commit)
 }
 
 /// The receipt's bytes, decoded exactly: a complete run's.
@@ -353,12 +496,7 @@ pub fn artifact_object(
     commit: &str,
     expected: &BlobIdentity,
 ) -> Result<()> {
-    stored_by(stored, run, commit, ARTIFACT)?;
-    ensure!(
-        stored.size == expected.bytes && expected.bytes <= ARTIFACT_LIMIT,
-        "app CI's artifact is not the size its receipt names"
-    );
-    Ok(())
+    Lane::Main.artifact_object(stored, run, commit, expected)
 }
 
 /// The artifact's bytes are the archive its receipt names.
@@ -381,16 +519,7 @@ pub fn unchanged(
     repository_id: &Value,
     run: &Run,
 ) -> Result<()> {
-    ensure!(
-        latest.get("head_sha") == Some(&json!(commit)),
-        "app CI's run changed its commit"
-    );
-    identity(latest, source_id, source, repository_id)?;
-    ensure!(
-        completed(latest)? == Some(run.clone()),
-        "app CI's attempt changed during the artifact download"
-    );
-    Ok(())
+    Lane::Main.unchanged(latest, commit, source_id, source, repository_id, run)
 }
 
 /// What the receipt read found, kept for the artifact and the proof.

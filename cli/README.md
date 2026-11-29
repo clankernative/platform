@@ -75,18 +75,23 @@ OpenTofu resource subset. See [coverage](COVERAGE.md) for outstanding integratio
 source trees, with the app in `HEAD/app/`. A push run passes no base, so every
 lane runs. Routing against a pull request's `BASE` is only a gate optimisation:
 the files that differ select its lanes by the build's own capture rules, and
-identical trees run every lane. It runs JavaScript syntax and formatting checks,
+identical trees run every lane. A change that selects the native lane runs every
+lane, so only the build is ever skipped, and a run that builds writes exactly what
+a push run of the same head writes: the receipt records nothing of the base. It
+runs JavaScript syntax and formatting checks,
 the SDK's pinned oxlint with the platform's one ESLint-recommended
 configuration ([tools/oxlint](../tools/oxlint/README.md)), Roc formatting with the
 SDK's reviewed formatter, the top-level expects of every captured app module
 (imported or not) inside its tested build and the instance's campaign at seed 42.
-It writes `app.tar.gz` and `receipt.json` only when every lane ran and the tooling
+It writes `app.tar.gz` and `receipt.json` only when it built and the tooling
 carries a qualified SDK's precompiled distribution, whose identity the receipt
 records; otherwise its report's `artifact` says why. A push run on the SDK's
 tooling image therefore always produces the artifact. The `--agent` report is
 pinned by `cli/fixtures/ci-check-report.json`. It reads no forge or network:
 in app CI's required workflow, `ci fetch` writes its trees, `ci reuse` looks for
-an earlier main run's stored result and `ci store` stores its artifact (see
+an earlier run's stored result (main's for the same `app/`, or a pull request's
+for the same whole tree) and `ci store` stores its artifact, a pull request
+run's below `pr/` (see
 [app CI](../docs/INSTANCE.md#app-ci)). A push run passes `--reuse
 DIRECTORY/reuse`: a result `ci reuse` found is verified again and written as the
 artifact (`reused`) instead of building, and a result that fails verification is

@@ -872,7 +872,7 @@ ci_checked_text = |request, report| {
 	reuse = match outcome.reuse {
 		Ok(record) => match record.reason {
 			Ok(reason) => row("Reuse", "nothing reused: ${reason}; built")
-			Err(Null) => row("Reuse", "an earlier main run's result, verified again")
+			Err(Null) => row("Reuse", "an earlier run's result, verified again")
 		}
 		Err(Null) => []
 	}
@@ -908,7 +908,9 @@ ci_checked_text = |request, report| {
 							source
 								.run
 								.to_str()
-						}, attempt ${source.attempt.to_str()} of ${source.head}, verified again; not built",
+						}, attempt ${source.attempt.to_str()} of ${source.head} (${
+							if source.lane == "pull_request" "a pull request run" else "a main run"
+						}), verified again; not built",
 					)
 					Err(Null) => []
 				}
@@ -923,9 +925,7 @@ ci_checked_text = |request, report| {
 				.concat(row("SDK", sdk))
 		}
 		Err(Null) => {
-			withheld = if outcome.artifact == "routed" {
-				"none: a routed run skipped a lane; only a run of every lane writes one"
-			} else if outcome.artifact == "no_sdk_identity" {
+			withheld = if outcome.artifact == "no_sdk_identity" {
 				"none: this tooling carries no qualified SDK distribution to record"
 			} else {
 				"none: no native lane ran"
@@ -1329,7 +1329,13 @@ checked_text = |request, path, spec| {
 			row("Required app check", names.required_check),
 			row(
 				"CI identity",
-				"pool ${names.ci_workload_identity.pool} / provider ${names.ci_workload_identity.provider}",
+				"pool ${
+					names
+						.ci_workload_identity
+						.pool
+				} / providers ${names.ci_workload_identity.provider} (main) and ${
+					names.ci_workload_identity.pull_request_provider
+				} (pull requests)",
 			),
 			row("Artifact registry", names.artifact_registry),
 			row("SDK registry", names.sdk_registry),
@@ -1451,10 +1457,12 @@ app_ci_lines : InstanceSpec.Derived -> List(Str)
 app_ci_lines = |names| match names.forge_oidc {
 	Ok(issuer) => [
 		"APP CI",
-		"  project    pool ${Output.safe(names.ci_workload_identity.pool)}, provider ${
+		"  project    pool ${Output.safe(names.ci_workload_identity.pool)}, providers ${
 			Output.safe(names.ci_workload_identity.provider)
-		}: ${Output.safe(names.ci_repository)}'s required workflow, through ${Output.safe(issuer)}",
-		"  app-edge   results bucket <project>-<id>-ci for each app's own repository",
+		} (main) and ${Output.safe(names.ci_workload_identity.pull_request_provider)} (pull requests): ${
+			Output.safe(names.ci_repository)
+		}'s required workflow, through ${Output.safe(issuer)}",
+		"  app-edge   results bucket <project>-<id>-ci for each app's own repository, pull requests only below pr/",
 		"  Plan and apply read these repositories' forge IDs on every run.",
 	]
 	Err(Null) => [

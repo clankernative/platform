@@ -1386,7 +1386,7 @@ mod tests {
         assert_eq!(result["app_namespace_prefix"], "app-");
         assert_eq!(
             result["ci_workload_identity"],
-            json!({"pool": "day2-ci", "provider": "gitea"})
+            json!({"pool": "day2-ci", "provider": "gitea", "pull_request_provider": "gitea-pr"})
         );
         assert_eq!(
             result["operators"],
@@ -1871,7 +1871,7 @@ mod tests {
             "{stdout}"
         );
         assert!(
-            stdout.contains("APP CI\n  project    pool day2-ci, provider gitea: tools/day2-ci's required workflow, through https://git-oidc.example.com\n"),
+            stdout.contains("APP CI\n  project    pool day2-ci, providers gitea (main) and gitea-pr (pull requests): tools/day2-ci's required workflow, through https://git-oidc.example.com\n"),
             "{stdout}"
         );
     }

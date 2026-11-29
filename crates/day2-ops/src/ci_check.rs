@@ -14,15 +14,21 @@
 //! identity (repository, commit, run) is not known here and is not recorded.
 //!
 //! Routing against a base tree is only a pull-request gate optimisation: it
-//! may skip lanes the change cannot affect, so a routed run that skipped a lane
-//! never writes an artifact. A push run passes no base: every lane runs and,
-//! with a qualified SDK's tooling, the artifact and its receipt are written.
-//! Identical trees run every lane, as an empty diff did. Without the SDK's
-//! precompiled tooling distribution there is no SDK identity to record, so
-//! every check still runs but no artifact or receipt is written.
+//! may skip the native build, the one expensive lane, when the change cannot
+//! affect it. A change that selects the native lane runs every lane, so a run
+//! that builds is a complete run whatever its base, and its artifact and
+//! receipt (which record nothing of the base) are what a push run of the same
+//! head writes: `ci store` keeps a pull request's in its own lane, for main's
+//! push run to reuse. A routed run that skips the build writes no artifact. A
+//! push run passes no base: every lane runs and, with a qualified SDK's
+//! tooling, the artifact and its receipt are written. Identical trees run
+//! every lane, as an empty diff did. Without the SDK's precompiled tooling
+//! distribution there is no SDK identity to record, so every check still runs
+//! but no artifact or receipt is written.
 //!
 //! A push run may name `ci reuse`'s directory (`--reuse`). When it reused an
-//! earlier main run's result, that result is verified again before any step:
+//! earlier run's result (main's or a pull request's), that result is verified
+//! again before any step:
 //! its receipt is a complete run's, written as this command writes one, for
 //! the head app's source inputs (recomputed), the request's cases, seed 42 and
 //! this tooling's own SDK distribution, and the archive is the receipt's. Then
@@ -143,7 +149,7 @@ impl Request {
             Some(reuse) => {
                 ensure!(
                     base.is_none(),
-                    "only a push run, which has no base tree, reuses an earlier main run's result"
+                    "only a push run, which has no base tree, reuses an earlier run's result"
                 );
                 Some(real_directory(reuse, "the reuse directory")?)
             }
@@ -188,15 +194,14 @@ struct Packed {
 enum Artifact {
     /// No native lane ran, so nothing was built.
     NotBuilt,
-    /// Built and checked, but a routed run skipped a lane: only a run in which
-    /// every lane ran writes an artifact.
-    Routed,
     /// Built and checked, but this tooling has no SDK identity to record.
     NoSdkIdentity,
-    /// `app.tar.gz` and `receipt.json` are in the output directory.
+    /// `app.tar.gz` and `receipt.json` are in the output directory: a run that
+    /// builds runs every lane, with or without a base.
     Written,
-    /// An earlier main run's result, verified again, is in the output
-    /// directory as `app.tar.gz` and `receipt.json`; nothing was built.
+    /// An earlier run's result (main's or a pull request's), verified again,
+    /// is in the output directory as `app.tar.gz` and `receipt.json`; nothing
+    /// was built.
     Reused,
 }
 
@@ -204,7 +209,6 @@ impl Artifact {
     fn name(self) -> &'static str {
         match self {
             Self::NotBuilt => "not_built",
-            Self::Routed => "routed",
             Self::NoSdkIdentity => "no_sdk_identity",
             Self::Written => "written",
             Self::Reused => "reused",
@@ -427,7 +431,14 @@ impl Session {
             Some(base) => Some(read_tree(base)?),
             None => None,
         };
-        let route = route(&self.head, base.as_ref());
+        let mut route = route(&self.head, base.as_ref());
+        // A run that builds checks every lane: the JavaScript checks are cheap
+        // beside the build, and a complete run's artifact and receipt do not
+        // depend on the base, so a pull request's is a push run's for the same
+        // head and main's push run can reuse it.
+        if route.lanes.native {
+            route.lanes = Lanes::ALL;
+        }
         let lanes = route.lanes;
         self.route = Some(route);
         Ok(json!({
@@ -615,8 +626,9 @@ impl Session {
     }
 
     /// Bind the build's selected artifact, then pack it as publish_artifact.pack
-    /// did, but only when every lane ran and the tooling has an SDK identity. A
-    /// reused result's verified archive is written instead, as a packed one is.
+    /// did when the tooling has an SDK identity; a run that builds ran every
+    /// lane. A reused result's verified archive is written instead, as a packed
+    /// one is.
     fn artifact(&mut self) -> Result<Value> {
         let lanes = self.lanes()?;
         ensure!(lanes.native, "the change selects no native build");
@@ -655,9 +667,8 @@ impl Session {
                 && verification.generated > 0,
             "native check does not bind this artifact/profile"
         );
-        self.artifact = if lanes != Lanes::ALL {
-            Artifact::Routed
-        } else if self.sdk.is_none() {
+        ensure!(lanes == Lanes::ALL, "a run that builds checks every lane");
+        self.artifact = if self.sdk.is_none() {
             Artifact::NoSdkIdentity
         } else {
             fs::DirBuilder::new()
@@ -739,9 +750,10 @@ impl Session {
     }
 }
 
-/// What `day2 ci check` prints: the lanes the change selected and why, what
-/// each lane checked, the app's source inputs, what became of the artifact
-/// (`not_built`, `routed`, `no_sdk_identity`, `written` or `reused`) and, once
+/// What `day2 ci check` prints: the lanes that ran (every lane once the native
+/// lane is selected) and why each changed path selected its own, what each
+/// lane checked, the app's source inputs, what became of the artifact
+/// (`not_built`, `no_sdk_identity`, `written` or `reused`) and, once
 /// written or reused, the output directory and its receipt, and `ci reuse`'s
 /// record when `--reuse` named one. cli/fixtures/ci-check-report.json pins
 /// the shape for the host and the CLI.

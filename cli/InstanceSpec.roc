@@ -114,9 +114,11 @@ InstanceSpec :: {
 		ci_repository : Str,
 		required_check : Str,
 
-		## The workload identity pool and provider app CI's store step federates through: Google STS exchanges the
-		## git-oidc token for their audience, which also needs the project's number, discovered when the workflow renders.
-		ci_workload_identity : { pool : Str, provider : Str },
+		## The workload identity pool and providers app CI's store step federates through: Google STS exchanges the
+		## git-oidc token for a provider's audience, which also needs the project's number, discovered when the workflow
+		## renders. A push run on main uses `provider`; a pull request run uses `pull_request_provider`, whose principal
+		## can create results only below `pr/`.
+		ci_workload_identity : { pool : Str, provider : Str, pull_request_provider : Str },
 
 		## The OIDC token request app CI's store step sends, before it names its repository: `<forge.oidc>/token?v=1`.
 		## None without forge.oidc: such an instance cannot render app CI's workflow yet.
@@ -176,7 +178,7 @@ InstanceSpec :: {
 			instance_repository: "${spec.org}/day2-instance",
 			ci_repository: "${spec.org}/day2-ci",
 			required_check: "${spec.org}/day2-ci: ${required_context}",
-			ci_workload_identity: { pool: "day2-ci", provider: "gitea" },
+			ci_workload_identity: { pool: "day2-ci", provider: "gitea", pull_request_provider: "gitea-pr" },
 			ci_token_request: spec.oidc.map_ok(|oidc| "${oidc}/token?v=1"),
 			artifact_registry: registry,
 			sdk_registry: "${registry}/day2",
@@ -787,7 +789,7 @@ expect match InstanceSpec.from_json(sample) {
 	Ok(spec) => {
 		names = spec.derived()
 		names.ci_token_request == Ok("https://git-oidc.example.com/token?v=1")
-			and names.ci_workload_identity == { pool: "day2-ci", provider: "gitea" }
+			and names.ci_workload_identity == { pool: "day2-ci", provider: "gitea", pull_request_provider: "gitea-pr" }
 				and names.apps.map(|bound| bound.ci_bucket) == ["exampleco-tools-go-ci", "exampleco-tools-home-ci"]
 	}
 	Err(_) => Bool.False

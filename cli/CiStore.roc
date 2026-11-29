@@ -10,7 +10,7 @@ CiStore :: [].{
 
 	## The host's report (crates/day2-ops/src/ci_store.rs `Report`). The host owns the shape;
 	## cli/fixtures/ci-store-report.json pins it for both sides. A run that stored nothing says why and names no bucket,
-	## prefix or object.
+	## prefix or object. A push run's prefix is in the main lane, a pull request run's below `pr/`.
 	Outcome : {
 		format : U64,
 		repository : Str,
@@ -31,8 +31,8 @@ CiStore :: [].{
 	request : Cli.CiRun -> Str
 	request = |run| Json.to_str({ directory: run.parts().directory.to_str() })
 
-	## A report is accepted only in format 1: a push run's stored artifact and its receipt in the bucket, or a reason and
-	## nothing.
+	## A report is accepted only in format 1: a run's stored artifact and its receipt in the bucket, in the run's lane, or
+	## a reason and nothing.
 	report : Str -> Try(Report, [InvalidReport])
 	report = |text| {
 		parsed : Try(Outcome, _)
@@ -42,9 +42,17 @@ CiStore :: [].{
 		explained = decoded.reason.is_ok() != stored
 		placed = decoded.bucket.is_ok() == stored and decoded.prefix.is_ok() == stored
 		counted = decoded.objects.len() == (if stored 2 else 0)
-		# Only main's push run is stored; a pull request run is verified, not stored.
-		pushed = !stored or decoded.event == "push"
-		if decoded.format == 1 and explained and placed and counted and pushed {
+		# A push run on main stores in the main lane, a pull request run below pr/, and every object is below the prefix.
+		pulled = decoded.event == "pull_request"
+		laned = match decoded.prefix {
+			Ok(prefix) => {
+				(decoded.event == "push" or pulled)
+					and prefix.starts_with("pr/") == pulled
+						and decoded.objects.all(|object| object.name.starts_with("${prefix}/"))
+			}
+			Err(_) => Bool.True
+		}
+		if decoded.format == 1 and explained and placed and counted and laned {
 			Ok({ outcome: decoded, text })
 		} else {
 			Err(InvalidReport)
@@ -89,5 +97,18 @@ expect match CiStore.report(golden_report) {
 expect CiStore.report(golden_report.replace_first("\"format\": 1", "\"format\": 2")).is_err()
 expect CiStore.report(golden_report.replace_first("\"reason\": null", "\"reason\": \"routed\"")).is_err()
 expect CiStore.report(golden_report.replace_first("\"stored\": true", "\"stored\": false")).is_err()
+# A pull request run stores only below pr/, and a push run never does.
 expect CiStore.report(golden_report.replace_first("\"event\": \"push\"", "\"event\": \"pull_request\"")).is_err()
+expect {
+	pulled =
+		golden_report
+			.replace_first("\"event\": \"push\"", "\"event\": \"pull_request\"")
+			.replace_each("\"5d5d", "\"pr/5d5d")
+	match CiStore.report(pulled) {
+		Ok(decoded) => decoded.outcome.prefix.map_ok(|prefix| prefix.starts_with("pr/")) == Ok(Bool.True)
+		Err(_) => Bool.False
+	}
+}
+expect CiStore.report(golden_report.replace_each("\"5d5d", "\"pr/5d5d")).is_err()
+expect CiStore.report(golden_report.replace_first("/41/2/receipt.json", "/41/1/receipt.json")).is_err()
 expect CiStore.problem("git-oidc refused the token request with HTTP 403").exit_code() == 6

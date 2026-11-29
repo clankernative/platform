@@ -14,6 +14,11 @@ use std::collections::BTreeMap;
 const PREFIX: &str = "https://git.example.com/api/v1/repos/tools/links";
 /// The commit an earlier main run checked, with the same `app/`.
 const EARLIER: &str = "4444444444444444444444444444444444444444";
+/// The head of a pull request whose run checked the same `app/`.
+const PULL_HEAD: &str = "6666666666666666666666666666666666666666";
+/// The git tree of this run's head commit, and of a pull request head that
+/// was up to date with main when it merged.
+const TREE: &str = "7777777777777777777777777777777777777777";
 const STARTED: &str = "2026-11-25T18:00:00Z";
 const COMPLETED: &str = "2026-11-25T18:20:00Z";
 const CREATED: &str = "2026-11-25T18:15:00.250Z";
@@ -21,10 +26,20 @@ const GOLDEN_REPORT: &str = include_str!("../../../../cli/fixtures/ci-reuse-repo
 /// The fetched head's `app/App.roc`, which an earlier commit with the same
 /// `app/` also has.
 const APP: &[u8] = b"App :: [].{}\n";
-/// A stored attempt's custody steps, in the recipe's order.
+/// A main stored attempt's custody steps, in the recipe's order.
 const CUSTODY: [&str; 6] = [
     "candidate",
     "source",
+    "receipt",
+    "artifact",
+    "download",
+    "attempt",
+];
+/// A pull request stored attempt's: the tree after the source.
+const PULLED: [&str; 7] = [
+    "candidate",
+    "source",
+    "tree",
     "receipt",
     "artifact",
     "download",
@@ -59,6 +74,25 @@ fn record(id: u64, attempt: u64, head: &str, status: &str) -> Value {
         "started_at": STARTED, "completed_at": COMPLETED})
 }
 
+/// The forge's record of app CI's run `id` for pull request 9, whose head is
+/// `head`, as Gitea reports a scoped pull request run: its ref in `path` and
+/// no branch.
+fn pull_record(id: u64, attempt: u64, head: &str, status: &str) -> Value {
+    let mut value = record(id, attempt, head, status);
+    value["event"] = json!("pull_request");
+    value["head_branch"] = json!("");
+    value["path"] = json!("verification.yml@refs/pull/9/head");
+    value
+}
+
+/// The commit a stored attempt's run checked, by lane.
+fn checked_head(lane: Lane) -> &'static str {
+    match lane {
+        Lane::Main => EARLIER,
+        Lane::PullRequest => PULL_HEAD,
+    }
+}
+
 /// The forge's archive of a commit whose `app/App.roc` is `app`, as Gitea
 /// writes one: everything below one root directory.
 fn forge_archive(app: &[u8]) -> Vec<u8> {
@@ -74,12 +108,38 @@ fn archive_url(commit: &str) -> String {
     format!("{PREFIX}/archive/{commit}.tar.gz")
 }
 
-fn metadata(run: u64, attempt: u64, head: &str) -> BTreeMap<String, String> {
+/// The forge's record of one commit, without stats, verification or files.
+fn commit_url(commit: &str) -> String {
+    format!("{PREFIX}/git/commits/{commit}?stat=false&verification=false&files=false")
+}
+
+/// Gitea's record of `commit` whose git tree is `tree`, as `GET
+/// /git/commits/<sha>` writes one with `stat`, `verification` and `files`
+/// off.
+fn commit_record(commit: &str, tree: &str) -> Value {
+    json!({"url": format!("{PREFIX}/git/commits/{commit}"), "sha": commit,
+        "created": "2026-11-25T17:50:00Z",
+        "html_url": format!("https://git.example.com/tools/links/commit/{commit}"),
+        "commit": {"url": format!("{PREFIX}/git/commits/{commit}"),
+            "author": {"name": "Ada", "email": "ada@example.com", "date": "2026-11-25T17:50:00Z"},
+            "committer": {"name": "Ada", "email": "ada@example.com", "date": "2026-11-25T17:50:00Z"},
+            "message": "Change the app\n",
+            "tree": {"url": format!("{PREFIX}/git/trees/{tree}"), "sha": tree,
+                "created": "2026-11-25T17:50:00Z"},
+            "verification": null},
+        "author": null, "committer": null,
+        "parents": [{"url": format!("{PREFIX}/git/commits/{}", "8".repeat(40)),
+            "sha": "8".repeat(40), "created": "2026-11-25T17:40:00Z"}],
+        "files": null, "stats": null})
+}
+
+/// The metadata `ci store` writes for a run of `lane`.
+fn metadata(lane: Lane, run: u64, attempt: u64, head: &str) -> BTreeMap<String, String> {
     [
         ("run", run.to_string()),
         ("attempt", attempt.to_string()),
         ("head", head.to_owned()),
-        ("event", "push".to_owned()),
+        ("event", lane.event().to_owned()),
         ("workflow_commit", WORKFLOW.to_owned()),
     ]
     .map(|(key, value)| (key.to_owned(), value))
@@ -152,6 +212,10 @@ impl Run {
             vec![ok(record(41, 2, HEAD, "in_progress"))],
         );
         fake.route(&archive_url(EARLIER), vec![bytes(forge_archive(APP))]);
+        fake.route(&archive_url(PULL_HEAD), vec![bytes(forge_archive(APP))]);
+        for commit in [HEAD, PULL_HEAD] {
+            fake.route(&commit_url(commit), vec![ok(commit_record(commit, TREE))]);
+        }
         Self {
             servers: Servers::start(),
             fake,
@@ -172,23 +236,37 @@ impl Run {
         format!("{}/{}-6/", "5d".repeat(32), &self.inputs["sha256:".len()..])
     }
 
-    /// Store an attempt's objects as `ci store` wrote them, and the forge's
-    /// record of its run, of the commit `EARLIER`.
+    /// Store an attempt's objects as a main push run's `ci store` wrote them,
+    /// and the forge's record of its run, of the commit `EARLIER`.
     fn stored(&self, run: u64, attempt: u64) {
-        self.store_with(
+        self.stored_in(Lane::Main, run, attempt);
+    }
+
+    /// As [`Run::stored`], in `lane`: a pull request run's below `pr/`, of
+    /// the commit `PULL_HEAD`.
+    fn stored_in(&self, lane: Lane, run: u64, attempt: u64) {
+        self.store_in(
+            lane,
             run,
             attempt,
             &receipt(&self.inputs, &artifact()),
             artifact(),
         );
-        self.fake.route(
-            &format!("{PREFIX}/actions/runs/{run}"),
-            vec![ok(record(run, attempt, EARLIER, "completed"))],
-        );
+        let head = checked_head(lane);
+        let value = match lane {
+            Lane::Main => record(run, attempt, head, "completed"),
+            Lane::PullRequest => pull_record(run, attempt, head, "completed"),
+        };
+        self.fake
+            .route(&format!("{PREFIX}/actions/runs/{run}"), vec![ok(value)]);
     }
 
     fn store_with(&self, run: u64, attempt: u64, receipt: &Receipt, archive: Vec<u8>) {
-        let prefix = format!("{}{run}/{attempt}/", self.key());
+        self.store_in(Lane::Main, run, attempt, receipt, archive);
+    }
+
+    fn store_in(&self, lane: Lane, run: u64, attempt: u64, receipt: &Receipt, archive: Vec<u8>) {
+        let prefix = format!("{}{}{run}/{attempt}/", lane.prefix(), self.key());
         let put = |name: String, bytes: Vec<u8>, generation: &str| {
             self.fake.0.borrow_mut().stored.insert(
                 (BUCKET_NAME.to_owned(), name),
@@ -197,7 +275,7 @@ impl Run {
                         generation: generation.into(),
                         size: bytes.len() as u64,
                         time_created: CREATED.into(),
-                        metadata: metadata(run, attempt, EARLIER),
+                        metadata: metadata(lane, run, attempt, checked_head(lane)),
                     },
                     bytes,
                 ),
@@ -217,7 +295,18 @@ impl Run {
 
     /// Change one stored object's projected metadata.
     fn restore(&self, run: u64, attempt: u64, file: &str, change: impl FnOnce(&mut Stored)) {
-        let name = format!("{}{run}/{attempt}/{file}", self.key());
+        self.restore_in(Lane::Main, run, attempt, file, change);
+    }
+
+    fn restore_in(
+        &self,
+        lane: Lane,
+        run: u64,
+        attempt: u64,
+        file: &str,
+        change: impl FnOnce(&mut Stored),
+    ) {
+        let name = format!("{}{}{run}/{attempt}/{file}", lane.prefix(), self.key());
         let mut world = self.fake.0.borrow_mut();
         let (stored, _) = world
             .stored
@@ -305,9 +394,14 @@ impl Run {
                 if listed["missed"] == true {
                     break 'lookup;
                 }
-                for _ in listed["candidates"].as_array().unwrap() {
+                for candidate in listed["candidates"].as_array().unwrap() {
                     let mut refused = false;
-                    for name in CUSTODY {
+                    let steps: &[&str] = if candidate["lane"] == "pull_request" {
+                        &PULLED
+                    } else {
+                        &CUSTODY
+                    };
+                    for name in steps.iter().copied() {
                         let custody = step(&mut session, name)?;
                         if custody["missed"] == true {
                             break 'lookup;
@@ -461,7 +555,7 @@ fn an_earlier_main_runs_result_bound_to_its_own_commit_is_reused() -> Result<()>
             ("exchange".to_owned(), json!({"missed": false})),
             (
                 "list".to_owned(),
-                json!({"missed": false, "candidates": [{"run": 40, "attempt": 1}]})
+                json!({"missed": false, "candidates": [{"lane": "main", "run": 40, "attempt": 1}]})
             ),
         ]
         .into_iter()
@@ -473,6 +567,7 @@ fn an_earlier_main_runs_result_bound_to_its_own_commit_is_reused() -> Result<()>
     assert_eq!(
         source,
         Source {
+            lane: Lane::Main,
             run: 40,
             attempt: 1,
             head: EARLIER.into(),
@@ -546,10 +641,14 @@ fn an_earlier_main_runs_result_bound_to_its_own_commit_is_reused() -> Result<()>
         exchange["scope"],
         "https://www.googleapis.com/auth/devstorage.read_only"
     );
-    // The key, listed once; each object read at its described generation.
+    // The key, listed once in each lane, main's first; each object read at
+    // its described generation.
     assert_eq!(
         run.fake.0.borrow().lists,
-        [(BUCKET_NAME.to_owned(), key.clone(), None)]
+        [
+            (BUCKET_NAME.to_owned(), key.clone(), None),
+            (BUCKET_NAME.to_owned(), format!("pr/{key}"), None)
+        ]
     );
     assert_eq!(
         run.fake.0.borrow().reads,
@@ -572,6 +671,481 @@ fn an_earlier_main_runs_result_bound_to_its_own_commit_is_reused() -> Result<()>
             ),
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_runs_result_bound_to_its_own_head_is_reused() -> Result<()> {
+    let run = Run::new("push");
+    run.stored_in(Lane::PullRequest, 38, 1);
+    let (report, replies) = run.reuse()?;
+    assert_eq!(
+        replies[3],
+        (
+            "list".to_owned(),
+            json!({"missed": false, "candidates": [{"lane": "pull_request", "run": 38, "attempt": 1}]})
+        )
+    );
+    let key = run.key();
+    let source = report.source.clone().context("source")?;
+    assert_eq!(
+        source,
+        Source {
+            lane: Lane::PullRequest,
+            run: 38,
+            attempt: 1,
+            head: PULL_HEAD.into(),
+            workflow_commit: WORKFLOW.into(),
+            started_at: STARTED.into(),
+            completed_at: COMPLETED.into(),
+            bucket: BUCKET_NAME.into(),
+            receipt: Object {
+                name: format!("pr/{key}38/1/receipt.json"),
+                generation: "1700000000000002".into(),
+                time_created: CREATED.into(),
+            },
+            artifact: Object {
+                name: format!("pr/{key}38/1/artifact.tar.gz"),
+                generation: "1700000000000001".into(),
+                time_created: CREATED.into(),
+            },
+        }
+    );
+    assert_eq!(
+        report.tried,
+        [Tried {
+            lane: Lane::PullRequest,
+            run: 38,
+            attempt: 1,
+            accepted: true,
+            reason: None,
+        }]
+    );
+    assert_eq!(
+        (report.listed, report.key.as_deref()),
+        (1, Some(key.as_str()))
+    );
+    // The forge binds it: the pull request run's record, the archive of its
+    // own head, this run's head commit and its head commit, whose trees are
+    // the same, the record again. All with the job token.
+    assert_eq!(
+        run.fake.calls(),
+        [
+            (format!("{PREFIX}/actions/runs/41"), true),
+            (format!("{PREFIX}/actions/runs/38"), true),
+            (archive_url(PULL_HEAD), true),
+            (commit_url(HEAD), true),
+            (commit_url(PULL_HEAD), true),
+            (format!("{PREFIX}/actions/runs/38"), true),
+        ]
+    );
+    // The stored bytes, and the record, which names the lane.
+    let output = run.ci().join(REUSE);
+    assert_eq!(fs::read(output.join(ARCHIVE))?, artifact());
+    assert_eq!(
+        fs::read(output.join(RECEIPT))?,
+        receipt(&run.inputs, &artifact()).bytes()?
+    );
+    assert_eq!(Record::read(&output)?.source, Some(source));
+    Ok(())
+}
+
+#[test]
+fn the_main_lanes_results_are_tried_before_the_pull_request_lanes() -> Result<()> {
+    // A main result and a newer pull request result: main's is reused.
+    let run = Run::new("push");
+    run.stored(30, 1);
+    run.stored_in(Lane::PullRequest, 50, 1);
+    run.stored_in(Lane::PullRequest, 20, 1);
+    let (report, replies) = run.reuse()?;
+    assert_eq!(
+        replies[3].1["candidates"],
+        json!([
+            {"lane": "main", "run": 30, "attempt": 1},
+            {"lane": "pull_request", "run": 50, "attempt": 1},
+            {"lane": "pull_request", "run": 20, "attempt": 1},
+        ])
+    );
+    let tried = |report: &Report| {
+        report
+            .tried
+            .iter()
+            .map(|tried| (tried.lane, tried.run, tried.accepted))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tried(&report), [(Lane::Main, 30, true)]);
+    assert_eq!(report.listed, 3);
+    // Once the main lane's are refused, the pull request lane's are tried,
+    // newest first.
+    let run = Run::new("push");
+    run.stored(30, 1);
+    run.restore(30, 1, "receipt.json", |stored| {
+        stored.time_created = "2026-11-25T19:00:00Z".into();
+    });
+    run.stored_in(Lane::PullRequest, 50, 1);
+    run.stored_in(Lane::PullRequest, 20, 1);
+    let (report, _) = run.reuse()?;
+    assert_eq!(
+        tried(&report),
+        [(Lane::Main, 30, false), (Lane::PullRequest, 50, true)]
+    );
+    assert_eq!(
+        report.source.map(|source| (source.lane, source.run)),
+        Some((Lane::PullRequest, 50))
+    );
+    // The cap counts both lanes: six main results, then the two newest pull
+    // request results, are tried. A pull request object claiming a push is
+    // refused like any other.
+    let run = Run::new("push");
+    for id in 1..=6 {
+        run.stored(id, 1);
+        run.restore(id, 1, "receipt.json", |stored| {
+            stored
+                .metadata
+                .insert("event".into(), "pull_request".into());
+        });
+    }
+    for id in 11..=14 {
+        run.stored_in(Lane::PullRequest, id, 1);
+        run.restore_in(Lane::PullRequest, id, 1, "receipt.json", |stored| {
+            stored.metadata.insert("event".into(), "push".into());
+        });
+    }
+    let report = run.missed();
+    assert_eq!(
+        report
+            .tried
+            .iter()
+            .map(|tried| (tried.lane, tried.run))
+            .collect::<Vec<_>>(),
+        [6, 5, 4, 3, 2, 1]
+            .map(|id| (Lane::Main, id))
+            .into_iter()
+            .chain([(Lane::PullRequest, 14), (Lane::PullRequest, 13)])
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        report.tried.iter().all(|tried| tried
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("does not carry this run's metadata"))),
+        "{report:?}"
+    );
+    assert_eq!(report.listed, 10);
+    // The page cap counts both lanes: one name a page, the main lane's two
+    // names leave too few pages for the pull request lane's eighteen.
+    let run = Run::new("push");
+    run.stored(40, 1);
+    for id in 1..=9 {
+        run.stored_in(Lane::PullRequest, id, 1);
+    }
+    run.fake.0.borrow_mut().page = Some(1);
+    let report = run.missed();
+    assert!(
+        report
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("more than 10 pages of results in its two lanes")),
+        "{report:?}"
+    );
+    assert!(report.tried.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_pull_request_result_passes_every_custody_check_for_a_pull_request_run() {
+    type Change = Box<dyn Fn(&mut Run)>;
+    let forge = |change: fn(&mut Value)| -> Change {
+        Box::new(move |run: &mut Run| {
+            let mut value = pull_record(38, 1, PULL_HEAD, "completed");
+            change(&mut value);
+            run.fake
+                .route(&format!("{PREFIX}/actions/runs/38"), vec![ok(value)]);
+        })
+    };
+    let identity = "not app CI's scoped verification run of a pull request";
+    let cases: Vec<(&str, Change, &str)> = vec![
+        // A push run's result planted below pr/, or a run of another ref.
+        (
+            "a push run",
+            Box::new(|run: &mut Run| {
+                run.fake.route(
+                    &format!("{PREFIX}/actions/runs/38"),
+                    vec![ok(record(38, 1, PULL_HEAD, "completed"))],
+                )
+            }),
+            identity,
+        ),
+        (
+            "another event",
+            forge(|run| run["event"] = json!("pull_request_target")),
+            identity,
+        ),
+        (
+            "a branch ref",
+            forge(|run| run["path"] = json!("verification.yml@refs/heads/feature")),
+            identity,
+        ),
+        (
+            "a merge ref",
+            forge(|run| run["path"] = json!("verification.yml@refs/pull/9/merge")),
+            identity,
+        ),
+        (
+            "pull request 0",
+            forge(|run| run["path"] = json!("verification.yml@refs/pull/0/head")),
+            identity,
+        ),
+        (
+            "another workflow",
+            forge(|run| run["path"] = json!("other.yml@refs/pull/9/head")),
+            identity,
+        ),
+        (
+            "a branch",
+            forge(|run| run["head_branch"] = json!("feature")),
+            identity,
+        ),
+        (
+            "not scoped",
+            forge(|run| run["is_scoped"] = json!(false)),
+            identity,
+        ),
+        (
+            "another repository",
+            forge(|run| run["repository"]["id"] = json!(18)),
+            identity,
+        ),
+        (
+            "another day2-ci workflow commit",
+            forge(|run| run["workflow_commit_sha"] = json!("e".repeat(40))),
+            "app CI ran it from another <org>/day2-ci workflow commit than this run's",
+        ),
+        (
+            "not successful",
+            forge(|run| run["conclusion"] = json!("failure")),
+            "did not succeed",
+        ),
+        (
+            "attempt not current",
+            forge(|run| run["run_attempt"] = json!(2)),
+            "the stored attempt 1 is not the run's current attempt 2",
+        ),
+        // The source binding: its head's app/ is not this run's.
+        (
+            "its head's app/ has other source inputs",
+            Box::new(|run: &mut Run| {
+                run.fake.route(
+                    &archive_url(PULL_HEAD),
+                    vec![bytes(forge_archive(b"App :: [].{ planted = 1 }\n"))],
+                )
+            }),
+            "has other app/ source inputs than this run's",
+        ),
+        (
+            "a main event in the metadata",
+            Box::new(|run: &mut Run| {
+                run.restore_in(Lane::PullRequest, 38, 1, "artifact.tar.gz", |stored| {
+                    stored.metadata.insert("event".into(), "push".into());
+                })
+            }),
+            "artifact.tar.gz does not carry this run's metadata",
+        ),
+        (
+            "a receipt created after the attempt",
+            Box::new(|run: &mut Run| {
+                run.restore_in(Lane::PullRequest, 38, 1, "receipt.json", |stored| {
+                    stored.time_created = "2026-11-25T18:20:01Z".into();
+                })
+            }),
+            "receipt.json was not created during the run's attempt",
+        ),
+        (
+            "a rerun during the download",
+            Box::new(|run: &mut Run| {
+                run.fake.route(
+                    &format!("{PREFIX}/actions/runs/38"),
+                    vec![
+                        ok(pull_record(38, 1, PULL_HEAD, "completed")),
+                        ok(pull_record(38, 2, PULL_HEAD, "in_progress")),
+                    ],
+                );
+            }),
+            "app CI's attempt changed during the artifact download",
+        ),
+    ];
+    for (what, change, expected) in cases {
+        let mut run = Run::new("push");
+        run.stored_in(Lane::PullRequest, 38, 1);
+        change(&mut run);
+        let reason = run.refused();
+        assert!(reason.contains(expected), "{what}: {reason}");
+        assert!(!run.ci().join(REUSE).join(ARCHIVE).exists(), "{what}");
+    }
+    // A pull request run's result stored in the main lane is never main's.
+    let run = Run::new("push");
+    run.stored(40, 1);
+    run.fake.route(
+        &format!("{PREFIX}/actions/runs/40"),
+        vec![ok(pull_record(40, 1, EARLIER, "completed"))],
+    );
+    assert!(
+        run.refused()
+            .contains("not app CI's scoped verification run of a push to main")
+    );
+}
+
+#[test]
+fn a_pull_request_result_needs_this_runs_exact_head_tree() -> Result<()> {
+    let tree_calls = |run: &Run| {
+        run.fake
+            .calls()
+            .into_iter()
+            .map(|(url, _)| url)
+            .filter(|url| url.contains("/git/commits/"))
+            .collect::<Vec<_>>()
+    };
+    // The same app/ but another tree, as a pull request that was not up to
+    // date with main when it merged: a miss, before any of its objects is
+    // read.
+    let run = Run::new("push");
+    run.stored_in(Lane::PullRequest, 38, 1);
+    run.fake.route(
+        &commit_url(PULL_HEAD),
+        vec![ok(commit_record(PULL_HEAD, &"9".repeat(40)))],
+    );
+    let report = run.missed();
+    let reason = report.tried[0].reason.clone().unwrap_or_default();
+    assert!(
+        reason.starts_with("its head's tree is not this run's head tree"),
+        "{reason}"
+    );
+    assert!(
+        report
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("custody refused every stored result tried")),
+        "{report:?}"
+    );
+    assert!(run.fake.0.borrow().reads.is_empty());
+    // A record of the head commit that names no tree, or is another commit's,
+    // refuses the attempt too.
+    type Edit = fn(&mut Value);
+    let cases: [(&str, Edit); 8] = [
+        ("no tree", |record| {
+            record["commit"].as_object_mut().unwrap().remove("tree");
+        }),
+        ("no tree sha", |record| {
+            record["commit"]["tree"]["sha"] = Value::Null
+        }),
+        ("a short tree", |record| {
+            record["commit"]["tree"]["sha"] = json!("7777")
+        }),
+        ("an uppercase tree", |record| {
+            record["commit"]["tree"]["sha"] = json!("A".repeat(40))
+        }),
+        ("a zero tree", |record| {
+            record["commit"]["tree"]["sha"] = json!("0".repeat(40))
+        }),
+        ("a numeric tree", |record| {
+            record["commit"]["tree"]["sha"] = json!(7)
+        }),
+        ("no commit", |record| {
+            record.as_object_mut().unwrap().remove("commit");
+        }),
+        ("another commit's record", |record| {
+            record["sha"] = json!(EARLIER)
+        }),
+    ];
+    for (what, change) in cases {
+        let run = Run::new("push");
+        run.stored_in(Lane::PullRequest, 38, 1);
+        let mut record = commit_record(PULL_HEAD, TREE);
+        change(&mut record);
+        run.fake.route(&commit_url(PULL_HEAD), vec![ok(record)]);
+        let reason = run.refused();
+        assert!(
+            reason.contains(&format!(
+                "the forge's record of commit {PULL_HEAD} names no tree"
+            )) || reason.contains(&format!(
+                "the forge answered for another commit than {PULL_HEAD}"
+            )),
+            "{what}: {reason}"
+        );
+    }
+    // A head commit the forge no longer has refuses only that attempt.
+    let run = Run::new("push");
+    run.stored_in(Lane::PullRequest, 38, 1);
+    run.fake.route(&commit_url(PULL_HEAD), vec![status(404)]);
+    assert_eq!(run.refused(), "source_http_404");
+    // This run's own tree is read once: two pull request attempts, the first
+    // refused after its tree, the second reused.
+    let run = Run::new("push");
+    run.stored_in(Lane::PullRequest, 38, 1);
+    run.stored_in(Lane::PullRequest, 37, 1);
+    run.restore_in(Lane::PullRequest, 38, 1, "receipt.json", |stored| {
+        stored.time_created = "2026-11-25T19:00:00Z".into();
+    });
+    let (report, _) = run.reuse()?;
+    assert_eq!(report.source.map(|source| source.run), Some(37));
+    assert_eq!(
+        tree_calls(&run),
+        [
+            commit_url(HEAD),
+            commit_url(PULL_HEAD),
+            commit_url(PULL_HEAD)
+        ]
+    );
+    // The main lane makes no tree call, and has no tree step.
+    let run = Run::new("push");
+    run.stored(40, 1);
+    let (report, _) = run.reuse()?;
+    assert!(report.reused);
+    assert!(tree_calls(&run).is_empty());
+    let run = Run::new("push");
+    run.stored(40, 1);
+    let mut session = run.session()?;
+    for name in ["run", "mint", "exchange", "list", "candidate", "source"] {
+        session.step(name)?;
+    }
+    assert!(session.step("tree").is_err(), "no tree for main");
+    session.step("receipt")?;
+    // A pull request attempt cannot skip its tree.
+    let run = Run::new("push");
+    run.stored_in(Lane::PullRequest, 38, 1);
+    let mut session = run.session()?;
+    for name in ["run", "mint", "exchange", "list", "candidate", "source"] {
+        session.step(name)?;
+    }
+    assert!(session.step("receipt").is_err(), "the tree first");
+    assert_eq!(
+        session.step("tree")?,
+        json!({"missed": false, "refused": false})
+    );
+    // This run's own head commit read transiently is a miss; refused
+    // outright, or naming no tree, it is misconfiguration, as this run's own
+    // record is.
+    let run = Run::new("push");
+    run.stored_in(Lane::PullRequest, 38, 1);
+    run.fake.route(&commit_url(HEAD), vec![status(503)]);
+    let reason = run.missed().reason.unwrap_or_default();
+    assert!(
+        reason.contains("a forge read did not succeed within 120s"),
+        "{reason}"
+    );
+    for (what, response) in [
+        ("refused", status(404)),
+        ("naming no tree", ok(json!({"sha": HEAD, "commit": {}}))),
+    ] {
+        let run = Run::new("push");
+        run.stored_in(Lane::PullRequest, 38, 1);
+        run.fake.route(&commit_url(HEAD), vec![response]);
+        let error = run.failed();
+        assert!(
+            error.contains("ci reuse could not read this run's own head commit's tree"),
+            "{what}: {error}"
+        );
+    }
     Ok(())
 }
 
@@ -1344,6 +1918,7 @@ fn only_this_runs_directory_and_record_are_accepted() -> Result<()> {
 #[test]
 fn a_record_is_exact() {
     let source = || Source {
+        lane: Lane::Main,
         run: 40,
         attempt: 1,
         head: EARLIER.into(),
@@ -1376,7 +1951,27 @@ fn a_record_is_exact() {
         source: None,
     };
     assert!(miss.validate().is_ok());
+    // A pull request run's result names its objects below pr/.
+    let pulled = |lane: Lane, prefix: &str| Record {
+        source: Some(Source {
+            lane,
+            receipt: Object {
+                name: format!("{prefix}{}", source().receipt.name),
+                ..source().receipt
+            },
+            artifact: Object {
+                name: format!("{prefix}{}", source().artifact.name),
+                ..source().artifact
+            },
+            ..source()
+        }),
+        ..hit.clone()
+    };
+    assert!(pulled(Lane::PullRequest, "pr/").validate().is_ok());
     for record in [
+        // A lane that is not its objects'.
+        pulled(Lane::PullRequest, ""),
+        pulled(Lane::Main, "pr/"),
         Record {
             format: 2,
             ..hit.clone()
@@ -1435,12 +2030,14 @@ fn the_report_shape_is_pinned_for_the_cli() -> Result<()> {
         listed: 2,
         tried: vec![
             Tried {
+                lane: Lane::Main,
                 run: 40,
                 attempt: 2,
                 accepted: false,
                 reason: Some("the stored attempt 2 is not the run's current attempt 3".into()),
             },
             Tried {
+                lane: Lane::PullRequest,
                 run: 39,
                 attempt: 1,
                 accepted: true,
@@ -1448,20 +2045,21 @@ fn the_report_shape_is_pinned_for_the_cli() -> Result<()> {
             },
         ],
         source: Some(Source {
+            lane: Lane::PullRequest,
             run: 39,
             attempt: 1,
-            head: EARLIER.into(),
+            head: PULL_HEAD.into(),
             workflow_commit: WORKFLOW.into(),
             started_at: STARTED.into(),
             completed_at: COMPLETED.into(),
             bucket: BUCKET_NAME.into(),
             receipt: Object {
-                name: format!("{key}39/1/receipt.json"),
+                name: format!("pr/{key}39/1/receipt.json"),
                 generation: "1700000000000002".into(),
                 time_created: CREATED.into(),
             },
             artifact: Object {
-                name: format!("{key}39/1/artifact.tar.gz"),
+                name: format!("pr/{key}39/1/artifact.tar.gz"),
                 generation: "1700000000000001".into(),
                 time_created: CREATED.into(),
             },
@@ -1478,11 +2076,18 @@ fn the_report_shape_is_pinned_for_the_cli() -> Result<()> {
 
 #[test]
 fn a_reused_result_is_stored_as_this_runs_own_and_a_deploy_accepts_it() -> Result<()> {
-    // ci reuse finds run 40's result for the same app/.
+    for lane in LANE_ORDER {
+        reused_and_stored_as_this_runs_own(lane)?;
+    }
+    Ok(())
+}
+
+fn reused_and_stored_as_this_runs_own(lane: Lane) -> Result<()> {
+    // ci reuse finds run 40's result for the same app/, in `lane`.
     let run = Run::new("push");
-    run.stored(40, 1);
+    run.stored_in(lane, 40, 1);
     let (report, _) = run.reuse()?;
-    assert!(report.reused);
+    assert_eq!(report.source.as_ref().map(|source| source.lane), Some(lane));
     // ci check verifies it again on the same SDK tooling and writes OUTPUT.
     let work = tempfile::tempdir()?;
     let request = work.path().join("check.json");
@@ -1501,7 +2106,8 @@ fn a_reused_result_is_stored_as_this_runs_own_and_a_deploy_accepts_it() -> Resul
         crate::ci_check::tests::reusing(&request, &work.path().join("platform"), sdk)?;
     assert_eq!(checked.step("artifact")?["artifact"], "reused");
     checked.step("result")?;
-    // ci store stores OUTPUT as run 41's own entry, with run 41's metadata.
+    // ci store stores OUTPUT as run 41's own entry in the main lane, with run
+    // 41's metadata and nothing more, whichever lane it was reused from.
     let servers = Servers::start();
     let store_variables = {
         let mut variables = run.variables();
@@ -1565,12 +2171,17 @@ fn a_reused_result_is_stored_as_this_runs_own_and_a_deploy_accepts_it() -> Resul
         metadata: serde_json::from_value(resource["metadata"].clone()).unwrap(),
     };
     let (artifact_upload, receipt_upload) = (&uploads[0], &uploads[1]);
-    assert!(
-        receipt_upload.0["name"]
-            .as_str()
-            .unwrap()
-            .ends_with("/41/2/receipt.json")
+    assert_eq!(
+        receipt_upload.0["name"],
+        format!("{}41/2/receipt.json", run.key())
     );
+    for (upload, _) in &uploads {
+        assert_eq!(
+            upload["metadata"],
+            json!({"run": "41", "attempt": "2", "head": HEAD, "event": "push",
+                "workflow_commit": WORKFLOW})
+        );
+    }
     app_ci::receipt_object(&as_stored(receipt_upload), &this, HEAD)?;
     let checked = app_ci::decoded_receipt(&receipt_upload.1)?;
     app_ci::binds(

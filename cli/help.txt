@@ -185,11 +185,13 @@ COMMANDS
                   .gitea/scoped_workflows/verification.yml: workflow day2,
                   job verification, on pull requests and pushes to main, for
                   the app repositories of an inline map (tooling image,
-                  cases, CI bucket, provider audience, SDK and its tooling
-                  distribution), running ci fetch, ci reuse, ci check and
-                  ci store; reuse and store request their OIDC token from
-                  forge.oidc, without which it refuses to render. A push
-                  run's check names ci reuse's directory with --reuse.
+                  cases, CI bucket, provider audience by event, SDK and its
+                  tooling distribution), running ci fetch, ci reuse, ci
+                  check and ci store; reuse and store request their OIDC
+                  token from forge.oidc, without which it refuses to
+                  render, for the push provider's audience on a push and the
+                  pull request provider's on a pull request. A push run's
+                  check names ci reuse's directory with --reuse.
                   Reads the project's number with gcloud and each app's
                   tooling image and distribution from its selected SDK
                   release through the release cache.
@@ -197,7 +199,9 @@ COMMANDS
                   app is in app/. A push run passes no <base>: every lane
                   runs. A pull request may pass its <base> tree as a gate
                   optimisation: then only the lanes the differing files
-                  select run, and identical trees run every lane. Native:
+                  select run, identical trees run every lane, and a change
+                  that selects native runs every lane, so only the build is
+                  ever skipped. Native:
                   a path the build captures or refuses, any .roc file, a
                   mode change or link anywhere, or an addition or removal
                   where the build walks. Extension: app/.chrome-extension/.
@@ -215,11 +219,13 @@ COMMANDS
                   names (day2.json's, rendered into the workflow: null
                   or its ID, CRX filename and update URL), as instance
                   extension verify does. app.tar.gz and receipt.json go to
-                  <new directory> only when every lane ran and the tooling
-                  is a qualified SDK's (its precompiled distribution names
-                  it); the report says why otherwise. A push run may name
+                  <new directory> only when it built and the tooling is a
+                  qualified SDK's (its precompiled distribution names it);
+                  the report says why otherwise. With or without a <base>,
+                  they are what a push run of the same head writes. A push
+                  run may name
                   ci reuse's directory with --reuse (never with a <base>):
-                  when it reused an earlier main run's result, that result
+                  when it reused an earlier run's result, that result
                   is verified again first (source inputs recomputed,
                   <cases>, seed 42, this tooling's SDK distribution, the
                   archive's bytes), the JavaScript, format and extension
@@ -250,21 +256,27 @@ COMMANDS
                   reaches no service. For main's push run, look under
                   gs://<DAY2_CI_BUCKET>/<sdk>/<source inputs>-<cases>/ (the
                   fetched head app's source inputs) for a result an earlier
-                  push run on main stored, newest run first, at most 8, and
-                  accept the first whose custody holds, step by step: the
-                  forge's record of that run, read with GITHUB_TOKEN (a
-                  scoped push run of <org>/day2-ci's verification.yml on
-                  main whose current, successful attempt is the stored
+                  push run on main stored, then under the same key below
+                  pr/ for one a pull request run stored, each newest run
+                  first, at most 8 in all, and accept the first whose
+                  custody holds, step by step: the forge's record of that
+                  run, read with GITHUB_TOKEN (a scoped run of
+                  <org>/day2-ci's verification.yml, a push on main or a
+                  pull request as its lane says, of this run's workflow
+                  commit, whose current, successful attempt is the stored
                   one); the forge's archive of that run's commit, whose
-                  app/ must have these source inputs; both objects carrying
+                  app/ must have these source inputs; for a pull request
+                  run, its head commit's git tree, which must be the head
+                  commit's tree of this run; both objects carrying
                   its metadata and created during that attempt; a receipt
                   for these inputs, <cases>, seed 42 and
                   DAY2_CI_DISTRIBUTION; the receipt's archive; the same
                   attempt again. Reads with a read-only token from git-oidc
                   and Google STS, as ci store mints one, every request
                   bounded by the lookup's 300 s deadline. Write
-                  <directory>/reuse/: reuse.json, the source or why nothing
-                  was reused, and the reused app.tar.gz and receipt.json.
+                  <directory>/reuse/: reuse.json, the source and its lane or
+                  why nothing was reused, and the reused app.tar.gz and
+                  receipt.json.
                   Absence, every attempt refused, a read that stays
                   transient, the deadline or a refused mint or exchange is
                   reported and succeeds, so check builds as always. Exits
@@ -281,16 +293,17 @@ COMMANDS
                   a storage-only access token, and upload artifact.tar.gz,
                   then receipt.json last, create-only, to
                   gs://<DAY2_CI_BUCKET>/<sdk>/<source inputs>-<cases>/<run>/
-                  <attempt>/, each with the run as object metadata. The
+                  <attempt>/ for a push run on main, or below pr/ for a pull
+                  request run, each with the run as object metadata. The
                   token request, bucket, provider audience
-                  (DAY2_CI_AUDIENCE), SDK release (DAY2_CI_SDK) and its
-                  tooling distribution (DAY2_CI_DISTRIBUTION) come from the
+                  (DAY2_CI_AUDIENCE: the pull request provider's for a pull
+                  request run), SDK release (DAY2_CI_SDK) and its tooling
+                  distribution (DAY2_CI_DISTRIBUTION) come from the
                   rendered workflow; the receipt must name that distribution
-                  and the fetched head app's source inputs.
-                  Only main's push run is stored: a pull request run is
-                  verified, not stored, and reaches no service; a push run
-                  must store. Exits 6 on any failure, so the
-                  required job fails.
+                  and the fetched head app's source inputs. A push run must
+                  store; a pull request run whose change built nothing
+                  stores nothing and reaches no service. Exits 6 on any
+                  failure, in either lane, so the required job fails.
 
 OPTIONS
   --demo              Use the bundled Links example; no setup or network needed.

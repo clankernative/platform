@@ -1007,7 +1007,7 @@ ci_check = |head, base, cases, output, raw| {
 	if raw.reuse.is_ok() and base.is_ok() {
 		return Err(
 			Problem.ConflictingOptions(
-				"ci check reuses an earlier main run's result only for a push run, without a base tree.",
+				"ci check reuses an earlier run's result only for a push run, without a base tree.",
 			),
 		)
 	}

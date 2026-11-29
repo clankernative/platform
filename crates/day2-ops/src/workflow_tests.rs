@@ -614,6 +614,7 @@ fn ci_reuse_effects(lookup: bool, replies: &[(&str, Value)]) -> Result<Vec<Strin
                     let custody = [
                         "candidate",
                         "source",
+                        "tree",
                         "receipt",
                         "artifact",
                         "download",
@@ -636,15 +637,23 @@ fn ci_reuse_effects(lookup: bool, replies: &[(&str, Value)]) -> Result<Vec<Strin
 
 #[test]
 fn ci_reuse_takes_each_stored_attempt_through_custody_in_order() -> Result<()> {
+    // The main lane's first, then the pull request lane's: the recipe takes
+    // each through its lane's custody steps, a pull request run's binding its
+    // head's whole tree after its source.
     let listed = |count: u64| {
         json!({"missed": false, "candidates": (1..=count)
-            .map(|run| json!({"run": 50 - run, "attempt": 1})).collect::<Vec<_>>()})
+            .map(|run| json!({"lane": if run == 1 { "main" } else { "pull_request" },
+                "run": 50 - run, "attempt": 1}))
+            .collect::<Vec<_>>()})
     };
     let custody = |missed: bool, refused: bool| json!({"missed": missed, "refused": refused});
     let lookup = ["ci-reuse-prepare", "run", "mint", "exchange", "list"];
-    let examined = [
+    // A pull request run's attempt: the main lane's steps with the tree after
+    // its source.
+    let pulled = [
         "candidate",
         "source",
+        "tree",
         "receipt",
         "artifact",
         "download",
@@ -655,8 +664,9 @@ fn ci_reuse_takes_each_stored_attempt_through_custody_in_order() -> Result<()> {
         ci_reuse_effects(false, &[])?,
         ["ci-reuse-prepare", "result"]
     );
-    // Newest first: the first attempt's receipt is refused, the second passes
-    // every custody step and is accepted.
+    // In order: the main attempt's receipt is refused, the pull request
+    // attempt after it passes every custody step, its tree included, and is
+    // accepted.
     assert_eq!(
         ci_reuse_effects(
             true,
@@ -665,21 +675,44 @@ fn ci_reuse_takes_each_stored_attempt_through_custody_in_order() -> Result<()> {
         [
             &lookup[..],
             &["candidate", "source", "receipt"],
-            &examined,
+            &pulled,
             &["result"]
         ]
         .concat()
     );
-    // Its commit's source refuses an attempt before its receipt is read.
+    // Its commit's source refuses an attempt before its receipt is read, and
+    // a pull request attempt's tree before any of its objects.
     assert_eq!(
         ci_reuse_effects(
             true,
-            &[("list", listed(2)), ("source", custody(false, true))]
+            &[
+                ("list", listed(3)),
+                ("source", custody(false, true)),
+                ("tree", custody(false, true))
+            ]
         )?,
         [
             &lookup[..],
             &["candidate", "source"],
-            &examined,
+            &["candidate", "source", "tree"],
+            &pulled,
+            &["result"]
+        ]
+        .concat()
+    );
+    // A main attempt has no tree step.
+    assert_eq!(
+        ci_reuse_effects(true, &[("list", listed(1))])?,
+        [
+            &lookup[..],
+            &[
+                "candidate",
+                "source",
+                "receipt",
+                "artifact",
+                "download",
+                "attempt"
+            ],
             &["result"]
         ]
         .concat()

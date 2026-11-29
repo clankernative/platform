@@ -160,7 +160,9 @@ pub struct Route {
 }
 
 /// Route the change from `base` to `head`, a pull-request gate optimisation:
-/// without a base, or when nothing differs, every lane runs.
+/// without a base, or when nothing differs, every lane runs. These are the
+/// lanes the change selects; a check session that builds (the native lane)
+/// runs every lane, so only the build is ever skipped.
 pub fn route(head: &Tree, base: Option<&Tree>) -> Route {
     let Some(base) = base else {
         return Route {

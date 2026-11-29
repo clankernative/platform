@@ -8,9 +8,10 @@ import Check
 ## routing rules, the extension pin and the receipt.
 CiCheck :: [].{
 
-	## The lanes the change selects, from the platform's own rules: a captured build input or any Roc source selects
-	## native, extension sources select extension, JavaScript selects javascript; no base tree selects all three.
-	## `reused` says the host verified an earlier main run's result for this push run, which replaces the build.
+	## The lanes that run, from the platform's own rules: a captured build input or any Roc source selects native,
+	## extension sources select extension, JavaScript selects javascript; no base tree, or a change that selects native,
+	## runs all three. `reused` says the host verified an earlier run's result (main's or a pull request's) for this push
+	## run, which replaces the build.
 	Route : { root : Str, seed : U64, cases : U64, native : Bool, extension : Bool, javascript : Bool, reused : Bool }
 
 	run! : Str, (Str => Try(Str, Str)) => Try(Str, Str)
