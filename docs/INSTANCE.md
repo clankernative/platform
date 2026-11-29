@@ -1442,6 +1442,13 @@ inputs>` the hex of `DIRECTORY/head/app`'s source inputs, recomputed, and
   stored, or another writer created it first), a changed artifact or receipt,
   anything, in either lane. The required job fails with it, a pull request's
   as main's: there is no fallback.
+  - **Accepted residual.** The pull request principal is per repository and
+    run IDs are sequential, so a run that escaped the sandbox could use its
+    token to pre-create the names of the repository's upcoming pull request
+    runs. Each of those would fail its store step and its required check. It
+    can block runs, never stand in for one: a name created before the run
+    started is outside its attempt window. Recover by deleting the planted
+    objects and re-running.
 - **Report** (pinned by `cli/fixtures/ci-store-report.json`): the run,
   `stored` (whether an artifact was) and `reason`, the `bucket`, the
   `prefix` and the `objects` written, in order. A pull request run that built

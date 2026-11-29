@@ -103,7 +103,12 @@ it, in this order:
    prefix. The grant lives in the forge's git-oidc deployment, outside this
    repository. With it, git-oidc mints that
    audience only for a same-repository pull request run of that scoped
-   workflow.
+   workflow. Such a token carries `event_name` `pull_request`, `ref`
+   `refs/pull/<number>/head` (the run's `path` after `@`), `sub`
+   `repo:<org>/<app>:ref:refs/pull/<number>/head`, and the same `is_scoped`,
+   `workflow_repository_id`, `workflow_ref`, `repository_id` and
+   `repository_owner_id` claims a push run's carries: exactly what the
+   `gitea-pr` condition admits.
 3. Every app must select an SDK release carrying this change. The rendered
    store step now passes `CASES`, which an older SDK's `ci store` refuses, so
    an app still on one would fail its store step, and so its required check,
@@ -116,8 +121,11 @@ Then render the workflow from a platform carrying this change and publish it.
   mint, or STS the unknown provider), and so its required check: every such
   run now writes its marker, built or not. There is no fallback.
 - Afterwards, never render the workflow from an older platform while any app
-  selects such an SDK: its pull request runs would get the push provider's
-  audience, which git-oidc refuses for a pull request, and fail the same way.
+  selects such an SDK. That render's store step passes no `CASES`, which this
+  SDK's `ci store` refuses, so every run of that app fails its store step,
+  push runs on main included; its pull request runs would also get the push
+  provider's audience, which git-oidc refuses for a pull request. This is
+  step 3's coupling run backwards.
   Rolling the lane back means rendering from an older platform only once
   every app selects an older SDK again.
 
