@@ -701,7 +701,7 @@ fn the_binding_is_validated_as_python_did_then_against_day2_json() -> Result<()>
             value["image_repository"] =
                 json!(format!("{REGISTRY}/links/links@{}", day2::digest(b"i")))
         },
-        "pinned app-local bootstrap image required",
+        "app-local image repository required",
     );
     // Identity mismatches against day2.json.
     refused(

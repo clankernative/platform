@@ -3276,8 +3276,9 @@ pub(crate) fn selected_app_ci_candidate() -> (Value, Vec<u8>) {
 }
 
 #[test]
-fn scoped_ci_builds_without_repository_workflow_files() -> Result<()> {
-    let world = app_ci_world();
+fn scoped_ci_builds_without_a_repository_ci_contract() -> Result<()> {
+    let mut world = app_ci_world();
+    world.binding.as_object_mut().unwrap().remove("ci_artifact");
     assert!(Controls::read(&world.archive).is_err());
     let (receipt, steps) = world.build(COMMIT, "candidate.json")?;
     assert_eq!(
@@ -3289,6 +3290,7 @@ fn scoped_ci_builds_without_repository_workflow_files() -> Result<()> {
     );
     assert_eq!(receipt["outcome"], "built");
     let record: Value = serde_json::from_slice(&fs::read(world.path("candidate.json"))?)?;
+    assert_eq!(record["binding"], world.binding);
     let provenance = &record["ci_artifact"];
     assert_eq!(provenance["version"], 2);
     assert_eq!(provenance["run"], 41);

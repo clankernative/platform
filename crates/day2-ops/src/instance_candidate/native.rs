@@ -808,7 +808,11 @@ impl Native {
                     "a native build request names its images in its binding"
                 );
                 let binding = request.binding.as_ref().context("native build binding")?;
-                let app = record::native_binding(binding, &request.registry)?;
+                let proof = request
+                    .ci_artifact
+                    .as_ref()
+                    .context("checked-main artifact provenance required")?;
+                let app = record::native_binding(binding, &request.registry, proof)?;
                 ensure!(app == request.app, "the native request is for another app");
                 let commit = request.source_commit.as_deref().unwrap_or_default();
                 ensure!(
@@ -819,8 +823,7 @@ impl Native {
                     request
                         .source_inputs
                         .as_deref()
-                        .is_some_and(instance_source::hash)
-                        && request.ci_artifact.is_some(),
+                        .is_some_and(instance_source::hash),
                     "checked-main artifact provenance required"
                 );
                 let reference: BlobIdentity =
