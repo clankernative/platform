@@ -16,7 +16,7 @@ use crate::security_epoch::native_enrollment::{
 };
 use crate::security_epoch::{
     AppFileContinuity, PreparedFileProjection,
-    native_clock::{NativeAcquisition, STORAGE_BOOTSTRAP_LIMIT},
+    native_clock::{NativeAcquisition, PendingNativeNarrow, STORAGE_BOOTSTRAP_LIMIT},
     native_enrollment::{
         EnrolledRoleStage, NativeRole, SameEnrolledOwner, StoragePeerPurpose, StoragePeerRequest,
     },
@@ -139,7 +139,41 @@ pub(crate) struct ControllerHolderPeerContinuity {
     owner: RetainedPeer,
     projection: PreparedFileProjection,
     first_holder: crate::security_epoch::kernel::Holder,
+    identity_attempt:Option<RetainedPeerIdentityAttempt>,
 }
+
+/// Actual attempted child only. No peer/stage getter or native permission.
+struct RetainedPeerIdentityAttempt {
+    narrow:PendingNativeNarrow,
+    child:Option<NativeAcquisition>,
+    checked:bool,
+}
+
+impl RetainedPeerIdentityAttempt {
+    fn empty()->Self {Self{narrow:PendingNativeNarrow::empty(),child:None,checked:false}}
+
+    fn refuse(&mut self) {
+        self.checked=false;
+        self.narrow.refuse();
+        if let Some(child)=&mut self.child {child.refuse();}
+    }
+}
+
+impl Drop for RetainedPeerIdentityAttempt {
+    fn drop(&mut self) {if !self.checked {self.refuse();}}
+}
+
+const _:()={
+    macro_rules! no_trait {($bound:path)=>{{
+        trait Ambiguous<A>{fn check(){}}
+        impl<T:?Sized> Ambiguous<()> for T{}
+        impl<T:?Sized+$bound> Ambiguous<u8> for T{}
+        let _=<RetainedPeerIdentityAttempt as Ambiguous<_>>::check;
+    }};}
+    no_trait!(Clone);no_trait!(Copy);no_trait!(Default);no_trait!(std::fmt::Debug);
+    no_trait!(serde::Serialize);no_trait!(serde::Deserialize<'static>);
+    no_trait!(Send);no_trait!(Sync);no_trait!(AsRef<NativeAcquisition>);no_trait!(std::borrow::Borrow<NativeAcquisition>);
+};
 
 /// A single sent wakeup and the same retained peer. No role, clock, file or
 /// action permission is live while this waits for signed readiness DATA.
@@ -586,6 +620,7 @@ impl AuthenticatedControllerFirstHolder<'_, '_> {
         Ok(ControllerHolderPeerContinuity {
             projection,
             first_holder,
+            identity_attempt:None,
             owner: RetainedPeer {
                 same,
                 local: self.local,
@@ -957,6 +992,7 @@ impl ControllerHolderPeerContinuity {
 
     pub(crate) fn refuse(&mut self) {
         self.owner.disposition.refuse();
+        if let Some(attempt)=&mut self.identity_attempt {attempt.refuse();}
     }
 
     pub(in crate::security_epoch) fn pending(&mut self) -> Result<bool> {
@@ -983,20 +1019,22 @@ impl ControllerHolderPeerContinuity {
     /// grants no fresh App role/file possession or serving authority.
     pub(in crate::security_epoch) fn check_retained_identity(
         &mut self,
-        stage: &mut EnrolledRoleStage<'_>,
-    ) -> Result<()> {
-        let result = (|| {
-            ensure!(
-                matches!(self.owner.disposition, Disposition::Ready(_)),
-                "storage_peer_retained_busy_or_refused"
-            );
-            let mut acquisition = stage.narrow_io_acquisition(5)?;
-            self.owner.check_resources(stage, &mut acquisition)
-        })();
-        if result.is_err() {
-            self.refuse();
-        }
-        result
+        stage:&mut EnrolledRoleStage<'_>,
+    )->Result<()> {
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(matches!(self.owner.disposition,Disposition::Ready(_)),"storage_peer_retained_busy_or_refused");
+            ensure!(self.identity_attempt.as_ref().is_none_or(|attempt|attempt.checked),"storage_peer_retained_identity_attempt_refused");
+            // Only a previous WHOLE successful local body may retire. This
+            // does not select a new Source original or release its parent.
+            self.identity_attempt=Some(RetainedPeerIdentityAttempt::empty());
+            let attempt=self.identity_attempt.as_mut().expect("installed actual peer identity attempt");
+            attempt.child=Some(stage.narrow_io_acquisition_retained(5,&mut attempt.narrow)?);
+            self.owner.check_resources(stage,attempt.child.as_mut().expect("installed actual peer identity child"))?;
+            self.identity_attempt.as_mut().expect("actual completed peer identity attempt").checked=true;
+            Ok(())
+        }));
+        if !matches!(&result,Ok(Ok(()))) {self.refuse();}
+        match result {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
     }
 
     pub(crate) fn prepare_current(
@@ -2425,5 +2463,101 @@ mod restored_transfer_source_tests {
                 "checked"
             ]
         ));
+    }
+}
+
+#[cfg(test)]
+mod retained_identity_source_tests {
+    use super::*;
+    use quote::ToTokens as _;
+
+    fn body(source:&str,owner:&str,name:&str)->syn::Block {
+        let mut found=Vec::new();
+        for item in syn::parse_file(source).unwrap().items {
+            let syn::Item::Impl(item)=item else{continue;};
+            if !matches!(&*item.self_ty,syn::Type::Path(p)if p.path.segments.len()==1 && p.path.segments[0].ident==owner){continue;}
+            for member in item.items {if let syn::ImplItem::Fn(f)=member {if f.sig.ident==name {found.push(f.block);}}}
+        }
+        assert_eq!(found.len(),1);found.pop().unwrap()
+    }
+
+    fn shape(source:&str)->bool {
+        let expected=[
+            ("ControllerHolderPeerContinuity","check_retained_identity",r#"{
+                let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ensure!(matches!(self.owner.disposition,Disposition::Ready(_)),"storage_peer_retained_busy_or_refused");
+                    ensure!(self.identity_attempt.as_ref().is_none_or(|attempt|attempt.checked),"storage_peer_retained_identity_attempt_refused");
+                    self.identity_attempt=Some(RetainedPeerIdentityAttempt::empty());
+                    let attempt=self.identity_attempt.as_mut().expect("installed actual peer identity attempt");
+                    attempt.child=Some(stage.narrow_io_acquisition_retained(5,&mut attempt.narrow)?);
+                    self.owner.check_resources(stage,attempt.child.as_mut().expect("installed actual peer identity child"))?;
+                    self.identity_attempt.as_mut().expect("actual completed peer identity attempt").checked=true;
+                    Ok(())
+                }));
+                if !matches!(&result,Ok(Ok(()))) {self.refuse();}
+                match result {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+            }"#),
+            ("ControllerHolderPeerContinuity","refuse",r#"{self.owner.disposition.refuse();if let Some(attempt)=&mut self.identity_attempt {attempt.refuse();}}"#),
+            ("RetainedPeerIdentityAttempt","empty",r#"{Self{narrow:PendingNativeNarrow::empty(),child:None,checked:false}}"#),
+            ("RetainedPeerIdentityAttempt","refuse",r#"{self.checked=false;self.narrow.refuse();if let Some(child)=&mut self.child {child.refuse();}}"#),
+            ("RetainedPeerIdentityAttempt","drop",r#"{if !self.checked {self.refuse();}}"#),
+        ];
+        expected.into_iter().all(|(owner,name,expected)|body(source,owner,name).to_token_stream().to_string()==syn::parse_str::<syn::Block>(expected).unwrap().to_token_stream().to_string())
+    }
+
+    #[test]
+    fn actual_retained_controller_peer_keeps_narrow_before_resources_and_all_negative_roots() {
+        let source=include_str!("continuation.rs");assert!(shape(source));
+        for (owner,name,from,to) in [
+            ("ControllerHolderPeerContinuity","check_retained_identity","matches ! (self . owner . disposition , Disposition :: Ready (_))","true"),
+            ("ControllerHolderPeerContinuity","check_retained_identity","narrow_io_acquisition_retained (5 ,","narrow_io_acquisition_retained(6,"),
+            ("ControllerHolderPeerContinuity","check_retained_identity","self . owner . check_resources","foreign.owner.check_resources"),
+            ("ControllerHolderPeerContinuity","check_retained_identity","self . identity_attempt = Some (RetainedPeerIdentityAttempt :: empty ()) ;",""),
+            ("ControllerHolderPeerContinuity","check_retained_identity","self . identity_attempt . as_ref () . is_none_or (| attempt | attempt . checked)","true"),
+            ("ControllerHolderPeerContinuity","check_retained_identity","narrow_io_acquisition_retained","narrow_io_acquisition"),
+            ("ControllerHolderPeerContinuity","check_retained_identity","check_resources","unchecked_resources"),
+            ("ControllerHolderPeerContinuity","check_retained_identity",r#"self . identity_attempt . as_mut () . expect ("actual completed peer identity attempt") . checked = true ;"#,""),
+            ("ControllerHolderPeerContinuity","check_retained_identity","self . refuse () ;",""),
+            ("ControllerHolderPeerContinuity","refuse","self . owner . disposition . refuse () ;",""),
+            ("ControllerHolderPeerContinuity","refuse","if let Some (attempt) = & mut self . identity_attempt { attempt . refuse () ; }",""),
+            ("RetainedPeerIdentityAttempt","refuse","self . narrow . refuse () ;",""),
+            ("RetainedPeerIdentityAttempt","refuse","child . refuse () ;",""),
+            ("RetainedPeerIdentityAttempt","drop","self . refuse () ;",""),
+        ] {
+            let mut parsed=syn::parse_file(source).unwrap();let mut count=0;
+            for item in &mut parsed.items {
+                let syn::Item::Impl(item)=item else{continue;};
+                if !matches!(&*item.self_ty,syn::Type::Path(p)if p.path.segments.len()==1 && p.path.segments[0].ident==owner){continue;}
+                for member in &mut item.items {if let syn::ImplItem::Fn(f)=member {if f.sig.ident==name {count+=1;let actual=f.block.to_token_stream().to_string();assert_eq!(actual.matches(from).count(),1,"actual{owner}::{name} mutation");f.block=syn::parse_str(&actual.replacen(from,to,1)).unwrap();}}}
+            }
+            assert_eq!(count,1);assert!(!shape(&parsed.to_token_stream().to_string()));
+        }
+        // Sole actual Controller factory starts without a fabricated child.
+        let factory=body(source,"AuthenticatedControllerFirstHolder","retain_for_activation");
+        let text=factory.to_token_stream().to_string();assert_eq!(text.matches("identity_attempt : None").count(),1);
+        assert!(!shape(&source.replace("storage_peer_retained_busy_or_refused","removed_ready_guard")));
+    }
+
+    #[test]
+    fn actual_peer_identity_attempt_drop_preserves_success_and_refuses_uncertain_child() {
+        // Actual lower clock/negative primitives only. No peer, enrolled role,
+        // Source, file, socket or first-holder owner is constructed.
+        for checked in [false,true] {
+            let mut original=NativeAcquisition::fixture(Digest::new(b"peer-attempt-clock"),std::process::id(),std::time::Duration::from_secs(10),std::time::Duration::from_secs(5));
+            let child=original.narrow(5,std::time::Duration::from_secs(15)).unwrap();
+            let actual=RetainedPeerIdentityAttempt{narrow:PendingNativeNarrow::empty(),child:Some(child),checked};
+            drop(actual);assert_eq!(original.sample().is_ok(),checked);
+        }
+    }
+
+    #[test]
+    fn actual_peer_negative_cleanup_reaches_transferred_narrow_and_held_child() {
+        let mut original=NativeAcquisition::fixture(Digest::new(b"peer-transferred-negative"),std::process::id(),std::time::Duration::from_secs(10),std::time::Duration::from_secs(5));
+        let mut narrow=PendingNativeNarrow::empty();
+        let child=original.narrow_retained(5,std::time::Duration::from_secs(15),&mut narrow).unwrap();
+        let mut actual=RetainedPeerIdentityAttempt{narrow,child:Some(child),checked:true};
+        actual.refuse();assert!(!actual.checked);assert!(actual.child.is_some());
+        assert!(original.sample().is_err());assert!(actual.child.as_mut().unwrap().sample().is_err());
+        actual.refuse();assert!(actual.child.is_some() && !actual.checked);
     }
 }
