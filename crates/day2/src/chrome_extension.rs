@@ -150,6 +150,25 @@ pub fn extension_id(public_key: &[u8]) -> String {
 pub fn verify(binding: &Binding, source: &Files, downloads: &Files) -> Result<Release> {
     binding.validate()?;
     let manifest = manifest(source)?;
+    let (crx, public_key, archive) = signed_release(binding, downloads)?;
+    describes(binding, downloads, &manifest)?;
+    ensure!(
+        archive == zip(&released(binding, source, public_key)?)?,
+        "chrome_extension_stale: {} differs from {}/{}; bump the manifest version and run `day2 instance extension pack`",
+        binding.crx,
+        DIRECTORY,
+        SOURCE_DIRECTORY
+    );
+    Ok(release(binding, &manifest, crx))
+}
+
+/// A pinned app's downloads are exactly its release, the CRX and
+/// `updates.xml`, and the CRX is signed by the pinned ID. Returns the package,
+/// its signing key and its archive.
+fn signed_release<'a>(
+    binding: &Binding,
+    downloads: &'a Files,
+) -> Result<(&'a [u8], &'a [u8], &'a [u8])> {
     let names = downloads.keys().map(String::as_str).collect::<Vec<_>>();
     let mut expected = vec![binding.crx.as_str(), UPDATE_MANIFEST];
     expected.sort_unstable();
@@ -166,19 +185,17 @@ pub fn verify(binding: &Binding, source: &Files, downloads: &Files) -> Result<Re
         "chrome_extension_identity: the package is not signed by extension {}, which day2.json pins",
         binding.id
     );
+    Ok((crx, public_key, archive))
+}
+
+/// `updates.xml` is exactly the update manifest for this release.
+fn describes(binding: &Binding, downloads: &Files, manifest: &Manifest) -> Result<()> {
     ensure!(
-        downloads[UPDATE_MANIFEST] == update_manifest(binding, &manifest),
+        downloads[UPDATE_MANIFEST] == update_manifest(binding, manifest),
         "chrome_extension_update_manifest: {} does not describe this release; run `day2 instance extension pack`",
         UPDATE_MANIFEST
     );
-    ensure!(
-        archive == zip(&released(binding, source, public_key)?)?,
-        "chrome_extension_stale: {} differs from {}/{}; bump the manifest version and run `day2 instance extension pack`",
-        binding.crx,
-        DIRECTORY,
-        SOURCE_DIRECTORY
-    );
-    Ok(release(binding, &manifest, crx))
+    Ok(())
 }
 
 /// An app the instance pins no extension for publishes no downloads: the only
@@ -189,6 +206,43 @@ pub fn verify_unpinned(downloads: &Files) -> Result<()> {
         "chrome_extension_unpinned: public-downloads/ may hold only the release of the extension day2.json pins, and it pins none for this app"
     );
     Ok(())
+}
+
+/// Check the public downloads an artifact serves against the instance's current
+/// pin, without the app's sources: what a deploy promotes. Any release the
+/// Platform packed for the pin passes, whichever SDK packed it. The package must
+/// be signed by the pinned ID, its manifest must name that key and the pinned
+/// update URL, and `updates.xml` must describe it exactly. CI checks that a
+/// release packs the current sources ([`verify`]). Without a pin the artifact
+/// serves no downloads, as [`verify_unpinned`] requires.
+pub fn promoted(binding: Option<&Binding>, downloads: &Files) -> Result<Option<Release>> {
+    let Some(binding) = binding else {
+        verify_unpinned(downloads)?;
+        return Ok(None);
+    };
+    binding.validate()?;
+    let (crx, public_key, archive) = signed_release(binding, downloads)?;
+    let files = unzip(archive)?;
+    let value: Map<String, Value> = serde_json::from_slice(
+        files
+            .get("manifest.json")
+            .context("chrome_extension_manifest: the package holds no manifest.json")?,
+    )
+    .context("chrome_extension_manifest: invalid JSON")?;
+    ensure!(
+        value.get("key") == Some(&json!(STANDARD.encode(public_key))),
+        "chrome_extension_key: the manifest in {} does not name the key that signs it",
+        binding.crx
+    );
+    ensure!(
+        value.get("update_url") == Some(&json!(binding.update_url)),
+        "chrome_extension_update_url: {} names another update URL than {}, the one day2.json pins",
+        binding.crx,
+        binding.update_url
+    );
+    let manifest = described(value)?;
+    describes(binding, downloads, &manifest)?;
+    Ok(Some(release(binding, &manifest, crx)))
 }
 
 /// Sign the current sources. `downloads` holds the previous release, if any; a
@@ -223,28 +277,7 @@ pub fn pack(
             previous.0
         );
     }
-    let signed_header = field(1, &digest(&SHA256, &public_key).as_ref()[..16]);
-    let mut signature = vec![0; key.public().modulus_len()];
-    key.sign(
-        &signature::RSA_PKCS1_SHA256,
-        random,
-        &signed_data(&signed_header, &archive)?,
-        &mut signature,
-    )
-    .map_err(|_| anyhow::anyhow!("chrome_extension_signature"))?;
-    let header = [
-        field(2, &[field(1, &public_key), field(2, &signature)].concat()),
-        field(10_000, &signed_header),
-    ]
-    .concat();
-    let crx = [
-        b"Cr24".as_slice(),
-        &3u32.to_le_bytes(),
-        &u32::try_from(header.len())?.to_le_bytes(),
-        &header,
-        &archive,
-    ]
-    .concat();
+    let crx = signed(&key, &public_key, &archive, random)?;
     ensure!(
         crx.len() as u64 <= public_downloads::MAX_FILE_BYTES,
         "chrome_extension_package_budget"
@@ -264,6 +297,38 @@ pub fn pack(
         update_manifest,
         release,
     })
+}
+
+/// A CRX3 of `archive` with one RSA proof by `key`, whose SubjectPublicKeyInfo
+/// is `public_key`.
+fn signed(
+    key: &rsa::KeyPair,
+    public_key: &[u8],
+    archive: &[u8],
+    random: &dyn SecureRandom,
+) -> Result<Vec<u8>> {
+    let signed_header = field(1, &digest(&SHA256, public_key).as_ref()[..16]);
+    let mut signature = vec![0; key.public().modulus_len()];
+    key.sign(
+        &signature::RSA_PKCS1_SHA256,
+        random,
+        &signed_data(&signed_header, archive)?,
+        &mut signature,
+    )
+    .map_err(|_| anyhow::anyhow!("chrome_extension_signature"))?;
+    let header = [
+        field(2, &[field(1, public_key), field(2, &signature)].concat()),
+        field(10_000, &signed_header),
+    ]
+    .concat();
+    Ok([
+        b"Cr24".as_slice(),
+        &3u32.to_le_bytes(),
+        &u32::try_from(header.len())?.to_le_bytes(),
+        &header,
+        archive,
+    ]
+    .concat())
 }
 
 /// An unpacked build for `chrome://extensions` → Load unpacked. It never checks
@@ -505,27 +570,36 @@ fn release(binding: &Binding, manifest: &Manifest, crx: &[u8]) -> Release {
 /// [`Binding::validate`] admits only plain URL bytes.
 fn released(binding: &Binding, source: &Files, public_key: &[u8]) -> Result<Files> {
     let bytes = &source["manifest.json"];
-    let opening = bytes
-        .iter()
-        .position(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
-        .filter(|start| bytes[*start] == b'{')
-        .context("chrome_extension_manifest: expected a JSON object")?;
-    let injected = format!(
-        "\n  \"key\": \"{}\",\n  \"update_url\": \"{}\",",
-        STANDARD.encode(public_key),
-        binding.update_url
-    );
+    let opening = opening(bytes)?;
     let mut files = source.clone();
     files.insert(
         "manifest.json".into(),
         [
             &bytes[..=opening],
-            injected.as_bytes(),
+            injection(binding, public_key).as_bytes(),
             &bytes[opening + 1..],
         ]
         .concat(),
     );
     Ok(files)
+}
+
+/// Where a manifest's object opens, after any leading whitespace.
+fn opening(bytes: &[u8]) -> Result<usize> {
+    bytes
+        .iter()
+        .position(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+        .filter(|start| bytes[*start] == b'{')
+        .context("chrome_extension_manifest: expected a JSON object")
+}
+
+/// The manifest members a release inserts after the opening brace.
+fn injection(binding: &Binding, public_key: &[u8]) -> String {
+    format!(
+        "\n  \"key\": \"{}\",\n  \"update_url\": \"{}\",",
+        STANDARD.encode(public_key),
+        binding.update_url
+    )
 }
 
 fn pretty(value: &Map<String, Value>) -> Result<Vec<u8>> {
@@ -543,6 +617,18 @@ fn manifest(source: &Files) -> Result<Manifest> {
     })?;
     let value: Map<String, Value> =
         serde_json::from_slice(bytes).context("chrome_extension_manifest: invalid JSON")?;
+    let manifest = described(value)?;
+    for field in INJECTED {
+        ensure!(
+            !manifest.value.contains_key(field),
+            "chrome_extension_manifest: remove `{field}` from {DIRECTORY}/{SOURCE_DIRECTORY}/manifest.json; every release derives it from day2.json's pin"
+        );
+    }
+    Ok(manifest)
+}
+
+/// A Manifest V3 manifest's name, version and minimum Chrome version.
+fn described(value: Map<String, Value>) -> Result<Manifest> {
     let text = |name: &str| -> Result<&str> {
         value
             .get(name)
@@ -555,12 +641,6 @@ fn manifest(source: &Files) -> Result<Manifest> {
     );
     text("name")?;
     let version = Version::parse(text("version")?)?;
-    for field in INJECTED {
-        ensure!(
-            !value.contains_key(field),
-            "chrome_extension_manifest: remove `{field}` from {DIRECTORY}/{SOURCE_DIRECTORY}/manifest.json; every release derives it from day2.json's pin"
-        );
-    }
     let minimum_chrome_version = match value.get("minimum_chrome_version") {
         None => None,
         Some(Value::String(minimum)) => Some(Version::parse(minimum)?.to_string()),
@@ -895,6 +975,37 @@ fn zip(files: &Files) -> Result<Vec<u8>> {
     archive.extend_from_slice(&directory_offset.to_le_bytes());
     archive.extend_from_slice(&0u16.to_le_bytes());
     Ok(archive)
+}
+
+/// The files of an archive [`zip`] wrote, read back only if writing them again
+/// gives exactly these bytes.
+fn unzip(archive: &[u8]) -> Result<Files> {
+    const LOCAL: [u8; 4] = 0x0403_4b50u32.to_le_bytes();
+    let invalid = || {
+        anyhow::anyhow!(
+            "chrome_extension_archive: the package's archive is not one the Platform packs"
+        )
+    };
+    let mut files = Files::new();
+    let mut at = 0;
+    while archive.get(at..at + 4) == Some(LOCAL.as_slice()) {
+        let header = archive.get(at..at + 30).ok_or_else(invalid)?;
+        let size = u32::from_le_bytes(header[18..22].try_into()?) as usize;
+        let name_length = usize::from(u16::from_le_bytes(header[26..28].try_into()?));
+        let name_end = at + 30 + name_length;
+        let name = archive
+            .get(at + 30..name_end)
+            .and_then(|name| std::str::from_utf8(name).ok())
+            .ok_or_else(invalid)?;
+        let data = archive.get(name_end..name_end + size).ok_or_else(invalid)?;
+        ensure!(
+            files.insert(name.to_owned(), data.to_vec()).is_none(),
+            invalid()
+        );
+        at = name_end + size;
+    }
+    ensure!(zip(&files)? == archive, invalid());
+    Ok(files)
 }
 
 fn crc32(bytes: &[u8]) -> u32 {

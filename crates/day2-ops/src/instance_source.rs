@@ -3,7 +3,7 @@
 //! archive and its check against the instance's binding, and the checked
 //! artifact the exact main commit's CI published, with its provenance. The CLI
 //! renders the request from day2.json (the forge, its org, the registry, the
-//! state bucket and each app's sdk and verification cases) and
+//! state bucket and each app's sdk, verification cases and extension pin) and
 //! InstanceSource.roc chooses the step order; this adapter validates the
 //! request and the binding and refuses any step out of order.
 //!
@@ -347,6 +347,12 @@ pub struct App {
     pub id: String,
     pub sdk: String,
     pub verification: u64,
+    /// The Chrome extension day2.json pins for the app, with its derived CRX
+    /// filename and update URL, or null; the request always names it. A new
+    /// candidate's artifact must serve a release of exactly that extension
+    /// (crate::instance_candidate::extension).
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub extension: Option<day2::chrome_extension::Binding>,
 }
 
 /// The instance names the CLI derived from day2.json.
@@ -461,6 +467,17 @@ pub(crate) fn validate_instance(instance: &Instance) -> Result<()> {
             }),
         "the instance apps must be sorted, each with an sdk digest and 4 to 100 verification cases"
     );
+    for app in &instance.apps {
+        if let Some(pin) = &app.extension {
+            pin.validate()?;
+            ensure!(
+                pin.crx == format!("{}.crx", app.id),
+                "the extension day2.json pins for {} must be released as {}.crx",
+                app.id,
+                app.id
+            );
+        }
+    }
     if let Some(names) = &instance.app_ci {
         app_ci::validate(names, instance)?;
     }

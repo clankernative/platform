@@ -104,7 +104,7 @@ InstanceSource :: [].{
 				org : Str,
 				registry : Str,
 				bucket : Str,
-				apps : List({ id : Str, sdk : Str, verification : U64 }),
+				apps : List(AppNames),
 				app_ci : Try(AppCiNames, [Null]),
 			},
 			[Null],
@@ -117,7 +117,7 @@ InstanceSource :: [].{
 					org: names.forge_org,
 					registry: names.artifact_registry,
 					bucket: names.tofu_state_bucket,
-					apps: names.apps.map(|entry| { id: entry.id, sdk: entry.sdk, verification: entry.verification }),
+					apps: InstanceSource.apps(names),
 					app_ci: InstanceSource.app_ci_names(names),
 				})
 			}
@@ -184,6 +184,25 @@ InstanceSource :: [].{
 
 	## `<org>/day2-ci`, and each app's results bucket `<project>-<id>-ci`, in the order of day2.json's apps.
 	AppCiNames : { repository : Str, buckets : List({ id : Str, bucket : Str }) }
+
+	## Each app in day2.json's order: its selected SDK, its verification cases and the Chrome extension it pins (the
+	## ID, the CRX filename and the update URL), or null. A binding and a candidate are checked against them.
+	apps : InstanceSpec.Derived -> List(AppNames)
+	apps = |names| names.apps.map(
+		|entry| {
+			id: entry.id,
+			sdk: entry.sdk,
+			verification: entry.verification,
+			extension: entry.extension.map_ok(|pin| { id: pin.id, crx: pin.crx, update_url: pin.update_url }),
+		},
+	)
+
+	AppNames : {
+		id : Str,
+		sdk : Str,
+		verification : U64,
+		extension : Try({ id : Str, crx : Str, update_url : Str }, [Null]),
+	}
 
 	## A receipt is accepted only in format 1, for the command that was run, reporting exactly that mode's fields and
 	## the commit and source inputs it was asked for. A proof decodes as its version's exact shape.

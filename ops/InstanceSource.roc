@@ -1,9 +1,9 @@
 import Capability
 
 ## `day2 instance source`: an app's source on the instance's Gitea forge. The CLI renders the request from day2.json
-## (the forge, its org, the registry, the state bucket and each app's sdk and verification cases) and the host action
-## fixes the mode. This recipe owns the order; the host validates the request and the binding first, refuses a step out
-## of order, and reports a transient read as retryable.
+## (the forge, its org, the registry, the state bucket and each app's sdk, verification cases and extension pin) and the
+## host action fixes the mode. This recipe owns the order; the host validates the request and the binding first, refuses
+## a step out of order, and reports a transient read as retryable.
 InstanceSource :: [].{
 
 	## The binding's branch head: the repository must still be the bound one, and its branch an exact commit.
