@@ -2555,12 +2555,12 @@ mod retained_identity_source_tests {
                     self.identity_attempt=Some(RetainedPeerIdentityAttempt::empty());
                     let attempt=self.identity_attempt.as_mut().expect("installed actual peer identity attempt");
                     attempt.child=Some(stage.narrow_io_acquisition_retained(5,&mut attempt.narrow)?);
-                    self.owner.check_resources(stage,attempt.child.as_mut().expect("installed actual peer identity child"))?;
+                    self.owner.check_resources(stage,attempt.child.as_mut().expect("installed actual peer identity child"),)?;
                     self.identity_attempt.as_mut().expect("actual completed peer identity attempt").checked=true;
                     Ok(())
                 }));
                 if !matches!(&result,Ok(Ok(()))) {self.refuse();}
-                match result {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
+                match result {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,}
             }"#,
             ),
             (
@@ -2571,7 +2571,7 @@ mod retained_identity_source_tests {
             (
                 "RetainedPeerIdentityAttempt",
                 "empty",
-                r#"{Self{narrow:PendingNativeNarrow::empty(),child:None,checked:false}}"#,
+                r#"{Self{narrow:PendingNativeNarrow::empty(),child:None,checked:false,}}"#,
             ),
             (
                 "RetainedPeerIdentityAttempt",
