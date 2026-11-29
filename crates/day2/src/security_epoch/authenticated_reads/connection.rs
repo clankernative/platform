@@ -3256,7 +3256,7 @@ mod tests {
                     super::settle_counter_preparation_posts(requested, owner_post, clock_post)
                 }));
                 if panic {
-                    let payload = result.err().expect("actual first panic");
+                    let Err(payload) = result else {panic!("actual first panic");};
                     assert_eq!(
                         payload.downcast_ref::<u64>().unwrap() as *const u64,
                         panic_pointer
