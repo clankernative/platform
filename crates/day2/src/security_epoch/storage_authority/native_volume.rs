@@ -2739,25 +2739,42 @@ mod tests {
             syn::Expr::Call(call) => {
                 call.args.pop_punct();
                 retained_normalize_expression(&mut call.func);
-                for argument in &mut call.args { retained_normalize_expression(argument); }
+                for argument in &mut call.args {
+                    retained_normalize_expression(argument);
+                }
             }
             syn::Expr::MethodCall(call) => {
                 call.args.pop_punct();
                 retained_normalize_expression(&mut call.receiver);
-                for argument in &mut call.args { retained_normalize_expression(argument); }
+                for argument in &mut call.args {
+                    retained_normalize_expression(argument);
+                }
             }
             syn::Expr::Struct(value) => {
                 value.fields.pop_punct();
-                for field in &mut value.fields { retained_normalize_expression(&mut field.expr); }
-                if let Some(rest) = &mut value.rest { retained_normalize_expression(rest); }
+                for field in &mut value.fields {
+                    retained_normalize_expression(&mut field.expr);
+                }
+                if let Some(rest) = &mut value.rest {
+                    retained_normalize_expression(rest);
+                }
             }
             syn::Expr::Closure(closure) => {
                 retained_normalize_expression(&mut closure.body);
                 if let syn::Expr::Block(body) = &*closure.body
-                    && body.attrs.is_empty() && body.label.is_none() && body.block.stmts.len() == 1
+                    && body.attrs.is_empty()
+                    && body.label.is_none()
+                    && body.block.stmts.len() == 1
                     && let syn::Stmt::Expr(syn::Expr::Macro(error), None) = &body.block.stmts[0]
                     && error.attrs.is_empty()
-                    && error.mac.path.segments.iter().map(|part| part.ident.to_string()).collect::<Vec<_>>() == ["anyhow", "anyhow"]
+                    && error
+                        .mac
+                        .path
+                        .segments
+                        .iter()
+                        .map(|part| part.ident.to_string())
+                        .collect::<Vec<_>>()
+                        == ["anyhow", "anyhow"]
                     && syn::parse2::<syn::LitStr>(error.mac.tokens.clone()).is_ok()
                 {
                     closure.body = Box::new(syn::Expr::Macro(error.clone()));
@@ -2767,7 +2784,9 @@ mod tests {
             syn::Expr::If(branch) => {
                 retained_normalize_expression(&mut branch.cond);
                 retained_normalize_block(&mut branch.then_branch);
-                if let Some((_, otherwise)) = &mut branch.else_branch { retained_normalize_expression(otherwise); }
+                if let Some((_, otherwise)) = &mut branch.else_branch {
+                    retained_normalize_expression(otherwise);
+                }
             }
             syn::Expr::Try(value) => retained_normalize_expression(&mut value.expr),
             syn::Expr::Paren(value) => retained_normalize_expression(&mut value.expr),
@@ -2792,7 +2811,9 @@ mod tests {
             syn::Stmt::Local(local) => {
                 if let Some(initial) = &mut local.init {
                     retained_normalize_expression(&mut initial.expr);
-                    if let Some((_, diverge)) = &mut initial.diverge { retained_normalize_expression(diverge); }
+                    if let Some((_, diverge)) = &mut initial.diverge {
+                        retained_normalize_expression(diverge);
+                    }
                 }
             }
             syn::Stmt::Expr(expression, _) => retained_normalize_expression(expression),
@@ -2801,7 +2822,9 @@ mod tests {
     }
 
     fn retained_normalize_block(block: &mut syn::Block) {
-        for statement in &mut block.stmts { retained_normalize_statement(statement); }
+        for statement in &mut block.stmts {
+            retained_normalize_statement(statement);
+        }
     }
 
     fn retained_block_tokens(block: &syn::Block) -> String {
@@ -2822,16 +2845,43 @@ mod tests {
 
     #[test]
     fn retained_ast_layout_normalization_keeps_authority_and_side_effect_differences() {
-        assert!(retained_same_statement(&syn::parse_quote!(send(owner,);), syn::parse_quote!(send(owner);)));
-        assert!(retained_same_statement(&syn::parse_quote!(let owner = Owner { held, };), syn::parse_quote!(let owner = Owner { held };)));
-        assert!(retained_same_statement(&syn::parse_quote!(let error = || { anyhow::anyhow!("missing") };), syn::parse_quote!(let error = || anyhow::anyhow!("missing");)));
+        assert!(retained_same_statement(
+            &syn::parse_quote!(send(owner,);),
+            syn::parse_quote!(send(owner);)
+        ));
+        assert!(retained_same_statement(
+            &syn::parse_quote!(let owner = Owner { held, };),
+            syn::parse_quote!(let owner = Owner { held };)
+        ));
+        assert!(retained_same_statement(
+            &syn::parse_quote!(let error = || { anyhow::anyhow!("missing") };),
+            syn::parse_quote!(let error = || anyhow::anyhow!("missing");)
+        ));
         for (left, right) in [
-            (syn::parse_quote!(take((owner,));), syn::parse_quote!(take((owner));)),
-            (syn::parse_quote!(check(&mut owner);), syn::parse_quote!(check(&owner);)),
-            (syn::parse_quote!(owner.check(actual);), syn::parse_quote!(owner.check(other);)),
-            (syn::parse_quote!(let error = || { send(); anyhow::anyhow!("missing") };), syn::parse_quote!(let error = || anyhow::anyhow!("missing");)),
-            (syn::parse_quote!(let error = || { anyhow::anyhow!("other") };), syn::parse_quote!(let error = || anyhow::anyhow!("missing");)),
-            (syn::parse_quote!(let grant = || { accept() };), syn::parse_quote!(let grant = || accept();)),
+            (
+                syn::parse_quote!(take((owner,));),
+                syn::parse_quote!(take((owner));),
+            ),
+            (
+                syn::parse_quote!(check(&mut owner);),
+                syn::parse_quote!(check(&owner);),
+            ),
+            (
+                syn::parse_quote!(owner.check(actual);),
+                syn::parse_quote!(owner.check(other);),
+            ),
+            (
+                syn::parse_quote!(let error = || { send(); anyhow::anyhow!("missing") };),
+                syn::parse_quote!(let error = || anyhow::anyhow!("missing");),
+            ),
+            (
+                syn::parse_quote!(let error = || { anyhow::anyhow!("other") };),
+                syn::parse_quote!(let error = || anyhow::anyhow!("missing");),
+            ),
+            (
+                syn::parse_quote!(let grant = || { accept() };),
+                syn::parse_quote!(let grant = || accept();),
+            ),
         ] {
             assert!(!retained_same_statement(&left, right));
         }
