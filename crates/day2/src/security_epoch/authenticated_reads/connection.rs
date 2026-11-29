@@ -2962,9 +2962,9 @@ mod tests {
                         connection:Some(connection.as_mut()), narrow:PendingNativeNarrow::empty(),
                         acquisition:None, request:None, state:CounterPreparationState::Fresh,
                     })) }
-                    slot => PendingCounterRequestKind::Unavailable(Box::new(PendingUnavailableCounterRequest {
+                    slot => { PendingCounterRequestKind::Unavailable(Box::new(PendingUnavailableCounterRequest {
                         slot,narrow:PendingNativeNarrow::empty(),acquisition:None,state:CounterPreparationState::Fresh,
-                    })),
+                    })) }
                 };
                 PendingCounterRequest { kind }
             }"#,
