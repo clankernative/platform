@@ -1231,7 +1231,10 @@ mod budget_tests {
             bootstrap: create.bootstrap().clone(),
             operation: Digest::new(b"retained-initial-completion"),
             parent_receipt: create.receipt()?.digest()?,
-            before: kernel::Versions { root: version.clone(), sentinel: version.clone() },
+            before: kernel::Versions {
+                root: version.clone(),
+                sentinel: version.clone(),
+            },
             holder: kernel::Holder {
                 principal: Digest::new(b"principal"),
                 pod_uid: "a6b27e63-16d8-4b99-92f6-2437e5b20f43".into(),
@@ -1241,25 +1244,47 @@ mod budget_tests {
         };
         let (root, sentinel) = completion.records()?;
         let snapshot = Snapshot {
-            root: Some(Versioned { value: root, version: version.clone() }),
-            sentinel: Some(Versioned { value: sentinel, version: version.clone() }),
-            create: Some(Versioned { value: create.receipt()?, version: version.clone() }),
-            activate: Some(Versioned { value: completion.receipt()?, version }),
+            root: Some(Versioned {
+                value: root,
+                version: version.clone(),
+            }),
+            sentinel: Some(Versioned {
+                value: sentinel,
+                version: version.clone(),
+            }),
+            create: Some(Versioned {
+                value: create.receipt()?,
+                version: version.clone(),
+            }),
+            activate: Some(Versioned {
+                value: completion.receipt()?,
+                version,
+            }),
         };
         let activation = crate::security_epoch::journal::snapshot_digest(&snapshot)?;
-        super::super::bootstrap::check_active_snapshot(&selection, &completion, &activation, &snapshot)?;
+        super::super::bootstrap::check_active_snapshot(
+            &selection,
+            &completion,
+            &activation,
+            &snapshot,
+        )?;
         for change in 0..7 {
             let mut original = super::super::native_clock::NativeAcquisition::fixture(
-                Digest::new(b"retained-initial-validation"), std::process::id(),
-                Duration::from_secs(10), Duration::from_secs(5),
+                Digest::new(b"retained-initial-validation"),
+                std::process::id(),
+                Duration::from_secs(10),
+                Duration::from_secs(5),
             );
             let budget = original.budget()?;
             let origin = (budget.start, budget.limit);
             let mut pending = PendingEpochRead {
                 budget: None,
                 observation: Some(EpochObservation {
-                    selection: Digest::of(&selection)?, snapshot: snapshot.clone(), budget,
-                    valid: true, local: PhantomData,
+                    selection: Digest::of(&selection)?,
+                    snapshot: snapshot.clone(),
+                    budget,
+                    valid: true,
+                    local: PhantomData,
                 }),
                 state: PendingEpochReadState::Ready,
             };
@@ -1269,8 +1294,17 @@ mod budget_tests {
             match change {
                 2 => selected.max_lease_seconds = 4,
                 3 => expected = Digest::new(b"foreign-activation"),
-                4 => pending.observation.as_mut().unwrap().snapshot.root.as_mut().unwrap().version =
-                    "2026-11-04T00:00:00.000002Z".to_owned().try_into()?,
+                4 => {
+                    pending
+                        .observation
+                        .as_mut()
+                        .unwrap()
+                        .snapshot
+                        .root
+                        .as_mut()
+                        .unwrap()
+                        .version = "2026-11-04T00:00:00.000002Z".to_owned().try_into()?
+                }
                 5 => pending.refuse(),
                 6 => pending.observation.as_mut().unwrap().snapshot.create = None,
                 _ => (),
@@ -1279,7 +1313,10 @@ mod budget_tests {
             let result = pending.check_initial_snapshot_data(&selected, request, &expected);
             assert_eq!(result.is_ok(), change == 0);
             assert!(pending.observation.is_some() && pending.budget.is_none());
-            assert_eq!(address, std::ptr::from_ref(pending.observation.as_ref().unwrap()));
+            assert_eq!(
+                address,
+                std::ptr::from_ref(pending.observation.as_ref().unwrap())
+            );
             assert_eq!(origin, {
                 let budget = &pending.observation.as_ref().unwrap().budget;
                 (budget.start, budget.limit)

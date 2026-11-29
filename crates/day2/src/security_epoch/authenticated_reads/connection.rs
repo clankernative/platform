@@ -4041,14 +4041,12 @@ mod tests {
                 let requested = match requested_kind {
                     0 => Ok(Ok(7_u32)),
                     1 => Ok(Err(Primary(requested_identity.clone()).into())),
-                    _ => Err(Box::new(requested_identity.clone())
-                        as Box<dyn std::any::Any + Send>),
+                    _ => Err(Box::new(requested_identity.clone()) as Box<dyn std::any::Any + Send>),
                 };
                 let posted = match posted_kind {
                     0 => Ok(Ok(())),
                     1 => Ok(Err(Primary(posted_identity.clone()).into())),
-                    _ => Err(Box::new(posted_identity.clone())
-                        as Box<dyn std::any::Any + Send>),
+                    _ => Err(Box::new(posted_identity.clone()) as Box<dyn std::any::Any + Send>),
                 };
                 let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     super::settle_counter_read_result(requested, posted)
@@ -4420,7 +4418,11 @@ mod tests {
 
     fn retained_initial_validation_shape(source: &str, firestore: &str) -> bool {
         let expected = [
-            (source, "CounterRequest", "check_retained_initial_snapshot", r#"{
+            (
+                source,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                r#"{
                 let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     pending.require_request(self)?;
                     ensure!(pending.state==CounterReadState::Checked,"epoch_counter_read_not_checked");
@@ -4431,8 +4433,13 @@ mod tests {
                 let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{self.post_retained_read(stage,pending)}));
                 if !matches!(&requested,Ok(Ok(()))) || !matches!(&posted,Ok(Ok(()))) {self.refuse();pending.refuse();}
                 settle_counter_read_result(requested,posted)
-            }"#),
-            (firestore, "PendingEpochRead", "check_initial_snapshot_data", r#"{
+            }"#,
+            ),
+            (
+                firestore,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                r#"{
                 let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     ensure!(self.state==PendingEpochReadState::Ready && self.budget.is_none() && self.observation.is_some(),"security_epoch_retained_read_not_ready");
                     let observed=self.observation.as_mut().expect("retained whole candidate");
@@ -4441,54 +4448,165 @@ mod tests {
                 }));
                 if !matches!(&requested,Ok(Ok(()))) {self.refuse();}
                 match requested {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}
-            }"#),
+            }"#,
+            ),
         ];
-        expected.into_iter().all(|(text,owner,name,expected)| {
-            same_completed_body(&parsed_completed_body(text,owner,name),expected)
+        expected.into_iter().all(|(text, owner, name, expected)| {
+            same_completed_body(&parsed_completed_body(text, owner, name), expected)
         })
     }
 
     #[test]
-    fn retained_initial_validation_binds_the_actual_candidate_and_independently_posts_before_transfer() {
+    fn retained_initial_validation_binds_the_actual_candidate_and_independently_posts_before_transfer()
+     {
         use quote::ToTokens as _;
-        let source=include_str!("connection.rs");
-        let firestore=include_str!("../firestore.rs");
-        assert!(retained_initial_validation_shape(source,firestore));
-        for (lower,owner,name,from,to) in [
-            (false,"CounterRequest","check_retained_initial_snapshot","pending . require_request (self)","Ok(())"),
-            (false,"CounterRequest","check_retained_initial_snapshot","pending . state == CounterReadState :: Checked","true"),
-            (false,"CounterRequest","check_retained_initial_snapshot","self . check (stage)","Ok(())"),
-            (false,"CounterRequest","check_retained_initial_snapshot",". check_initial_snapshot_data (selection , completion , activation)",". check_initial_snapshot_data (selection , completion , &foreign_activation())"),
-            (false,"CounterRequest","check_retained_initial_snapshot","self . post_retained_read (stage , pending)","Ok(())"),
-            (false,"CounterRequest","check_retained_initial_snapshot","self . refuse () ;",""),
-            (false,"CounterRequest","check_retained_initial_snapshot","pending . refuse () ;",""),
-            (false,"CounterRequest","check_retained_initial_snapshot","settle_counter_read_result (requested , posted)","Ok(())"),
-            (true,"PendingEpochRead","check_initial_snapshot_data","self . state == PendingEpochReadState :: Ready","true"),
-            (true,"PendingEpochRead","check_initial_snapshot_data","self . budget . is_none ()","true"),
-            (true,"PendingEpochRead","check_initial_snapshot_data","self . observation . is_some ()","true"),
-            (true,"PendingEpochRead","check_initial_snapshot_data","observed . check_binding (selection)","Ok(())"),
-            (true,"PendingEpochRead","check_initial_snapshot_data","super :: bootstrap :: check_active_snapshot (selection , completion , activation , observed . snapshot ())","Ok(())"),
-            (true,"PendingEpochRead","check_initial_snapshot_data","self . refuse () ;",""),
-            (true,"PendingEpochRead","check_initial_snapshot_data","std :: panic :: resume_unwind (panic)","Ok(())"),
+        let source = include_str!("connection.rs");
+        let firestore = include_str!("../firestore.rs");
+        assert!(retained_initial_validation_shape(source, firestore));
+        for (lower, owner, name, from, to) in [
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "pending . require_request (self)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "pending . state == CounterReadState :: Checked",
+                "true",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "self . check (stage)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                ". check_initial_snapshot_data (selection , completion , activation)",
+                ". check_initial_snapshot_data (selection , completion , &foreign_activation())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "self . post_retained_read (stage , pending)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "self . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "pending . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "check_retained_initial_snapshot",
+                "settle_counter_read_result (requested , posted)",
+                "Ok(())",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "self . state == PendingEpochReadState :: Ready",
+                "true",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "self . budget . is_none ()",
+                "true",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "self . observation . is_some ()",
+                "true",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "observed . check_binding (selection)",
+                "Ok(())",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "super :: bootstrap :: check_active_snapshot (selection , completion , activation , observed . snapshot ())",
+                "Ok(())",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "self . refuse () ;",
+                "",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "check_initial_snapshot_data",
+                "std :: panic :: resume_unwind (panic)",
+                "Ok(())",
+            ),
         ] {
-            let text=if lower {firestore}else{source};
-            let mut parsed=syn::parse_file(text).unwrap();
-            let mut targets=0;
+            let text = if lower { firestore } else { source };
+            let mut parsed = syn::parse_file(text).unwrap();
+            let mut targets = 0;
             for item in &mut parsed.items {
-                let syn::Item::Impl(item)=item else{continue};
-                if !matches!(&*item.self_ty,syn::Type::Path(p)if p.path.segments.len()==1 && p.path.segments[0].ident==owner) {continue;}
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(p)if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+                {
+                    continue;
+                }
                 for member in &mut item.items {
-                    let syn::ImplItem::Fn(method)=member else{continue};
-                    if method.sig.ident!=name {continue;}
-                    targets+=1;
-                    let body=completed_tokens(method.block.to_token_stream());
-                    assert_eq!(body.matches(from).count(),1,"actual {owner}::{name} mutation target");
-                    method.block=syn::parse_str(&body.replacen(from,to,1)).unwrap();
+                    let syn::ImplItem::Fn(method) = member else {
+                        continue;
+                    };
+                    if method.sig.ident != name {
+                        continue;
+                    }
+                    targets += 1;
+                    let body = completed_tokens(method.block.to_token_stream());
+                    assert_eq!(
+                        body.matches(from).count(),
+                        1,
+                        "actual {owner}::{name} mutation target"
+                    );
+                    method.block = syn::parse_str(&body.replacen(from, to, 1)).unwrap();
                 }
             }
-            assert_eq!(targets,1);
-            let changed=parsed.to_token_stream().to_string();
-            assert!(!retained_initial_validation_shape(if lower{source}else{&changed},if lower{&changed}else{firestore}),"{owner}::{name} bypass");
+            assert_eq!(targets, 1);
+            let changed = parsed.to_token_stream().to_string();
+            assert!(
+                !retained_initial_validation_shape(
+                    if lower { source } else { &changed },
+                    if lower { &changed } else { firestore }
+                ),
+                "{owner}::{name} bypass"
+            );
         }
     }
 }
