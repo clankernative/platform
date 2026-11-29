@@ -3235,6 +3235,13 @@ mod tests {
         }
     }
 
+    fn retained_checked_tail(body: &syn::Block, state: syn::Expr) -> bool {
+        let count = body.stmts.len();
+        count >= 2
+            && retained_same_statement(&body.stmts[count - 2], syn::parse_quote!(self.state = #state;))
+            && retained_same_statement(&body.stmts[count - 1], syn::Stmt::Expr(syn::parse_quote!(Ok(())), None))
+    }
+
     fn retained_posts_shape(source: &str) -> bool {
         let Some(provider) = retained_method(source, "PendingProviderRequest", "prepare") else {
             return false;
@@ -3295,6 +3302,7 @@ mod tests {
             return false;
         };
         volume.stmts.len() == 6
+            && retained_checked_tail(&volume, syn::parse_quote!(ProviderRequestState::Checked))
             && retained_local(&volume.stmts[0], "requested").is_some()
             && retained_same_statement(
                 &volume.stmts[1],
@@ -3321,6 +3329,10 @@ mod tests {
         use quote::ToTokens;
         let source = include_str!("native_volume.rs");
         assert!(retained_posts_shape(source));
+        let early_drop = retained_mutated_method(source, "PendingCurrentVolume", "prepare", |body| {
+            *body.stmts.last_mut().unwrap() = syn::Stmt::Expr(syn::parse_quote!(Ok({ drop(self.phase.take()); })), None);
+        });
+        assert!(!retained_posts_shape(&early_drop));
         let bypass =
             retained_mutated_method(source, "PendingCurrentVolume", "post_owner", |body| {
                 let original = body.clone();
