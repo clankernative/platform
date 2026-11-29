@@ -1721,8 +1721,7 @@ mod tests {
 
     fn received_released(raw: i32) {
         let error = std::fs::symlink_metadata(format!("/proc/self/fd/{raw}"))
-            .err()
-            .expect("isolated owned descriptor must be closed");
+            .expect_err("isolated owned descriptor must be closed");
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     }
 
