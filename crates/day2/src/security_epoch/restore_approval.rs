@@ -44,7 +44,7 @@ impl TargetBinding {
 
 /// Identity DATA only. An email or this decoded pair cannot authenticate an
 /// executor. The actual owner must verify identity, subject binding and current
-/// policy.admins membership independently. Approver and executor may be equal.
+/// app administrator membership independently. Approver and executor may be equal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AdminIdentity {

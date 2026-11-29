@@ -56,6 +56,7 @@ fn actual_durable_authority_changes_cannot_rebind_the_captured_selection() -> Re
         policy: Some(crate::authority::Policy {
             row_owners: Default::default(),
             version: 1,
+            org_admins: Default::default(),
             admins: [
                 "approver@example.test".to_owned(),
                 "executor@example.test".to_owned(),

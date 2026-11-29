@@ -212,7 +212,7 @@ InstanceRender :: [].{
 					),
 					("pod_pids_limit", Whole(pod_pids_limit)),
 					("backup_bucket", Text(bound.backup_bucket)),
-				]
+				].concat(if names.org_admins.is_empty() [] else [("org_admins", Texts(names.org_admins))])
 			}
 		}
 
@@ -544,6 +544,22 @@ tfvars = |raw| match InstanceSpec.from_json(raw) {
 		InstanceRender.roots(spec).map(|root| "${root.label()} ${root.tfvars_json(names)}")
 	}
 	Err(_) => []
+}
+
+expect {
+	with_org_admins = sample_without_oidc.replace_first(
+		"\"apps\":{\"go\":",
+		"\"org_admins\":[\"it@example.com\"],\"apps\":{\"go\":",
+	)
+	tfvars(with_org_admins) == tfvars(sample_without_oidc).map(
+		|row| {
+			if row.starts_with("day2-app/") {
+				row.drop_suffix("}").concat(",\"org_admins\":[\"it@example.com\"]}")
+			} else {
+				row
+			}
+		},
+	)
 }
 
 # Golden: without forge.oidc. Only the edges carry an extension's download paths, and an edge without one renders none.

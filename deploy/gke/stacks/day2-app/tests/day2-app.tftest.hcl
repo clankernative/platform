@@ -1205,6 +1205,23 @@ run "renders_authority_from_the_artifact_for_admins" {
   }
 }
 
+run "renders_organization_admins_separately_from_app_owners" {
+  command = plan
+
+  variables {
+    admins     = ["owner@example.com"]
+    org_admins = ["it@example.com"]
+  }
+
+  assert {
+    condition = jsondecode(kubernetes_config_map_v1.instance.data["instance.json"]).apps.example_app.rendered_authority == {
+      admins     = ["owner@example.com"]
+      org_admins = ["it@example.com"]
+    }
+    error_message = "The rendered authority must preserve the owners and organization administrators independently."
+  }
+}
+
 run "refuses_an_app_without_admins" {
   command = plan
 

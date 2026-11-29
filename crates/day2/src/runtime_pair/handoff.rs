@@ -571,8 +571,7 @@ pub fn inspect_aborted(runtime: &Runtime, id: &str, operator: &LocalOperator) ->
             runtime.operators()?.contains(operator.name())
                 || authority_state::current(db)?
                     .policy()?
-                    .admins
-                    .contains(operator.name()),
+                    .is_admin(operator.name()),
             "rollout_operator_required"
         );
         runtime.check_binding(db)?;
@@ -612,8 +611,7 @@ fn update(
             runtime.operators()?.contains(operator.name())
                 || authority_state::current(db)?
                     .policy()?
-                    .admins
-                    .contains(operator.name()),
+                    .is_admin(operator.name()),
             "rollout_operator_required"
         );
         ensure!(

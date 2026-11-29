@@ -246,6 +246,50 @@ fn owner_changes_reject_managed_clients_without_mutating_authority() -> Result<(
 }
 
 #[test]
+fn organization_admins_have_owner_permissions_without_changing_the_owner_list() -> Result<()> {
+    use day2::{
+        authority_state::{self, LocalOperator},
+        owners,
+    };
+    let world = World::new()?;
+    let path = world.runtime.instance_path();
+    let mut config = serde_json::to_value(Instance::load(path)?)?;
+    config["identity"] = json!({"scheme":"google_iap","hosted_domain":"example.com"});
+    config["control"] = json!({
+        "version":1,"state_directory":world.directory.path().join("control"),
+        "operators":["operator"],"sources":{},"apps":{}
+    });
+    let operator = LocalOperator::assert_local("operator")?;
+    let mut db = rusqlite::Connection::open(world.runtime.db())?;
+    for (request, org_admins, allowed) in [
+        ("grant-organization-admin", json!(["it@example.com"]), true),
+        ("revoke-organization-admin", json!([]), false),
+    ] {
+        config["apps"]["owned"]["authority"]["org_admins"] = org_admins;
+        fs::write(path, serde_json::to_vec(&config)?)?;
+        let runtime = Runtime::load(path, "owned")?;
+        let stamp = authority_state::current(&db)?.stamp;
+        authority_state::apply_desired(&runtime, &operator, request, Some(stamp))?;
+        let inspect = owners::inspect(&runtime, &operator)?;
+        assert_eq!(inspect.owners, ["admin".to_owned()].into());
+        assert!(inspect.desired_matches_active);
+        let tx = db.transaction()?;
+        for permission in owners::PERMISSIONS {
+            owners::authorize_in(&tx, &runtime, "admin", permission)?;
+            assert_eq!(
+                owners::authorize_in(&tx, &runtime, "it@example.com", permission).is_ok(),
+                allowed
+            );
+            assert!(
+                owners::authorize_in(&tx, &runtime, "employee@example.com", permission).is_err()
+            );
+        }
+        tx.rollback()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn owner_permission_reads_use_live_authority_and_restores_do_not_grant_access() -> Result<()> {
     use day2::{
         authority_state::{self, LocalOperator},

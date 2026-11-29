@@ -95,7 +95,7 @@ fn project(db: &Connection, metadata: &InitialStoreMetadata) -> Result<Controlle
         "controller_admin_application_disabled"
     );
     Ok(ControllerAdminData {
-        members: active.policy()?.admins.clone(),
+        members: active.policy()?.administrators().cloned().collect(),
         authority: active.stamp,
     })
 }

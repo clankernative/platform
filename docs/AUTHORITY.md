@@ -27,7 +27,7 @@ creator. The selector is not itself a principal or an administrator. See
 [managed API admission](CREDENTIALS.md#managed-api-admission) for frozen grants
 and durable invocation checks.
 The platform audit viewer, audit APIs and audit CLI commands are available only
-to the enabled app policy's `admins` (owners). Membership and operation grants
+to the enabled app policy's `admins` or `org_admins`. Membership and operation grants
 cannot extend that access. Apps may expose their own history through a query
 using `Audit.history`, with the query's ordinary operation authority deciding
 its audience; see [SDK-CAPABILITIES.md](SDK-CAPABILITIES.md).
@@ -53,6 +53,9 @@ Policy version 1 contains:
 
 - `admins`: actor identities that may bypass an owner row predicate, not all
   other checks.
+- `org_admins`: approved individual addresses at the verified hosted domain.
+  They have the same app permissions and row scope as owners. Their role is
+  activated with authority and stays separate from the app's owner list.
 - `operations`: an exact entry for every compiled operation, with allowed
   `actors`, an explicit execution `mode`, and per-model grants. An empty actor
   list is an explicit denial; an omitted operation makes the policy incomplete.
@@ -131,7 +134,8 @@ authority rendered from its artifact:
 
 ```json
 {"artifact": "artifacts/…", "readers": [], "writers": [],
- "rendered_authority": {"admins": ["ada@example.com", "ci@project.iam.gserviceaccount.com"]}}
+  "rendered_authority": {"admins": ["ada@example.com", "ci@project.iam.gserviceaccount.com"],
+                         "org_admins": ["it@example.com"]}}
 ```
 
 `authority` is left out and `readers` and `writers` are empty. The installation
@@ -174,7 +178,7 @@ renders each application that declares audiences with stand-in inputs and every
 schedule and endpoint bound, so such a contract fails when it is built, not when
 it is deployed. An artifact built before audiences declares none and is refused,
 as is a binding that names an undeclared schedule or endpoint. The desired
-authority's request fingerprint covers the admins and the schedule and endpoint
+authority's request fingerprint covers both administrator lists and the schedule and endpoint
 bindings.
 
 An operation that reads an OAuth connection declares the read like any other:
@@ -265,8 +269,9 @@ activated again; domain entries never outlive the verification they rely on.
 ### The app's owners
 
 An operation's `actors` and a resource grant's `actors` may contain the exact
-entry `owners`. It admits the app's current owners, the policy's `admins`, so an
-operation for owners follows every owner change without being rewritten:
+entry `owners`. It admits the app's current owners and organization
+administrators under the active policy, so owner changes apply without
+rewriting operation grants:
 
 ```json
 {"version": 1, "admins": ["ada@example.com"], "operations": {
@@ -275,7 +280,7 @@ operation for owners follows every owner change without being rewritten:
 
 The entry admits an actor only when all of these hold:
 
-- **The actor is one of this policy's `admins`.** The entry is resolved against
+- **The actor is in this policy's `admins` or `org_admins`.** The entry is resolved against
   the app's active authority, read in the same transaction as the decision, and
   never against another app's owners. An owner added or removed with
   [`day2 platform owners`](APP-OWNERS.md) is admitted or refused on the next

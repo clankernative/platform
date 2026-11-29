@@ -663,8 +663,7 @@ fn maintenance_lease(
         runtime.operators()?.contains(operator.name())
             || runtime.sql_read(|db| Ok(crate::authority_state::current(db)?
                 .policy()?
-                .admins
-                .contains(operator.name())))?,
+                .is_admin(operator.name())))?,
         "maintenance_operator_required"
     );
     Ok(StoreMaintenanceLease {

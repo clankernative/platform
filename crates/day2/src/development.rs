@@ -1236,6 +1236,7 @@ pub fn local_policy_for(artifact: &LoadedArtifact, actor: &str) -> Result<Policy
     let policy = Policy {
         row_owners: Default::default(),
         version: 1,
+        org_admins: Default::default(),
         // The development actor owns a disposable instance, which is what lets
         // it read that instance's platform audit log. Rows are granted to every
         // operation below regardless, so owning them bypasses nothing further.
@@ -2717,6 +2718,7 @@ mod people_resource_tests {
         let mut policy = Policy {
             row_owners: Default::default(),
             version: 1,
+            org_admins: Default::default(),
             admins: BTreeSet::from(["developer".into()]),
             delegations: BTreeMap::new(),
             constraints: BTreeMap::new(),
@@ -2798,6 +2800,7 @@ mod people_resource_tests {
         let selected = Policy {
             row_owners: Default::default(),
             version: 1,
+            org_admins: Default::default(),
             admins: BTreeSet::new(),
             delegations: BTreeMap::new(),
             constraints: BTreeMap::new(),
@@ -3133,6 +3136,7 @@ mod people_resource_tests {
         let policy = Policy {
             row_owners: Default::default(),
             version: 1,
+            org_admins: Default::default(),
             admins: BTreeSet::new(),
             delegations: Default::default(),
             constraints: BTreeMap::new(),
@@ -3191,6 +3195,7 @@ mod people_resource_tests {
         let policy = Policy {
             row_owners: Default::default(),
             version: 1,
+            org_admins: Default::default(),
             admins: BTreeSet::new(),
             delegations: Default::default(),
             constraints: BTreeMap::new(),

@@ -177,6 +177,7 @@ mod tests {
             policy: Some(crate::authority::Policy {
                 row_owners: Default::default(),
                 version: 1,
+                org_admins: Default::default(),
                 admins: BTreeSet::from([admin.to_owned()]),
                 operations: Default::default(),
                 constraints: Default::default(),

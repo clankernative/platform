@@ -19,6 +19,7 @@ const ARTIFACT: &str = "synthetic-artifact";
 fn access_policy(admin: &str) -> AccessPolicy {
     AccessPolicy {
         version: 1,
+        org_admins: Default::default(),
         admins: BTreeSet::from([admin.into()]),
         delegations: BTreeMap::new(),
         row_owners: BTreeMap::new(),

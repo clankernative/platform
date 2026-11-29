@@ -59,6 +59,7 @@ derivation; there is no second schema.
   },
   "domains": { "people": "example.com", "apps": "apps.example.com" },
   "operators": ["ada@example.com", "grace@example.com"],
+  "org_admins": ["ada@example.com"],
   "apps": {
     "go": {
       "sdk": "sha256:<release manifest digest>",
@@ -82,10 +83,11 @@ derivation; there is no second schema.
 }
 ```
 
-- Every object is exact. Each field is required, except `forge.oidc`, and unknown
-  fields fail.
-- `operators` and the `apps` keys must be strictly sorted, so one spec has
-  exactly one spelling.
+- Every object is exact. Each field is required except `forge.oidc` and
+  `org_admins`. Unknown fields fail.
+- `operators`, `org_admins` and the `apps` keys must be strictly sorted.
+  Organization administrators are verified-domain people and the list defaults
+  to empty.
 - `platform` is a full commit of `github.com/clankernative/platform`. The
   repository is a platform constant, not an input, so an instance cannot select a
   fork.
@@ -222,7 +224,7 @@ size preset or a fixed platform constant:
 | `cluster` | `project_id`, `region`, `zone`, `cluster_name`, `cluster_labels`, `subnet_cidr`, `pod_cidr`, `service_cidr`, `shared_node_pod_pids_limit` |
 | `tenancy` | `kube_context`, `app_namespace_prefix` |
 | `app-edge` | `project_id`, `region`, `cluster_name`, `cluster_location`, `kube_context`, `app_id`, `namespace_prefix`, `domain`, `iap_members`, `deployer_subjects`, `offsite_backup_readers`, `sqlite_storage_gb`, `storage_class_name`, `kube_dns_service_ip`, `cluster_cidrs`, `public_download_paths` (empty without `extension`); `app_ci` with `forge.oidc` |
-| `day2-app` | `kube_context`, `app_id`, `namespace`, `installation`, `environment`, `hosted_domain`, `admins`, `edge_origin`, `runtime_resources`, `pod_pids_limit`, `backup_bucket` |
+| `day2-app` | `kube_context`, `app_id`, `namespace`, `installation`, `environment`, `hosted_domain`, `admins`, `org_admins` when selected, `edge_origin`, `runtime_resources`, `pod_pids_limit`, `backup_bucket` |
 
 - **People.** Only the `operators` deploy an app by hand
   (`deployer_subjects`). They also hold every app's off-site backups and are
@@ -230,7 +232,10 @@ size preset or a fixed platform constant:
   `owners` get no infrastructure authority. CI service accounts hold
   project-level grants from the instance's bootstrap and are never listed in
   infrastructure inputs. An app's `admins` are its owners and the apply
-  identity: in-app authority, not infrastructure.
+  identity. The explicitly configured `org_admins` receive app-owner
+  permissions on all installed apps, including app secrets and SQLite exports.
+  Enable the list after the instance operator and serving runtimes support it.
+  The role takes effect when each app activates the updated authority.
 - **Sizes.** The app resources row above. Every preset has the same volume
   until resizing is designed: moving an app to a size with a smaller volume
   would try to shrink its PVC, which cannot shrink.

@@ -254,8 +254,7 @@ pub fn admit(runtime: &Runtime, id: &str, operator: &LocalOperator) -> Result<Re
             runtime.operators()?.contains(operator.name())
                 || authority_state::current(tx)?
                     .policy()?
-                    .admins
-                    .contains(operator.name()),
+                    .is_admin(operator.name()),
             "rollout_operator_required"
         );
         ensure!(

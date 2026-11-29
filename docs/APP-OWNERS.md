@@ -1,7 +1,10 @@
 # App owners and CLI management
 
 An app's owners are exactly `policy.admins` in its active authority document.
-There is no separate registry, global owner role or mutable desired-file grant.
+The same document can also contain `policy.org_admins` from the installation's
+approved organization administrator list. They pass app-owner permission checks
+without appearing in the app's owner list. Changes take effect through authority
+activation.
 The shared native `owners::authorize_in` guard covers `audit.read`,
 `secrets.list`, `secrets.read`, `secrets.create`, `secrets.rotate`, `secrets.delete`,
 `sqlite.download` and `prototype.source.download`. Audit reads and [app secret storage](APP-SECRETS.md) use this
@@ -21,11 +24,12 @@ operator-activated app namespace; ownership grants no arbitrary provider or
 installation authority. Being an owner grants no app operation, membership or
 resource access by itself. A policy grants owners an operation or resource by
 naming the [`owners` entry](AUTHORITY.md#the-apps-owners) in its `actors`.
-That entry resolves to the current owners who are individual people, on every
-decision, so the commands below change who may use those operations
+That entry resolves to the current individual owners and organization
+administrators on every decision, so the commands below change who may use those operations
 immediately, without a policy apply. Membership still applies. Readers,
-writers, service principals and installation operators do not become owners.
-An operator needs an explicit app owner entry to pass an owner permission check.
+writers and service principals do not become owners. An installation operator
+needs an app owner or an organization administrator binding to pass an owner
+permission check.
 
 ## Local operator commands
 
@@ -61,7 +65,7 @@ All commands emit one JSON object on success:
 Native errors follow the platform CLI's existing stderr/nonzero-exit contract.
 No secret material or private replay evidence belongs in these results.
 `list` returns `stamp`, `enabled`, active `owners`, `desired_owners`,
-`desired_matches_active` and the seven permission names. It never includes the
+`desired_matches_active` and the permission names. It never includes the
 rest of the app policy or provider bindings. `check` returns the requested
 `actor`, `permission` and `allowed` boolean. False is a diagnostic denial, not a
 failure to evaluate the command. The standalone Rust CLI maps it to exit code 3.
