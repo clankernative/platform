@@ -253,10 +253,13 @@ fn controller_offer_codec_requires_its_exact_closed_map_and_complete_lineage() -
         assert!(decode_controller_offer_data(&raw).is_err());
     }
     let text = std::str::from_utf8(&wire)?;
+    let offer_text = serde_json::to_string(&signed.data.offer)?;
+    assert_eq!(text.matches(&offer_text).count(), 1);
     for key in ["connection", "issuer"] {
         let needle = format!("\"{key}\":");
-        assert_eq!(text.matches(&needle).count(), 1);
-        let duplicate = text.replacen(&needle, &format!("\"{key}\":null,{needle}"), 1);
+        assert_eq!(offer_text.matches(&needle).count(), 1);
+        let changed = offer_text.replacen(&needle, &format!("\"{key}\":null,{needle}"), 1);
+        let duplicate = text.replacen(&offer_text, &changed, 1);
         assert!(decode_controller_offer_data(duplicate.as_bytes()).is_err());
     }
     let mut oversized = wire.clone();
