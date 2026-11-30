@@ -33,6 +33,7 @@ impl EnrolledStorageStage<'_, '_> {
         exchange: &Digest,
     ) -> Result<Message> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            closing.begin_signing()?;
             self.stage.require_current_role()?;
             ensure!(
                 self.stage.owner.role == NativeRole::EpochController,

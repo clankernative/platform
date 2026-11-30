@@ -37,6 +37,7 @@ pub(in crate::security_epoch) struct SourceCloseSigningState {
     statement: Option<day2_capabilities::Digest>,
     exchange: Option<day2_capabilities::Digest>,
     attempted: bool,
+    key_attempted: bool,
     refused: bool,
 }
 
@@ -353,7 +354,7 @@ mod source_close_controls {
                 syn::visit::visit_expr_struct(self, node);
             }
             fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
-                if matches!(&*node.left,syn::Expr::Field(field) if normalized(&field.member)=="attempted")
+                if matches!(&*node.left,syn::Expr::Field(field) if matches!(normalized(&field.member).as_str(),"attempted"|"key_attempted"))
                 {
                     self.resets += 1;
                 }
@@ -388,11 +389,21 @@ mod source_close_controls {
     }
 
     fn fixed_signer_guard(source: &str) -> bool {
-        let body =
-            normalized(&method(source, "EnrolledStorageStage", "sign_backup_source_closed").block);
-        ordered(
+        let real=method(source, "EnrolledStorageStage", "sign_backup_source_closed");
+        let body = normalized(&real.block);
+        let syn::Stmt::Local(local)=&real.block.stmts[0] else{return false;};
+        let Some(init)=&local.init else{return false;};
+        let syn::Expr::Call(catch)=&*init.expr else{return false;};
+        let syn::Expr::Call(assert)=&catch.args[0] else{return false;};
+        let syn::Expr::Closure(closure)=&assert.args[0] else{return false;};
+        let syn::Expr::Block(block)=&*closure.body else{return false;};
+        let expected:syn::Stmt=syn::parse_quote!(closing.begin_signing()?;);
+        normalized(&block.block.stmts[0])==normalized(&expected)
+        && body.matches("closing . begin_signing ()").count()==1
+        && ordered(
             &body,
             &[
+                "closing . begin_signing () ?",
                 "require_current_role",
                 "NativeRole :: EpochController",
                 "storage_statement_data",
@@ -415,6 +426,8 @@ mod source_close_controls {
         let body =
             normalized(&method(source, "EnrolledStorageStage", "sign_backup_source_closed").block);
         for (old, new) in [
+            ("closing . begin_signing () ? ;", ""),
+            ("closing . begin_signing () ? ;", "closing . begin_signing () ? ; closing . begin_signing () ? ;"),
             (
                 "closing . check (self . stage , & sender , exchange) ? ;",
                 "",
@@ -441,6 +454,50 @@ mod source_close_controls {
             &moved
         )));
     }
+
+    #[test]
+    fn source_closed_key_reducer_refuses_same_borrow_duplicate_failure_panic_and_reborrow() {
+        // Deliberately NO SameEnrolledOwner, statement, snapshot or native
+        // signer exists here. Only the actual negative reducer is exercised;
+        // these empty fixtures cannot pass the real source check.
+        for cut in 0..3 {
+            let mut state=super::SourceCloseSigningState {same:None,statement:None,exchange:None,attempted:false,key_attempted:false,refused:false};
+            let mut content=None;
+            {
+                let mut loan=super::SourceCloseSigningLoan {state:&mut state,content:&mut content};
+                loan.spend().unwrap();
+                loan.begin_signing().unwrap();
+                match cut {
+                    1=>loan.refuse(),
+                    2=>{
+                        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||std::panic::panic_any(7_u8))).is_err());
+                        loan.refuse();
+                    }
+                    _=>{}
+                }
+                assert!(loan.begin_signing().is_err());
+            }
+            assert!(state.attempted && state.key_attempted && state.refused && state.same.is_none());
+            let mut loan=super::SourceCloseSigningLoan {state:&mut state,content:&mut content};
+            assert!(loan.spend().is_err());
+            assert!(loan.begin_signing().is_err());
+        }
+        let source=include_str!("source.rs");
+        let expected:syn::Block=syn::parse_quote!({
+            let spent=std::mem::replace(&mut self.state.key_attempted,true);
+            if spent || !self.state.attempted || self.state.refused {
+                self.refuse();
+                anyhow::bail!("backup_source_close_key_spent");
+            }
+            Ok(())
+        });
+        let actual=normalized(&method(source,"SourceCloseSigningLoan","begin_signing").block);
+        assert_eq!(actual,normalized(&expected));
+        for(old,new)in[("std :: mem :: replace (& mut self . state . key_attempted , true)","false"),("spent || ! self . state . attempted || self . state . refused","false")] {
+            assert_eq!(actual.matches(old).count(),1);
+            assert_ne!(actual.replacen(old,new,1),normalized(&expected));
+        }
+    }
 }
 
 impl SourceCloseSigningState {
@@ -454,6 +511,7 @@ impl SourceCloseSigningState {
             ensure!(
                 !self.refused
                     && !self.attempted
+                    && !self.key_attempted
                     && self.same.is_none()
                     && self.statement.is_none()
                     && self.exchange.is_none(),
@@ -474,6 +532,18 @@ impl SourceCloseSigningState {
 }
 
 impl SourceCloseSigningLoan<'_> {
+    /// The fixed key boundary also spends its own persistent opportunity.
+    /// Reusing this SAME short borrow cannot repeat a successful/uncertain key
+    /// operation, even if a caller accidentally invokes the signer twice.
+    pub(in crate::security_epoch) fn begin_signing(&mut self) -> Result<()> {
+        let spent = std::mem::replace(&mut self.state.key_attempted, true);
+        if spent || !self.state.attempted || self.state.refused {
+            self.refuse();
+            anyhow::bail!("backup_source_close_key_spent");
+        }
+        Ok(())
+    }
+
     fn spend(&mut self) -> Result<()> {
         let spent = std::mem::replace(&mut self.state.attempted, true);
         if spent || self.state.refused {
@@ -492,6 +562,7 @@ impl SourceCloseSigningLoan<'_> {
         let result = (|| {
             ensure!(
                 self.state.attempted
+                    && self.state.key_attempted
                     && !self.state.refused
                     && self.content.is_some()
                     && self.state.statement.as_ref() == Some(statement)
@@ -1253,6 +1324,7 @@ pub(in crate::security_epoch) fn capture<'capture, 'source, 'storage, 'original,
         statement: None,
         exchange: None,
         attempted: false,
+        key_attempted: false,
         refused: false,
     };
     loan.bind_source_close_signer(&mut close_signing)?;
