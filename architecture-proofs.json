@@ -15,7 +15,7 @@
     {
       "source": "crates/day2/src/oauth/native_management.rs",
       "scope": "const",
-      "fingerprint": "sha256:eac99a49670ee00055b4e1c9766bbfecf8e02bd843c12b43eee351c436b4203d",
+      "fingerprint": "sha256:637754362f04f14a4cbd4c8d2fc2ef89b5914ecb6cf993080f8b89857c90afce",
       "registration": null
     },
     {
@@ -39,7 +39,7 @@
     {
       "source": "crates/day2/src/oauth/native_management/response_tickets.rs",
       "scope": "const",
-      "fingerprint": "sha256:c902b1cecbaf73fba858c5cd3ae34a51e1cd04cb9489cf38dad2baeb5b3cfb1e"
+      "fingerprint": "sha256:4eff16357692ba31b05c3053b3d47ad475d9096a9298ce4aa382e72c047b8e7e"
     },
     {
       "source": "crates/day2/src/oauth/restore.rs",
@@ -193,7 +193,7 @@
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
       "scope": "const",
-      "fingerprint": "sha256:e47446166ed926fa0fc01a58126934306e2fcf96620b52105a6aa32b14b04b43",
+      "fingerprint": "sha256:0069104de913c19fa1e0c1c91f4998b9eaa3e06b374454d307c1f27677e468e3",
       "registration": null
     },
     {
@@ -346,7 +346,7 @@
     {
       "source": "crates/day2/src/security_epoch/storage_authority/initial/backup_source.rs",
       "scope": "const",
-      "fingerprint": "sha256:bddf9053794f804c79d4c66877981cf419addcfa232a1f32fa30f0e0e21c29f1"
+      "fingerprint": "sha256:2f9c34664822faec8ad2335e0c8151bf0a1a67b321d56e1b922fe665d7c61ade"
     },
     {
       "source": "crates/day2/src/security_epoch/storage_authority/native_volume.rs",
@@ -1082,66 +1082,6 @@
       "proof_uses": [],
       "kind": "private_material",
       "consuming_methods": []
-    },
-    {
-      "source": "crates/day2/src/oauth/native_management.rs",
-      "type_name": "AppBackupSourceAttempt",
-      "owning_children": [
-        {
-          "source": "crates/day2/src/oauth/native_management/consumer_context.rs",
-          "registration": {
-            "source": "crates/day2/src/oauth/native_management.rs",
-            "module": "consumer_context"
-          }
-        },
-        {
-          "source": "crates/day2/src/oauth/native_management/protected_restore.rs",
-          "registration": {
-            "source": "crates/day2/src/oauth/native_management.rs",
-            "module": "protected_restore"
-          }
-        },
-        {
-          "source": "crates/day2/src/oauth/native_management/request.rs",
-          "registration": {
-            "source": "crates/day2/src/oauth/native_management.rs",
-            "module": "request"
-          }
-        },
-        {
-          "source": "crates/day2/src/oauth/native_management/response.rs",
-          "registration": {
-            "source": "crates/day2/src/oauth/native_management.rs",
-            "module": "response"
-          }
-        },
-        {
-          "source": "crates/day2/src/oauth/native_management/response_tickets.rs",
-          "registration": {
-            "source": "crates/day2/src/oauth/native_management.rs",
-            "module": "response_tickets"
-          }
-        }
-      ],
-      "methods": [
-        "fn run (mut self , hold : & mut AppBackupExclusion < '_ >) -> Result < std :: convert :: Infallible >"
-      ],
-      "factories": [
-        {
-          "owner": null,
-          "signature": "pub (crate) fn await_controller_backup_source (runtime : & crate :: store :: Runtime) -> Result < std :: convert :: Infallible >"
-        }
-      ],
-      "material_uses": [
-        {
-          "owner": "AppBackupSourceAttempt < '_ , '_ >",
-          "signature": "fn run (mut self , hold : & mut AppBackupExclusion < '_ >) -> Result < std :: convert :: Infallible >"
-        }
-      ],
-      "proof_uses": [],
-      "kind": "private_material",
-      "consuming_methods": [],
-      "destructor": "sha256:7ebdb38128ebdeedd317b1a9777d256ea34250c8d0b8e3030017365d072bb0fb"
     },
     {
       "source": "crates/day2/src/oauth/native_management.rs",
@@ -2872,6 +2812,8 @@
       "consuming_methods": [],
       "methods": [
         "pub (crate) fn check_drained (& mut self) -> Result < () >",
+        "pub (crate) fn finish_source (& mut self , terminal : & mut crate :: security_epoch :: native_enrollment :: AppBackupTerminal < '_ , '_ , '_ , '_ , '_ , '_ , '_ , >) -> Result < () >",
+        "pub (crate) fn post_source_action (& mut self , requested : std :: thread :: Result < Result < () > >) -> Result < () >",
         "pub (crate) fn refuse (& mut self)"
       ],
       "factories": [
@@ -2887,12 +2829,66 @@
         },
         {
           "owner": "AppBackupExclusion < '_ >",
+          "signature": "pub (crate) fn finish_source (& mut self , terminal : & mut crate :: security_epoch :: native_enrollment :: AppBackupTerminal < '_ , '_ , '_ , '_ , '_ , '_ , '_ , >) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupExclusion < '_ >",
+          "signature": "pub (crate) fn post_source_action (& mut self , requested : std :: thread :: Result < Result < () > >) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupExclusion < '_ >",
           "signature": "pub (crate) fn refuse (& mut self)"
         }
       ],
       "owning_children": [],
       "proof_uses": [],
-      "destructor": "sha256:f5047fcaeb7c1984a6ca0b3b3d3aff630716cea7d5b17ef26e313854cd4d646e"
+      "destructor": "sha256:580a9310b753f382b67403af0a83cd115c9ca1ba6da9bac6dac007f0eb36d9c1"
+    },
+    {
+      "source": "crates/day2/src/oauth/native_management/response_tickets.rs",
+      "type_name": "AppBackupLedgerPoison",
+      "owning_children": [],
+      "methods": [],
+      "factories": [
+        {
+          "owner": "AppBackupExclusion < '_ >",
+          "signature": "pub (crate) fn finish_source (& mut self , terminal : & mut crate :: security_epoch :: native_enrollment :: AppBackupTerminal < '_ , '_ , '_ , '_ , '_ , '_ , '_ , >) -> Result < () >"
+        }
+      ],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:bfb10302c050dde84062d3e059aefb1b37e82fe71b53877b5b11faf324ee49c0"
+    },
+    {
+      "source": "crates/day2/src/oauth/native_management/response_tickets.rs",
+      "type_name": "AppBackupTerminalSlot",
+      "owning_children": [],
+      "methods": [
+        "pub (crate) fn complete_fixed_commit (& mut self)",
+        "pub (crate) fn remove_for_fixed_commit (& mut self)"
+      ],
+      "factories": [
+        {
+          "owner": "AppBackupExclusion < '_ >",
+          "signature": "pub (crate) fn finish_source (& mut self , terminal : & mut crate :: security_epoch :: native_enrollment :: AppBackupTerminal < '_ , '_ , '_ , '_ , '_ , '_ , '_ , >) -> Result < () >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "AppBackupTerminalSlot < '_ >",
+          "signature": "pub (crate) fn complete_fixed_commit (& mut self)"
+        },
+        {
+          "owner": "AppBackupTerminalSlot < '_ >",
+          "signature": "pub (crate) fn remove_for_fixed_commit (& mut self)"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:79918edfb233be5f9a5bc8518de56e6b377768c2ebba203893cf2d32e59c9754"
     },
     {
       "source": "crates/day2/src/oauth/native_management/response_tickets.rs",
@@ -4288,16 +4284,16 @@
         }
       ],
       "methods": [
-        "fn begin_serving < 'storage > (& 'storage mut self , stage : & mut EnrolledRoleStage < '_ > , binding : Digest , purpose : crate :: security_epoch :: serving :: ScopePurpose) -> Result < CurrentAppServingPhase < 'storage > >",
-        "pub (crate) fn refuse (& mut self)",
-        "pub (in crate :: security_epoch) async fn with_serving_async < 'role , T > (& mut self , stage : & mut EnrolledRoleStage < 'role > , binding : Digest , purpose : crate :: security_epoch :: serving :: ScopePurpose , operation : impl AsyncFnOnce (& mut dyn CurrentServingPhase , & mut EnrolledRoleStage < 'role > ,) -> Result < T >) -> crate :: security_epoch :: serving :: ScopeOutcome < T >",
         "pub (in crate :: security_epoch) fn admin_read (& mut self , stage : & mut EnrolledRoleStage < '_ > , operation : & crate :: security_epoch :: native_enrollment :: AdminReadAction , cohort : & mut crate :: oauth :: native_management :: AppAuthorityStop < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn admit_counter (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
-        "pub (in crate :: security_epoch) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ >) -> Result < std :: convert :: Infallible >",
+        "pub (in crate :: security_epoch) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ > , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn backup_source_pending (& mut self) -> Result < bool >",
+        "fn begin_serving < 'storage > (& 'storage mut self , stage : & mut EnrolledRoleStage < '_ > , binding : Digest , purpose : crate :: security_epoch :: serving :: ScopePurpose) -> Result < CurrentAppServingPhase < 'storage > >",
         "pub (in crate :: security_epoch) fn check_backup_source_attempt (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn prepare_current (& mut self) -> Result < () >",
-        "pub (in crate :: security_epoch) fn with_serving < 'role , T > (& mut self , stage : & mut EnrolledRoleStage < 'role > , binding : Digest , purpose : crate :: security_epoch :: serving :: ScopePurpose , operation : impl FnOnce (& mut dyn CurrentServingPhase , & mut EnrolledRoleStage < 'role >) -> Result < T >) -> crate :: security_epoch :: serving :: ScopeOutcome < T >"
+        "pub (crate) fn refuse (& mut self)",
+        "pub (in crate :: security_epoch) fn with_serving < 'role , T > (& mut self , stage : & mut EnrolledRoleStage < 'role > , binding : Digest , purpose : crate :: security_epoch :: serving :: ScopePurpose , operation : impl FnOnce (& mut dyn CurrentServingPhase , & mut EnrolledRoleStage < 'role >) -> Result < T >) -> crate :: security_epoch :: serving :: ScopeOutcome < T >",
+        "pub (in crate :: security_epoch) async fn with_serving_async < 'role , T > (& mut self , stage : & mut EnrolledRoleStage < 'role > , binding : Digest , purpose : crate :: security_epoch :: serving :: ScopePurpose , operation : impl AsyncFnOnce (& mut dyn CurrentServingPhase , & mut EnrolledRoleStage < 'role > ,) -> Result < T >) -> crate :: security_epoch :: serving :: ScopeOutcome < T >"
       ],
       "factories": [
         {
@@ -4328,7 +4324,7 @@
         },
         {
           "owner": "ActiveAppStorageContinuity",
-          "signature": "pub (in crate :: security_epoch) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ >) -> Result < std :: convert :: Infallible >"
+          "signature": "pub (in crate :: security_epoch) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ > , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < '_ >) -> Result < () >"
         },
         {
           "owner": "ActiveAppStorageContinuity",
@@ -8657,7 +8653,11 @@
       "factories": [
         {
           "owner": "ActiveAppStorageContinuity",
-          "signature": "pub (in crate :: security_epoch) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ >) -> Result < std :: convert :: Infallible >"
+          "signature": "pub (in crate :: security_epoch) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ > , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupSourcePhase < '_ , '_ , '_ , '_ , '_ , '_ >",
+          "signature": "fn dispose (& mut self , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < '_ >) -> Result < () >"
         }
       ],
       "material_uses": [
@@ -8686,12 +8686,13 @@
         "fn await_source_closed (& mut self) -> Result < () >",
         "fn await_source_stopped (& mut self) -> Result < () >",
         "fn check (& mut self) -> Result < () >",
+        "fn dispose (& mut self , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < '_ >) -> Result < () >",
         "fn refuse (& mut self)"
       ],
       "factories": [
         {
           "owner": "ActiveAppStorageContinuity",
-          "signature": "pub (in crate :: security_epoch) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ >) -> Result < std :: convert :: Infallible >"
+          "signature": "pub (in crate :: security_epoch) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ > , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < '_ >) -> Result < () >"
         }
       ],
       "material_uses": [
@@ -8709,12 +8710,16 @@
         },
         {
           "owner": "AppBackupSourcePhase < '_ , '_ , '_ , '_ , '_ , '_ >",
+          "signature": "fn dispose (& mut self , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupSourcePhase < '_ , '_ , '_ , '_ , '_ , '_ >",
           "signature": "fn refuse (& mut self)"
         }
       ],
       "owning_children": [],
       "proof_uses": [],
-      "destructor": "sha256:eacd7f78a604929be03aab074fbc10b9aef1a3b54826ee727e221b12986c2234"
+      "destructor": "sha256:50d904a4602e514b524748fc02b98355679a232464da1fd7abcb16c63d45872b"
     },
     {
       "source": "crates/day2/src/security_epoch/bootstrap/scheduled_backup/source.rs",
@@ -10652,7 +10657,12 @@
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn freeze_backup_app_disposed (& mut self , message : & Message , stage : & mut EnrolledRoleStage < '_ > , acquisition : & mut NativeAcquisition) -> Result < FrozenBackupAppDisposedPacket >"
         }
       ],
-      "material_uses": [],
+      "material_uses": [
+        {
+          "owner": "Channel",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn send_frozen_backup_app_disposed (& mut self , mut frozen : FrozenBackupAppDisposedPacket) -> Result < () >"
+        }
+      ],
       "proof_uses": [],
       "kind": "private_material",
       "consuming_methods": []
@@ -11378,6 +11388,297 @@
         }
       ],
       "destructor": "sha256:602eb72eed862398dbae137252d38669e2fa7bdd933ef0510abc47ee9a37e66b"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+      "type_name": "AppBackupCarrierTail",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/protected_restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "protected_restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/request_frame.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "request_frame"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore_receiver.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore_receiver"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/serving.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "serving"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/storage.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "storage"
+          }
+        }
+      ],
+      "methods": [],
+      "factories": [
+        {
+          "owner": "AppBackupSourceAttempt < 'source , 'role >",
+          "signature": "pub (crate) fn run (mut self , hold : & mut AppBackupExclusion < '_ >) -> Result < () >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "AppBackupTerminal < 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier >",
+          "signature": "pub (in crate :: security_epoch) fn capture (physical : AppBackupPhysicalTail < 'terminal , 'storage > , observation : AppBackupSourceObservation < 'counter , 'parents > , stage : & 'stage mut EnrolledRoleStage < 'role > , carrier : AppBackupCarrierTail < 'carrier > , source_completed : & 'terminal mut bool , app_valid : & 'terminal mut bool) -> Self"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+      "type_name": "AppBackupSourceAttempt",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/protected_restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "protected_restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/request_frame.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "request_frame"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore_receiver.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore_receiver"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/serving.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "serving"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/storage.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "storage"
+          }
+        }
+      ],
+      "methods": [
+        "pub (crate) fn capture (storage : & 'source mut crate :: security_epoch :: ServingParticipant , stage : EnrolledRoleStage < 'role > , scope : & 'source AuthorityScope) -> Self",
+        "pub (crate) fn check_entry (& mut self) -> Result < () >",
+        "pub (crate) fn run (mut self , hold : & mut AppBackupExclusion < '_ >) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "AppBackupSourceAttempt < 'source , 'role >",
+          "signature": "pub (crate) fn capture (storage : & 'source mut crate :: security_epoch :: ServingParticipant , stage : EnrolledRoleStage < 'role > , scope : & 'source AuthorityScope) -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "AppBackupSourceAttempt < 'source , 'role >",
+          "signature": "pub (crate) fn check_entry (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupSourceAttempt < 'source , 'role >",
+          "signature": "pub (crate) fn run (mut self , hold : & mut AppBackupExclusion < '_ >) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:f22f675fd2093655f2b350404f5c490ca7aaeb08a883e31a1f08fe9dd586faa9"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+      "type_name": "AppBackupTerminal",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/protected_restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "protected_restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/request_frame.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "request_frame"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore_receiver.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore_receiver"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/serving.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "serving"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/storage.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "storage"
+          }
+        }
+      ],
+      "methods": [
+        "pub (in crate :: security_epoch) fn capture (physical : AppBackupPhysicalTail < 'terminal , 'storage > , observation : AppBackupSourceObservation < 'counter , 'parents > , stage : & 'stage mut EnrolledRoleStage < 'role > , carrier : AppBackupCarrierTail < 'carrier > , source_completed : & 'terminal mut bool , app_valid : & 'terminal mut bool) -> Self",
+        "pub (crate) fn finish_counter (& mut self) -> Result < () >",
+        "pub (in crate :: security_epoch) fn prepare (& mut self) -> Result < () >",
+        "fn retire (& mut self) -> Result < () >",
+        "fn send_and_dispose (& mut self) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "AppBackupTerminal < 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier >",
+          "signature": "pub (in crate :: security_epoch) fn capture (physical : AppBackupPhysicalTail < 'terminal , 'storage > , observation : AppBackupSourceObservation < 'counter , 'parents > , stage : & 'stage mut EnrolledRoleStage < 'role > , carrier : AppBackupCarrierTail < 'carrier > , source_completed : & 'terminal mut bool , app_valid : & 'terminal mut bool) -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "AppBackupTerminal < 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier >",
+          "signature": "fn retire (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupTerminal < 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier >",
+          "signature": "fn send_and_dispose (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupTerminal < 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier >",
+          "signature": "pub (crate) fn finish_counter (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupTerminal < 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier >",
+          "signature": "pub (in crate :: security_epoch) fn prepare (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupTerminalCommit < 'commit , 'ledger , 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier , >",
+          "signature": "pub (crate) fn capture (terminal : & 'commit mut AppBackupTerminal < 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier , > , slot : AppBackupTerminalSlot < 'ledger >) -> Self"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:d92aaedcffa1fb92cca7a42c834828d6b318694b9e7ce7f2e44cb1772a3df300"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+      "type_name": "AppBackupTerminalCommit",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/protected_restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "protected_restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/request_frame.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "request_frame"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore_receiver.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore_receiver"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/serving.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "serving"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/storage.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "storage"
+          }
+        }
+      ],
+      "methods": [
+        "pub (crate) fn capture (terminal : & 'commit mut AppBackupTerminal < 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier , > , slot : AppBackupTerminalSlot < 'ledger >) -> Self",
+        "pub (crate) fn finish (mut self) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "AppBackupTerminalCommit < 'commit , 'ledger , 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier , >",
+          "signature": "pub (crate) fn capture (terminal : & 'commit mut AppBackupTerminal < 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier , > , slot : AppBackupTerminalSlot < 'ledger >) -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "AppBackupTerminalCommit < 'commit , 'ledger , 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier , >",
+          "signature": "pub (crate) fn finish (mut self) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
@@ -12405,6 +12706,14 @@
         {
           "owner": null,
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn sign_protected_restore_installed (turn : & mut ProtectedRestoreTurn < '_ > , stage : & mut EnrolledRoleStage < '_ > , loan : & mut crate :: security_epoch :: bootstrap :: RestoreInstalledOutputLoan < '_ , '_ , '_ > , original : & NativeConsumerOrigin , data : & crate :: security_epoch :: native_enrollment :: protected_restore :: ProtectedRestoreInstalledData) -> Result < String >"
+        },
+        {
+          "owner": "AppBackupSourceAttempt < 'source , 'role >",
+          "signature": "pub (crate) fn capture (storage : & 'source mut crate :: security_epoch :: ServingParticipant , stage : EnrolledRoleStage < 'role > , scope : & 'source AuthorityScope) -> Self"
+        },
+        {
+          "owner": "AppBackupTerminal < 'terminal , 'storage , 'counter , 'parents , 'stage , 'role , 'carrier >",
+          "signature": "pub (in crate :: security_epoch) fn capture (physical : AppBackupPhysicalTail < 'terminal , 'storage > , observation : AppBackupSourceObservation < 'counter , 'parents > , stage : & 'stage mut EnrolledRoleStage < 'role > , carrier : AppBackupCarrierTail < 'carrier > , source_completed : & 'terminal mut bool , app_valid : & 'terminal mut bool) -> Self"
         },
         {
           "owner": "ClockAnchors",
@@ -16596,7 +16905,7 @@
       "proof_uses": [],
       "kind": "private_material",
       "consuming_methods": [],
-      "destructor": "sha256:aac735654aea0ff406c7f95d648a82684b15bc140c61a0c48bac6642d68124c6"
+      "destructor": "sha256:d1928de145f6e59563ec4bf9daf2d73084c7bbf14ea9cdb79c89977cf0596886"
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
@@ -23389,6 +23698,7 @@
         "pub (in crate :: security_epoch) fn release_restore_stop (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData) -> Result < () >",
         "pub (crate) fn request (& self) -> & StoragePeerRequest",
         "pub (in crate :: security_epoch) fn require_restore_stopped (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData) -> Result < () >",
+        "pub (in crate :: security_epoch) fn send_and_publish_backup_app_disposed (& mut self , frozen : FrozenBackupAppDisposed) -> Result < () >",
         "fn stop_packet (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData , expected : Completion , next : Completion , send : bool) -> Result < () >"
       ],
       "factories": [
@@ -23571,6 +23881,10 @@
           "signature": "pub (in crate :: security_epoch) fn require_restore_stopped (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData) -> Result < () >"
         },
         {
+          "owner": "CurrentStoragePeerPhase < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn send_and_publish_backup_app_disposed (& mut self , frozen : FrozenBackupAppDisposed) -> Result < () >"
+        },
+        {
           "owner": "CurrentStoragePeerPhase < 'peer >",
           "signature": "fn finish_owner (mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < PeerPhaseOwner < 'peer > >"
         },
@@ -23596,7 +23910,12 @@
           "signature": "pub (in crate :: security_epoch) fn freeze_backup_app_disposed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < FrozenBackupAppDisposed >"
         }
       ],
-      "material_uses": [],
+      "material_uses": [
+        {
+          "owner": "CurrentStoragePeerPhase < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn send_and_publish_backup_app_disposed (& mut self , frozen : FrozenBackupAppDisposed) -> Result < () >"
+        }
+      ],
       "proof_uses": [],
       "kind": "private_material",
       "consuming_methods": []
@@ -25523,7 +25842,7 @@
       "methods": [
         "pub (crate) fn admin_read (& mut self , stage : & mut EnrolledRoleStage < '_ > , operation : & super :: native_enrollment :: AdminReadAction , cohort : & mut crate :: oauth :: native_management :: AppAuthorityStop < '_ >) -> Result < () >",
         "pub (crate) fn app (mut app : super :: ActiveAppStorageContinuity , stage : & mut EnrolledRoleStage < '_ >) -> Result < Self >",
-        "pub (crate) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ >) -> Result < std :: convert :: Infallible >",
+        "pub (crate) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ > , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < '_ >) -> Result < () >",
         "pub (crate) fn backup_source_pending (& mut self) -> Result < bool >",
         "pub (crate) fn check_backup_source_attempt (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ >) -> Result < () >",
         "pub (crate) fn prepare_current (& mut self) -> Result < () >",
@@ -25592,7 +25911,7 @@
         },
         {
           "owner": "ServingParticipant",
-          "signature": "pub (crate) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ >) -> Result < std :: convert :: Infallible >"
+          "signature": "pub (crate) fn backup_source (& mut self , stage : & mut EnrolledRoleStage < '_ > , hold : & mut crate :: oauth :: native_management :: AppBackupExclusion < '_ > , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < '_ >) -> Result < () >"
         },
         {
           "owner": "ServingParticipant",
@@ -26586,6 +26905,7 @@
         "pub (in crate :: security_epoch) fn await_source_closed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn await_source_stopped (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn finish_source < 'terminal , 'counter , 'parents , 'stage , 'role , 'carrier > (& 'terminal mut self , observation : AppBackupSourceObservation < 'counter , 'parents > , stage : & 'stage mut EnrolledRoleStage < 'role > , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < 'carrier > , source_completed : & 'terminal mut bool , app_valid : & 'terminal mut bool) -> Result < () >",
         "pub (in crate :: security_epoch) fn refuse (& mut self)"
       ],
       "factories": [
@@ -26610,11 +26930,59 @@
         {
           "owner": "AppBackupPhysical < '_ , '_ >",
           "signature": "pub (in crate :: security_epoch) fn refuse (& mut self)"
+        },
+        {
+          "owner": "AppBackupPhysical < 'storage , 'ledger >",
+          "signature": "pub (in crate :: security_epoch) fn finish_source < 'terminal , 'counter , 'parents , 'stage , 'role , 'carrier > (& 'terminal mut self , observation : AppBackupSourceObservation < 'counter , 'parents > , stage : & 'stage mut EnrolledRoleStage < 'role > , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < 'carrier > , source_completed : & 'terminal mut bool , app_valid : & 'terminal mut bool) -> Result < () >"
         }
       ],
       "owning_children": [],
       "proof_uses": [],
-      "destructor": "sha256:eb401d51c1cab1d9284dd9adf5208f87a56e90f70c014c2558f5eee09d8fb893"
+      "destructor": "sha256:7d35c9841abdef975be3cdef650dbd6f79bcfa071b321a178ebe62a1ce0ad01a"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/storage_authority/initial/backup_source.rs",
+      "type_name": "AppBackupPhysicalTail",
+      "owning_children": [],
+      "methods": [
+        "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn commit_ready (& mut self)",
+        "pub (in crate :: security_epoch) fn freeze (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < crate :: security_epoch :: native_enrollment :: FrozenBackupAppDisposed >",
+        "pub (in crate :: security_epoch) fn refuse (& mut self)",
+        "pub (in crate :: security_epoch) fn send_and_publish (& mut self , frozen : crate :: security_epoch :: native_enrollment :: FrozenBackupAppDisposed) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "AppBackupPhysical < 'storage , 'ledger >",
+          "signature": "pub (in crate :: security_epoch) fn finish_source < 'terminal , 'counter , 'parents , 'stage , 'role , 'carrier > (& 'terminal mut self , observation : AppBackupSourceObservation < 'counter , 'parents > , stage : & 'stage mut EnrolledRoleStage < 'role > , carrier : crate :: security_epoch :: native_enrollment :: AppBackupCarrierTail < 'carrier > , source_completed : & 'terminal mut bool , app_valid : & 'terminal mut bool) -> Result < () >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "AppBackupPhysicalTail < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupPhysicalTail < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn commit_ready (& mut self)"
+        },
+        {
+          "owner": "AppBackupPhysicalTail < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn freeze (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < crate :: security_epoch :: native_enrollment :: FrozenBackupAppDisposed >"
+        },
+        {
+          "owner": "AppBackupPhysicalTail < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn refuse (& mut self)"
+        },
+        {
+          "owner": "AppBackupPhysicalTail < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn send_and_publish (& mut self , frozen : crate :: security_epoch :: native_enrollment :: FrozenBackupAppDisposed) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:608a2d53ed8450a61eeb43d82e159ce13cc111e004b877e3a252d24fe3343677"
     },
     {
       "source": "crates/day2/src/security_epoch/storage_authority/initial/backup_source.rs",
