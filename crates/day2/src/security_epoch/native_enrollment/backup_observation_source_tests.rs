@@ -2883,21 +2883,35 @@ fn actual_backup_handoff_saved_entry(source: &str) -> bool {
     let expected: syn::Block = syn::parse_quote!({
         self.parent.check()?;
         let mut stage = Some(
-            self.parent.controller.borrow_saved_backup_request(&mut self.parent.request)?,
+            self.parent
+                .controller
+                .borrow_saved_backup_request(&mut self.parent.request)?,
         );
-        let current = stage.as_mut()
+        let current = stage
+            .as_mut()
             .ok_or_else(|| anyhow::anyhow!("backup_attempt_stage_missing"))?;
     });
-    let actual = body.block.stmts.iter().take(3)
-        .map(|statement| statement.to_token_stream().to_string()).collect::<Vec<_>>();
-    let expected = expected.stmts.iter()
-        .map(|statement| statement.to_token_stream().to_string()).collect::<Vec<_>>();
+    let actual = body
+        .block
+        .stmts
+        .iter()
+        .take(3)
+        .map(|statement| statement.to_token_stream().to_string())
+        .collect::<Vec<_>>();
+    let expected = expected
+        .stmts
+        .iter()
+        .map(|statement| statement.to_token_stream().to_string())
+        .collect::<Vec<_>>();
     let whole = method.block.to_token_stream().to_string();
     actual == expected
         && whole.matches("borrow_saved_backup_request").count() == 1
         && !whole.contains("borrow_current_request")
         && !whole.contains("begin_current_request")
-        && whole.matches("pending . capture_and_handoff (metadata)").count() == 1
+        && whole
+            .matches("pending . capture_and_handoff (metadata)")
+            .count()
+            == 1
 }
 
 #[test]
