@@ -412,8 +412,11 @@ pub(super) fn owned_request_borrow_shape(source: &str) -> bool {
             _ => None,
         })
     }).collect::<Vec<_>>();
-    let [binding] = bindings.as_slice() else { return false; };
-    let actual_validation = function.block.stmts.len() == 4 && matches!(function.block.stmts.first(), Some(syn::Stmt::Local(local))
+    let [binding] = bindings.as_slice() else {
+        return false;
+    };
+    let actual_validation = function.block.stmts.len() == 4
+        && matches!(function.block.stmts.first(), Some(syn::Stmt::Local(local))
         if matches!(&local.pat, syn::Pat::Ident(name) if name.ident == "deadline")
         && local.init.as_ref().is_some_and(|init| matches!(&*init.expr, syn::Expr::Try(attempt)
             if matches!(&*attempt.expr, syn::Expr::MethodCall(call)
@@ -483,9 +486,11 @@ pub(super) fn owned_request_borrow_shape(source: &str) -> bool {
     let native_local = matches!(result_body.stmts.first(), Some(syn::Stmt::Expr(syn::Expr::Try(attempt), Some(_)))
         if matches!(&*attempt.expr, syn::Expr::MethodCall(call)
             if call.method == "check_local" && path(&call.receiver, "self") && call.args.is_empty()));
-    let unfinished = result_body.stmts.iter().any(|statement| matches!(statement,
+    let unfinished = result_body.stmts.iter().any(|statement| {
+        matches!(statement,
         syn::Stmt::Macro(statement) if statement.mac.path.is_ident("ensure")
-            && statement.mac.tokens.to_string().replace(' ', "").starts_with("!request.finished,")));
+            && statement.mac.tokens.to_string().replace(' ', "").starts_with("!request.finished,"))
+    });
     let original_interval = result_body.stmts.iter().filter(|statement| {
         let syn::Stmt::Local(local) = statement else { return false; };
         let syn::Pat::Tuple(tuple) = &local.pat else { return false; };
@@ -575,7 +580,10 @@ pub(super) fn owned_request_borrow_shape(source: &str) -> bool {
                 if call.method == "check" && path(&call.receiver, "stage") && call.args.is_empty()))
         })
         .count();
-    actual_validation && native_local && unfinished && original_interval == 1
+    actual_validation
+        && native_local
+        && unfinished
+        && original_interval == 1
         && actual_owner
         && bound_owner
         && actual_borrow

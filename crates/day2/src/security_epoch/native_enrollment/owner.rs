@@ -3325,7 +3325,9 @@ pub(in crate::security_epoch::native_enrollment) fn retire_saved_backup_original
         anyhow::bail!("backup_retirement_platform_unsupported");
         #[cfg(target_os = "linux")]
         {
-            stage.acquisition.retire_saved_backup(&mut stage.owner.clock, original)
+            stage
+                .acquisition
+                .retire_saved_backup(&mut stage.owner.clock, original)
         }
     })();
     if requested.is_err() {
