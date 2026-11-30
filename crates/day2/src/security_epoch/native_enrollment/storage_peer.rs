@@ -4,7 +4,7 @@
 
 mod continuation;
 pub(in crate::security_epoch::native_enrollment) use continuation::AppDisposedSigningLoan;
-pub(in crate::security_epoch) use continuation::RestoredPeerConnection;
+pub(in crate::security_epoch) use continuation::{RestoredPeerConnection, FrozenBackupAppDisposed};
 pub(crate) use continuation::{
     AppHolderPeerContinuity, ControllerCurrentRendezvous, ControllerHolderPeerContinuity,
     CurrentStoragePeerPhase, PendingAppCurrentPeer, QueuedAppCurrentPeer,

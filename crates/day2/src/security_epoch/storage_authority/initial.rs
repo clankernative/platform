@@ -34,7 +34,7 @@ use day2_capabilities::{
 };
 
 mod backup_source;
-pub(in crate::security_epoch) use backup_source::{AppBackupPhysical, ControllerBackupPhysical};
+pub(in crate::security_epoch) use backup_source::{AppBackupPhysical, AppBackupPhysicalTail, ControllerBackupPhysical};
 
 /// Failure retains the actual file/volume owners, including an uncertain
 /// exchange or synchronization. There is no retry/adoption conversion.

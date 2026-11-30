@@ -996,7 +996,6 @@ pub(crate) fn native_backup_control(host: &Host) -> Result<()> {
         return Ok(());
     }
     crate::oauth::native_management::await_controller_backup_source(&host.runtime)
-        .map(|impossible| match impossible {})
 }
 
 pub(crate) async fn native_pump(

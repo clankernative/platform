@@ -29,7 +29,7 @@ pub(in crate::security_epoch) use scheduled_backup::{
 };
 pub(in crate::security_epoch) use scheduled_backup::{
     FrozenBackupAttemptData, KnownScheduledBackupRoot, RootAttemptWritePermit,
-    settle_scheduled_backup_posts,
+    settle_scheduled_backup_posts, settle_source_result,
 };
 pub(in crate::security_epoch) use scheduled_backup::{
     RootBirthWritePermit, ScheduledBackupSourcePostLoan, ScheduledBackupSourcePrepareLoan,

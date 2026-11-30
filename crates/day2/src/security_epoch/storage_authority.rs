@@ -19,7 +19,7 @@ mod initial;
 #[cfg(test)]
 pub(super) use initial::request_binding_fixture;
 pub(in crate::security_epoch) use initial::{
-    AppBackupPhysical, ControllerBackupPhysical, PendingControllerStorageAcquisition,
+    AppBackupPhysical, AppBackupPhysicalTail, ControllerBackupPhysical, PendingControllerStorageAcquisition,
     PendingControllerStoragePhase,
 };
 mod native_volume;
