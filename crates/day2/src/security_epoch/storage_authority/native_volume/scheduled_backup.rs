@@ -2010,7 +2010,8 @@ mod operation_exclusion_kernel_tests {
                     assert_eq!(std::fs::metadata(&path)?.len(), 1);
                 }
                 _ => {
-                    let mut other = crate::security_epoch::native_clock::NativeAcquisition::begin(5)?;
+                    let mut other =
+                        crate::security_epoch::native_clock::NativeAcquisition::begin(5)?;
                     assert!(held.require_selection(&scope(), &other).is_err());
                     // A mismatched original permanently refuses both actual
                     // roots; restoring the earlier input must not repair it.
