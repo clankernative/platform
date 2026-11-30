@@ -2916,16 +2916,27 @@ mod tests {
         }
     }
 
+    fn retained_refusal_shape(source: &str) -> bool {
+        let body=parsed_completed_body(source,"CounterConnectionSlot","refuse");
+        same_completed_body(&body,r#"{
+            match &mut self.state {
+                CounterConnectionState::Admitted(connection) => connection.valid.set(false),
+                CounterConnectionState::Vacant | CounterConnectionState::Refused => {self.state=CounterConnectionState::Refused;}
+            }
+        }"#)
+    }
+
     #[test]
     fn actual_counter_refusal_retains_admitted_transport_and_credential_owners() {
-        let body = completed_body("CounterConnectionSlot", "refuse");
-        let expected = r#"{
+        let source=include_str!("connection.rs");
+        assert!(retained_refusal_shape(source));
+        let body=completed_body("CounterConnectionSlot","refuse");
+        let expected=r#"{
             match &mut self.state {
                 CounterConnectionState::Admitted(connection) => connection.valid.set(false),
                 CounterConnectionState::Vacant | CounterConnectionState::Refused => {self.state=CounterConnectionState::Refused;}
             }
         }"#;
-        assert!(same_completed_body(&body, expected));
         use quote::ToTokens as _;
         let rendered = body.to_token_stream().to_string();
         for (old, new) in [
@@ -3622,11 +3633,8 @@ mod tests {
             && admission.iter().any(|call| call == "admit_counter")
             && admission.iter().any(|call| call == "check_selection")
             && cold.iter().any(|call| call == "gate:Vacant")
-            && cold.iter().any(|call| call == "gate:Refused")
-            && cold.iter().position(|call| call == "gate:Refused")
-                < cold
-                    .iter()
-                    .position(|call| call == "AuthenticatedReads::acquire")
+            && cold_counter_entry_shape(source)
+            && retained_refusal_shape(source)
     }
 
     #[test]
@@ -3643,8 +3651,8 @@ mod tests {
             source.replacen("self.stage.capture_same_owner()?", "unavailable_owner()", 1),
             source.replacen(".admit_counter(", ".unqualified_counter(", 1),
             source.replacen(
-                "let was_vacant = matches!(&self.state, CounterConnectionState::Vacant);",
-                "let was_vacant = true;",
+                "if !matches!(&self.state, CounterConnectionState::Vacant)",
+                "if false",
                 1,
             ),
             source.replacen(
