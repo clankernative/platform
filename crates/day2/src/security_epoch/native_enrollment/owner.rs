@@ -7597,7 +7597,7 @@ mod backup_app_terminal_commit_controls {
             let Some(at)=body[from..].find(part) else {return false;};
             from+=at+part.len();
         }
-        body.matches("post_source_action").count()==1 && body.matches("terminal . prepare ()").count()==1
+        actual.block.stmts.len()==5 && body.matches("post_source_action").count()==1 && body.matches("terminal . prepare ()").count()==1
     }
 
     fn actual_hold_post(source:&str)->bool {
@@ -7618,6 +7618,9 @@ mod backup_app_terminal_commit_controls {
         let hold=include_str!("../../oauth/native_management/response_tickets.rs");
         assert!(physical_preparation_post(physical));
         assert!(actual_hold_post(hold));
+        let mut stale=method(physical,"AppBackupPhysical","finish_source").block;
+        stale.stmts.insert(4,syn::parse_quote!(self.hold.check_drained()?;));
+        assert!(!physical_preparation_post(&rewrite(physical,"AppBackupPhysical","finish_source",stale)));
         for (source,owner,name,target,replacement,guard) in [
             (physical,"AppBackupPhysical","finish_source","self . hold . post_source_action (prepared) ? ;","",physical_preparation_post as fn(&str)->bool),
             (physical,"AppBackupPhysical","finish_source","post_source_action (prepared)","post_source_action (Ok (Ok (())))",physical_preparation_post),
