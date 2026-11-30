@@ -18,7 +18,7 @@ use day2_capabilities::Digest;
 // from public comparison DATA. Each requires its actual closed supplier.
 fn require_ordinary_storage_body(body: &Body) -> Result<()> {
     ensure!(
-        !matches!(body, Body::Restore { .. } | Body::BackupSourceClosed { .. }),
+        !matches!(body, Body::Restore { .. } | Body::BackupSourceClosed { .. } | Body::BackupSourceStopped { .. } | Body::BackupAppDisposed { .. }),
         "restore_peer_requires_owning_supplier"
     );
     Ok(())
@@ -643,6 +643,12 @@ mod restore_signer_exclusion_tests {
             })
             .is_err()
         );
+        for body in [
+            Body::BackupSourceStopped { exchange: digest.clone(), transfer: digest.clone() },
+            Body::BackupAppDisposed { exchange: digest.clone(), stopped: digest.clone() },
+        ] {
+            assert!(require_ordinary_storage_body(&body).is_err());
+        }
         for body in [
             Body::Complete {
                 exchange: digest.clone(),
