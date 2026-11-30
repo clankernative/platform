@@ -9,7 +9,7 @@ use crate::security_epoch::{
         EnrolledRoleStage, SameEnrolledOwner,
         issuer_peer::IssuerReceipt,
         owner::BackupSubmitOriginal,
-        process::{backup_anchor::ScheduledJobSender, pidfs_data},
+        process::{backup_anchor::{PendingJobSender, ScheduledJobSender}, pidfs_data},
         protocol::{
             BackupObserverIdentityData, SignedBackupObservation,
             backup_handoff::{ControllerRootData, PreparedControllerOfferData},
@@ -354,8 +354,10 @@ pub(in crate::security_epoch::native_enrollment) struct PendingBackupSubmit {
     connection: Option<ScheduledBackupConnection>,
     original: Option<BackupSubmitOriginal>,
     hello_packet: Option<rustix::net::ReceivedPidfdPacket>,
+    hello_receive: Option<PendingJobSender>,
     hello_sender: Option<ScheduledJobSender>,
     submit_packet: Option<rustix::net::ReceivedPidfdPacket>,
+    submit_receive: Option<PendingJobSender>,
     sender: Option<ScheduledJobSender>,
     offer: Option<crate::security_epoch::scheduled_backup::requester::SubmitOfferData>,
     selected: Option<crate::security_epoch::scheduled_backup::requester::RequesterPolicy>,
@@ -389,8 +391,10 @@ impl PendingBackupSubmit {
             connection: Some(connection),
             original,
             hello_packet: None,
+            hello_receive: None,
             hello_sender: None,
             submit_packet: None,
+            submit_receive: None,
             sender: None,
             offer: None,
             selected: None,
@@ -443,6 +447,9 @@ impl PendingBackupSubmit {
             original,
         )?);
         let mut hello_bytes = [0_u8; requester::MAX_HELLO_BYTES];
+        self.hello_receive = Some(PendingJobSender::capture(Rc::clone(
+            &self.connection.as_ref().expect("captured actual connection").socket,
+        )));
         // The receiver may return Io AFTER consumption. Wait first, then one
         // receive: AGAIN/INTR and every other error are terminal, never retried.
         wait(
@@ -472,15 +479,9 @@ impl PendingBackupSubmit {
             self.hello_packet
                 .take()
                 .expect("installed actual Hello packet"),
-            Rc::clone(
-                &self
-                    .connection
-                    .as_ref()
-                    .expect("captured actual connection")
-                    .socket,
-            ),
             &selected.executable,
             original,
+            self.hello_receive.as_mut().expect("installed actual Hello receive"),
         )?);
         let requester_nonce = requester::decode_hello_data(&hello_bytes[..hello_count])?;
         let identity = stage.storage()?.backup_observer_identity_data(original)?;
@@ -596,6 +597,9 @@ impl PendingBackupSubmit {
             Ok(result) => result?,
         }
         let mut bytes = [0_u8; MAX_SUBMIT];
+        self.submit_receive = Some(PendingJobSender::capture(Rc::clone(
+            &self.connection.as_ref().expect("captured actual connection").socket,
+        )));
         wait(
             &self
                 .connection
@@ -623,15 +627,9 @@ impl PendingBackupSubmit {
             self.submit_packet
                 .take()
                 .expect("installed actual Submit packet"),
-            Rc::clone(
-                &self
-                    .connection
-                    .as_ref()
-                    .expect("captured actual connection")
-                    .socket,
-            ),
             &selected.executable,
             original,
+            self.submit_receive.as_mut().expect("installed actual Submit receive"),
         )?);
         self.hello_sender
             .as_mut()
@@ -756,6 +754,21 @@ impl PendingBackupSubmit {
         let controller_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.post_controller_self(original).map(|_| ())
         }));
+        // Failed sender construction keeps every successful partial owner in
+        // these actual fields until BOTH enclosing catches have completed.
+        // Each partial receive is independently posted even after refusal.
+        let hello_receive_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match &mut self.hello_receive {
+                Some(pending) => pending.post_retained(original),
+                None => Ok(()),
+            }
+        }));
+        let submit_receive_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match &mut self.submit_receive {
+                Some(pending) => pending.post_retained(original),
+                None => Ok(()),
+            }
+        }));
         let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
             original_post,
             resource_post,
@@ -764,6 +777,8 @@ impl PendingBackupSubmit {
             whole_post,
             stage_post,
             controller_post,
+            hello_receive_post,
+            submit_receive_post,
         ]);
         if !eligible || !matches!(&posts, Ok(Ok(()))) {
             self.refuse();
@@ -1038,6 +1053,12 @@ impl PendingBackupSubmit {
         }
         if let Some(original) = &mut self.original {
             original.refuse();
+        }
+        if let Some(pending) = &mut self.hello_receive {
+            pending.refuse();
+        }
+        if let Some(pending) = &mut self.submit_receive {
+            pending.refuse();
         }
         if let Some(sender) = &mut self.hello_sender {
             sender.refuse();
