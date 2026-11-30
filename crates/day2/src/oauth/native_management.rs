@@ -2522,7 +2522,7 @@ impl Drop for AppBackupSourceAttempt<'_, '_> {
     fn drop(&mut self) {
         // Negative memory transitions only; actual counter/transport and file
         // owners remain retained. No live check, borrow, I/O or reconstruction.
-        self.stage.refuse_serving();
+        self.stage.refuse();
         self.storage.refuse();
     }
 }
@@ -7634,13 +7634,13 @@ mod backup_source_carrier_tests {
         let source = include_str!("native_management.rs");
         let actual = method(source, "drop").block;
         let expected: syn::Block = syn::parse_quote!({
-            self.stage.refuse_serving();
+            self.stage.refuse();
             self.storage.refuse();
         });
         assert_eq!(normalized(&actual), normalized(&expected));
         let body = normalized(&actual);
         for target in [
-            "self . stage . refuse_serving () ;",
+            "self . stage . refuse () ;",
             "self . storage . refuse () ;",
         ] {
             assert_eq!(body.matches(target).count(), 1);
