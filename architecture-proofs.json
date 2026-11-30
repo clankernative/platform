@@ -239,7 +239,7 @@
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/scheduled_backup_action.rs",
       "scope": "const",
-      "fingerprint": "sha256:c0ab77eb29863a467a15074a5247fef184c776110694662fcd5644c332d6b981"
+      "fingerprint": "sha256:82fbddff8c335e6307ab4cba44fa91f8338c49fe9951fd71ac10cc82c5def549"
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/service.rs",
@@ -22475,7 +22475,7 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
-        "pub (in crate :: security_epoch) fn capture_and_handoff (mut self , storage : & mut crate :: security_epoch :: bootstrap :: ActiveControllerStorageContinuity , root : & mut crate :: security_epoch :: bootstrap :: KnownScheduledBackupRoot , metadata : & crate :: store :: InitialStoreMetadata) -> Result < RetiredScheduledBackupAction < 'controller > >",
+        "pub (in crate :: security_epoch) fn capture_and_handoff (self , storage : & mut crate :: security_epoch :: bootstrap :: ActiveControllerStorageContinuity , root : & mut crate :: security_epoch :: bootstrap :: KnownScheduledBackupRoot , metadata : & crate :: store :: InitialStoreMetadata) -> Result < RetiredScheduledBackupAction < 'controller > >",
         "pub (in crate :: security_epoch) fn check (& mut self) -> Result < () >",
         "fn refuse (& mut self)",
         "pub (in crate :: security_epoch) fn retire (mut self) -> Result < RetiredScheduledBackupAction < 'controller > >",
@@ -22506,7 +22506,7 @@
         },
         {
           "owner": "RetainedScheduledBackupAction < 'controller >",
-          "signature": "pub (in crate :: security_epoch) fn capture_and_handoff (mut self , storage : & mut crate :: security_epoch :: bootstrap :: ActiveControllerStorageContinuity , root : & mut crate :: security_epoch :: bootstrap :: KnownScheduledBackupRoot , metadata : & crate :: store :: InitialStoreMetadata) -> Result < RetiredScheduledBackupAction < 'controller > >"
+          "signature": "pub (in crate :: security_epoch) fn capture_and_handoff (self , storage : & mut crate :: security_epoch :: bootstrap :: ActiveControllerStorageContinuity , root : & mut crate :: security_epoch :: bootstrap :: KnownScheduledBackupRoot , metadata : & crate :: store :: InitialStoreMetadata) -> Result < RetiredScheduledBackupAction < 'controller > >"
         },
         {
           "owner": "RetainedScheduledBackupAction < 'controller >",
@@ -22526,11 +22526,15 @@
       "factories": [
         {
           "owner": "RetainedScheduledBackupAction < 'controller >",
-          "signature": "pub (in crate :: security_epoch) fn capture_and_handoff (mut self , storage : & mut crate :: security_epoch :: bootstrap :: ActiveControllerStorageContinuity , root : & mut crate :: security_epoch :: bootstrap :: KnownScheduledBackupRoot , metadata : & crate :: store :: InitialStoreMetadata) -> Result < RetiredScheduledBackupAction < 'controller > >"
+          "signature": "pub (in crate :: security_epoch) fn capture_and_handoff (self , storage : & mut crate :: security_epoch :: bootstrap :: ActiveControllerStorageContinuity , root : & mut crate :: security_epoch :: bootstrap :: KnownScheduledBackupRoot , metadata : & crate :: store :: InitialStoreMetadata) -> Result < RetiredScheduledBackupAction < 'controller > >"
         },
         {
           "owner": "RetainedScheduledBackupAction < 'controller >",
           "signature": "pub (in crate :: security_epoch) fn retire (mut self) -> Result < RetiredScheduledBackupAction < 'controller > >"
+        },
+        {
+          "owner": "ScheduledBackupCaptureAttempt < 'controller , '_ >",
+          "signature": "fn capture_fixed (mut self) -> Result < RetiredScheduledBackupAction < 'controller > >"
         }
       ],
       "material_uses": [],
@@ -22549,8 +22553,8 @@
       ],
       "factories": [
         {
-          "owner": "RetainedScheduledBackupAction < 'controller >",
-          "signature": "pub (in crate :: security_epoch) fn capture_and_handoff (mut self , storage : & mut crate :: security_epoch :: bootstrap :: ActiveControllerStorageContinuity , root : & mut crate :: security_epoch :: bootstrap :: KnownScheduledBackupRoot , metadata : & crate :: store :: InitialStoreMetadata) -> Result < RetiredScheduledBackupAction < 'controller > >"
+          "owner": "ScheduledBackupCaptureAttempt < 'controller , '_ >",
+          "signature": "fn capture_fixed (mut self) -> Result < RetiredScheduledBackupAction < 'controller > >"
         }
       ],
       "material_uses": [
@@ -22569,6 +22573,30 @@
       ],
       "owning_children": [],
       "proof_uses": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/scheduled_backup_action.rs",
+      "type_name": "ScheduledBackupCaptureAttempt",
+      "owning_children": [],
+      "methods": [
+        "fn capture_fixed (mut self) -> Result < RetiredScheduledBackupAction < 'controller > >"
+      ],
+      "factories": [
+        {
+          "owner": "RetainedScheduledBackupAction < 'controller >",
+          "signature": "pub (in crate :: security_epoch) fn capture_and_handoff (self , storage : & mut crate :: security_epoch :: bootstrap :: ActiveControllerStorageContinuity , root : & mut crate :: security_epoch :: bootstrap :: KnownScheduledBackupRoot , metadata : & crate :: store :: InitialStoreMetadata) -> Result < RetiredScheduledBackupAction < 'controller > >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "ScheduledBackupCaptureAttempt < 'controller , '_ >",
+          "signature": "fn capture_fixed (mut self) -> Result < RetiredScheduledBackupAction < 'controller > >"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:2c3f2741d714d3a2bc025378e9bf0af8fc28017aa79f06c25dac237e149dc4e4"
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/scheduled_backup_action.rs",
@@ -22633,8 +22661,8 @@
       ],
       "factories": [
         {
-          "owner": "RetainedScheduledBackupAction < 'controller >",
-          "signature": "pub (in crate :: security_epoch) fn capture_and_handoff (mut self , storage : & mut crate :: security_epoch :: bootstrap :: ActiveControllerStorageContinuity , root : & mut crate :: security_epoch :: bootstrap :: KnownScheduledBackupRoot , metadata : & crate :: store :: InitialStoreMetadata) -> Result < RetiredScheduledBackupAction < 'controller > >"
+          "owner": "ScheduledBackupCaptureAttempt < 'controller , '_ >",
+          "signature": "fn capture_fixed (mut self) -> Result < RetiredScheduledBackupAction < 'controller > >"
         }
       ],
       "material_uses": [
