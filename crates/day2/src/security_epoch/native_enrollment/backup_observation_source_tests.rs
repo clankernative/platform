@@ -160,7 +160,7 @@ fn socket_resource_contract(socket: &str, directory: &str, birth: &str) -> bool 
         && socket.matches(&fragment("stage.refuse_serving(); original.refuse();")).count() == 7
         && socket.matches(&fragment("let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) })); ")).count() == 2
         && socket.contains(&fragment("let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));"))
-        && socket.contains(&fragment("let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([ original_post, resource_post, hello_post, sender_post, whole_post, stage_post, controller_post, ]);"))
+        && socket.contains(&fragment("let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([ original_post, resource_post, hello_post, sender_post, whole_post, stage_post, controller_post, hello_receive_post, submit_receive_post, ]);"))
         && socket.contains(&fragment("if ready.is_err() { self.refuse(); }"))
         && !["remove_file", "unlink", "receive_issuer", "ProtectedRestoreAdmission", "SignedStage"].iter().any(|forbidden| socket.contains(forbidden))
         && !socket.contains(&fragment("NativeAcquisition::begin"))
@@ -221,6 +221,8 @@ fn dedicated_socket_keeps_fixed_child_actual_name_original_posts_and_no_permissi
             "let stage_post = Ok(Ok(()));",
         ),
         ("whole_post, stage_post,", "whole_post,"),
+        ("controller_post, hello_receive_post,", "controller_post,"),
+        ("hello_receive_post, submit_receive_post,", "hello_receive_post,"),
         ("if ready.is_err()", "if false"),
     ] {
         let from = fragment(from);
