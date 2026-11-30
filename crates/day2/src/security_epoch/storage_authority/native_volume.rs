@@ -4122,7 +4122,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let expected: syn::ImplItemFn = syn::parse_quote!(
-            pub(in crate::security_epoch) fn refuse(&mut self) {
+            pub(crate) fn refuse(&mut self) {
                 self.owner.refused = true;
                 self.acquisition.refuse();
             }
@@ -4144,6 +4144,31 @@ mod tests {
     fn retained_stage_negative_disposition_cannot_sample_check_dispose_or_return_authority() {
         let source = include_str!("../native_enrollment/owner.rs");
         assert!(retained_stage_refusal_shape(source));
+        // The actual carrier owns this negative-only stage from the OAuth
+        // module. Keep its reviewed crate scope exact; neither a broader
+        // export nor a different scope can hide behind the same body.
+        for visibility in ["pub", "pub(super)"] {
+            use quote::ToTokens;
+            let mut file = syn::parse_file(source).unwrap();
+            let mut changed = 0;
+            for item in &mut file.items {
+                if let syn::Item::Impl(implementation) = item
+                    && matches!(&*implementation.self_ty, syn::Type::Path(path)
+                        if path.path.segments.last().is_some_and(|part| part.ident == "EnrolledRoleStage"))
+                {
+                    for item in &mut implementation.items {
+                        if let syn::ImplItem::Fn(function) = item
+                            && function.sig.ident == "refuse"
+                        {
+                            function.vis = syn::parse_str(visibility).unwrap();
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(changed, 1);
+            assert!(!retained_stage_refusal_shape(&file.to_token_stream().to_string()));
+        }
         for (before, after) in [
             ("self.owner.refused = true;", "self.owner.refused = false;"),
             ("self.acquisition.refuse();", ""),
