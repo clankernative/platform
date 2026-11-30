@@ -10973,14 +10973,16 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
+        "fn check_connection_root (& mut self) -> Result < () >",
+        "fn check_offer_packet (& self) -> Result < () >",
+        "fn check_self_root (& mut self) -> Result < () >",
         "fn check_socket (& self) -> Result < () >",
         "fn check_window (& mut self) -> Result < () >",
         "fn connect_and_send_hello (& mut self) -> Result < () >",
         "pub (super) fn connect_hello () -> Result < Self >",
-        "fn refuse (& mut self)",
-        "fn check_offer_packet (& self) -> Result < () >",
         "pub (super) fn receive_offer_data (& mut self) -> Result < () >",
-        "fn receive_offer_once (& mut self) -> Result < () >"
+        "fn receive_offer_once (& mut self) -> Result < () >",
+        "fn refuse (& mut self)"
       ],
       "factories": [
         {
@@ -10989,6 +10991,18 @@
         }
       ],
       "material_uses": [
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn check_connection_root (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn check_offer_packet (& self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn check_self_root (& mut self) -> Result < () >"
+        },
         {
           "owner": "UnadmittedScheduledBackupClient",
           "signature": "fn check_socket (& self) -> Result < () >"
@@ -11003,15 +11017,11 @@
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
-          "signature": "fn refuse (& mut self)"
-        },
-        {
-          "owner": "UnadmittedScheduledBackupClient",
-          "signature": "fn check_offer_packet (& self) -> Result < () >"
-        },
-        {
-          "owner": "UnadmittedScheduledBackupClient",
           "signature": "fn receive_offer_once (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn refuse (& mut self)"
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
