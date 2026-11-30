@@ -27,6 +27,7 @@ impl<'storage, 'role> CurrentControllerStoragePhase<'storage, 'role> {
         binding: Digest,
         action: Digest,
     ) -> Result<ControllerBackupPhysical<'source, 'storage, 'role>> {
+        self.file.require_scheduled_backup_warm_source()?;
         self.check()?;
         guards.check(&mut self.file)?;
         guards.require_request_selection_data(&binding, &action)?;

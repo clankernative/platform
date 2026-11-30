@@ -2,6 +2,135 @@
 //! is fabricated here; real kernel/resource conformance is Linux-only.
 use quote::ToTokens;
 
+fn warm_source_caught_body(statement: &syn::Stmt, name: &str) -> Option<syn::Expr> {
+    let syn::Stmt::Local(local) = statement else { return None; };
+    if !matches!(&local.pat, syn::Pat::Ident(p) if p.ident == name) { return None; }
+    let syn::Expr::Call(caught) = &*local.init.as_ref()?.expr else { return None; };
+    if fragment("std::panic::catch_unwind") != canonical(caught.func.to_token_stream()).to_string()
+        || caught.args.len() != 1 { return None; }
+    let syn::Expr::Call(safe) = &caught.args[0] else { return None; };
+    if fragment("std::panic::AssertUnwindSafe") != canonical(safe.func.to_token_stream()).to_string()
+        || safe.args.len() != 1 { return None; }
+    let syn::Expr::Closure(body) = &safe.args[0] else { return None; };
+    if !body.inputs.is_empty() || body.asyncness.is_some() { return None; }
+    if let syn::Expr::Block(block) = &*body.body
+        && let [syn::Stmt::Expr(expression, None)] = block.block.stmts.as_slice()
+    {
+        return Some(expression.clone());
+    }
+    Some((*body.body).clone())
+}
+
+fn warm_source_tail(method: &syn::ImplItemFn, names: &[&str; 3], refuse: &str) -> bool {
+    if method.block.stmts.len() != 5 { return false; }
+    let syn::Stmt::Expr(syn::Expr::If(negative), _) = &method.block.stmts[3] else { return false; };
+    let expected = fragment(&format!(
+        "!matches!(&{}, Ok(Ok(()))) || !matches!(&{}, Ok(Ok(()))) || !matches!(&{}, Ok(Ok(())))",
+        names[0], names[1], names[2]
+    ));
+    if canonical(negative.cond.to_token_stream()).to_string() != expected
+        || negative.else_branch.is_some()
+        || canonical(negative.then_branch.to_token_stream()).to_string() != fragment(refuse)
+    { return false; }
+    let syn::Stmt::Expr(syn::Expr::Match(settled), None) = &method.block.stmts[4] else { return false; };
+    let syn::Expr::Call(call) = &*settled.expr else { return false; };
+    if canonical(call.func.to_token_stream()).to_string()
+        != fragment("crate::security_epoch::bootstrap::settle_scheduled_backup_posts")
+        || call.args.len() != 1 || settled.arms.len() != 2 { return false; }
+    let syn::Expr::Array(posts) = &call.args[0] else { return false; };
+    posts.elems.iter().map(|v| canonical(v.to_token_stream()).to_string()).collect::<Vec<_>>()
+        == names.iter().map(|v| fragment(v)).collect::<Vec<_>>()
+        && canonical(settled.arms[0].pat.to_token_stream()).to_string() == fragment("Err(panic)")
+        && canonical(settled.arms[0].body.to_token_stream()).to_string() == fragment("std::panic::resume_unwind(panic)")
+        && canonical(settled.arms[1].pat.to_token_stream()).to_string() == fragment("Ok(result)")
+        && canonical(settled.arms[1].body.to_token_stream()).to_string() == fragment("result")
+        && settled.arms.iter().all(|arm| arm.guard.is_none())
+}
+
+fn warm_backup_source_provenance_contract(creator: &str, file: &str, volume: &str) -> bool {
+    use syn::parse::Parser as _;
+    const METHOD: &str = "require_scheduled_backup_warm_source";
+    let creator = outer_selected_method(creator, "CurrentControllerStoragePhase < 'storage , 'role >", "begin_scheduled_backup_source");
+    if canonical(creator.block.stmts[0].to_token_stream()).to_string()
+        != fragment("self.file.require_scheduled_backup_warm_source()?;") { return false; }
+    let file = outer_selected_method(file, "CurrentPhysicalFilePhase < '_ , 'role >", METHOD);
+    let volume = outer_selected_method(volume, "CurrentVolumePhase < '_ , '_ >", METHOD);
+    let expected: syn::Signature = syn::parse_quote! { fn require_scheduled_backup_warm_source(&mut self) -> Result<()> };
+    for method in [&file, &volume] {
+        if canonical(method.sig.to_token_stream()).to_string() != canonical(expected.to_token_stream()).to_string() { return false; }
+    }
+    for (index, name, body) in [(0, "before", "self.check()"), (1, "volume", "self.inner.phase.require_scheduled_backup_warm_source()"), (2, "after", "self.check()")] {
+        let Some(actual) = warm_source_caught_body(&file.block.stmts[index], name) else { return false; };
+        if canonical(actual.to_token_stream()).to_string() != fragment(body) { return false; }
+    }
+    if !warm_source_tail(&file, &["before", "volume", "after"], "{ self.refuse(); self.inner.phase.refuse(); }")
+        || !warm_source_tail(&volume, &["requested", "owner", "native"], "{ self.refuse(); }") { return false; }
+    let Some(syn::Expr::Block(requested)) = warm_source_caught_body(&volume.block.stmts[0], "requested") else { return false; };
+    let [predicate, retained, same_owner, selection] = requested.block.stmts.as_slice() else { return false; };
+    let syn::Stmt::Macro(predicate) = predicate else { return false; };
+    if !predicate.mac.path.is_ident("ensure") { return false; }
+    let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+    let Ok(arguments) = parser.parse2(predicate.mac.tokens.clone()) else { return false; };
+    if arguments.len() != 2 { return false; }
+    let syn::Expr::Macro(provenance) = &arguments[0] else { return false; };
+    if !provenance.mac.path.is_ident("matches") { return false; }
+    let Ok(arguments) = parser.parse2(provenance.mac.tokens.clone()) else { return false; };
+    if arguments.len() != 2
+        || canonical(arguments[0].to_token_stream()).to_string() != fragment("self.reader.authentication")
+        || canonical(arguments[1].to_token_stream()).to_string() != fragment("ProviderAuthentication::ConnectionRequest")
+        || canonical(retained.to_token_stream()).to_string() != fragment("let CurrentVolumeOwnerBinding::Retained(owner) = &mut self.owner.binding else { anyhow::bail!(\"backup_source_actual_retained_volume_required\"); };")
+        || canonical(same_owner.to_token_stream()).to_string() != fragment("owner.check(&mut self.reader.stage)?;") { return false; }
+    let syn::Stmt::Expr(syn::Expr::MethodCall(selection), None) = selection else { return false; };
+    if selection.method != "check_current_selection"
+        || canonical(selection.receiver.to_token_stream()).to_string() != fragment("self.reader.stage")
+        || selection.args.iter().map(|v| canonical(v.to_token_stream()).to_string()).collect::<Vec<_>>()
+            != ["&self.reader.policy", "&self.reader.store", "NativeRole::EpochController"].map(fragment) { return false; }
+    for (index, name, body) in [(1, "owner", "self.post_retained_owner()"), (2, "native", "self.reader.stage.check()")] {
+        let Some(actual) = warm_source_caught_body(&volume.block.stmts[index], name) else { return false; };
+        if canonical(actual.to_token_stream()).to_string() != fragment(body) { return false; }
+    }
+    true
+}
+
+#[test]
+fn actual_backup_source_requires_both_real_warm_provenances_before_source_work() {
+    let creator = include_str!("../storage_authority/initial/backup_source.rs");
+    let file = include_str!("../storage_authority/preparation/continuity.rs");
+    let volume = include_str!("../storage_authority/native_volume/scheduled_backup.rs");
+    assert!(warm_backup_source_provenance_contract(creator, file, volume));
+    for (from, to) in [
+        ("self.file.require_scheduled_backup_warm_source()?;", ""),
+        ("self.file.require_scheduled_backup_warm_source()?; self.check()?;", "self.check()?; self.file.require_scheduled_backup_warm_source()?;"),
+    ] {
+        let changed = outer_mutate_method(creator, "CurrentControllerStoragePhase < 'storage , 'role >", "begin_scheduled_backup_source", from, to);
+        assert!(!warm_backup_source_provenance_contract(&changed, file, volume), "creator: {from}");
+    }
+    for (from, to) in [
+        ("self.inner.phase.require_scheduled_backup_warm_source()", "Ok(())"),
+        ("let before = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));", "let before = Ok(Ok(()));"),
+        ("let after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));", "let after = Ok(Ok(()));"),
+        ("self.inner.phase.refuse();", ""),
+        ("before, volume", "volume, before"),
+    ] {
+        let changed = outer_mutate_method(file, "CurrentPhysicalFilePhase < '_ , 'role >", "require_scheduled_backup_warm_source", from, to);
+        assert!(!warm_backup_source_provenance_contract(creator, &changed, volume), "file: {from}");
+    }
+    for (from, to) in [
+        ("ProviderAuthentication::ConnectionRequest", "ProviderAuthentication::Acquired(_)"),
+        ("ProviderAuthentication::ConnectionRequest", "ProviderAuthentication::Retained(_)"),
+        ("CurrentVolumeOwnerBinding::Retained(owner)", "CurrentVolumeOwnerBinding::Initial"),
+        ("owner.check(&mut self.reader.stage)?;", "replacement_owner.check(&mut self.reader.stage)?;"),
+        ("NativeRole::EpochController", "NativeRole::AppHost"),
+        ("self.post_retained_owner()", "Ok(())"),
+        ("self.reader.stage.check()", "Ok(())"),
+        ("self.refuse();", ""),
+        ("requested, owner", "owner, requested"),
+    ] {
+        let changed = outer_mutate_method(volume, "CurrentVolumePhase < '_ , '_ >", "require_scheduled_backup_warm_source", from, to);
+        assert!(!warm_backup_source_provenance_contract(creator, file, &changed), "volume: {from}");
+    }
+}
+
 #[test]
 fn actual_submit_clock_join_rejects_a_renewed_request_on_the_same_connection() {
     use super::owner::BackupSubmitOriginal;
