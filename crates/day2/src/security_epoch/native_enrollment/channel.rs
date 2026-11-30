@@ -863,29 +863,29 @@ pub(super) fn wait(
 }
 
 const _: () = {
-    macro_rules! closed {
-        ($bound:path) => {{
+    macro_rules! assert_not_impl {
+        ($owner:ty, $bound:path) => {{
             trait Ambiguous<T> {
                 fn check() {}
             }
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
-            let _ = <FrozenBackupAppDisposedPacket as Ambiguous<_>>::check;
+            let _ = <$owner as Ambiguous<_>>::check;
         }};
     }
-    closed!(Clone);
-    closed!(Copy);
-    closed!(Default);
-    closed!(std::fmt::Debug);
-    closed!(Send);
-    closed!(Sync);
-    closed!(std::ops::Deref);
-    closed!(std::os::fd::AsFd);
-    closed!(std::os::fd::AsRawFd);
-    closed!(std::os::fd::IntoRawFd);
-    closed!(AsRef<std::fs::File>);
-    closed!(serde::Serialize);
-    closed!(serde::Deserialize<'static>);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, Clone);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, Copy);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, Default);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, std::fmt::Debug);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, Send);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, Sync);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, std::ops::Deref);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, std::os::fd::AsFd);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, std::os::fd::AsRawFd);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, std::os::fd::IntoRawFd);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, AsRef<std::fs::File>);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, serde::Serialize);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, serde::Deserialize<'static>);
 };
 
 #[cfg(test)]
