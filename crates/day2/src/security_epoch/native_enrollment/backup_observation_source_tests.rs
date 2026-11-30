@@ -741,7 +741,7 @@ fn controller_self_root_contract(source: &str) -> bool {
         &[
             "self.original.as_mut().ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?.check(original)?;",
             "self.controller_self = Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(), rustix::process::PidfdFlags::empty())?));",
-            "self.controller_self_data = Some(super::super::process::pidfs_data(self.controller_self.as_ref().expect(\"installed actual Controller self root\"), original)?);",
+            "self.controller_self_data = Some(pidfs_data(self.controller_self.as_ref().expect(\"installed actual Controller self root\"), original)?);",
             "wait(&self.connection.as_ref().expect(\"captured actual connection\").socket, PollFlags::IN, original)?;",
         ],
     ) && prepare
@@ -761,7 +761,7 @@ fn controller_self_root_contract(source: &str) -> bool {
             &check,
             &[
                 "self.original.check(original)?;",
-                "let root = super::super::process::pidfs_data(&self.controller_self, original)?;",
+                "let root = pidfs_data(&self.controller_self, original)?;",
                 "ensure!(root == self.controller_self_data, \"backup_controller_self_root_changed\");",
                 "self.connection.check_resources()?;",
             ],
@@ -825,14 +825,14 @@ fn actual_controller_self_root_survives_hello_partial_failure_whole_move_and_all
         (
             "PendingBackupSubmit",
             "post_controller_self",
-            "super::super::process::pidfs_data(root, original)?",
+            "pidfs_data(root, original)?",
             "unrelated_root_data()",
         ),
         (
             "PendingBackupSubmit",
             "post_controller_self",
-            "Some(submit) => (Some(&submit.controller_self), Some(&submit.controller_self_data))",
-            "Some(submit) => (self.controller_self.as_ref(), self.controller_self_data.as_ref())",
+            "Some(&submit.controller_self)",
+            "self.controller_self.as_ref()",
         ),
         (
             "CapturedScheduledBackupSubmit",
@@ -854,16 +854,16 @@ fn retained_pidfs_pair_contract(source: &str) -> bool {
         ) -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
             let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
                 self.check(original)?;
-                let message = super::pidfs_data(&self.process.pidfd, original)?;
-                let connection = super::pidfs_data(&self.connector.pidfd, original)?;
+                let message = pidfs_data(&self.process.pidfd, original)?;
+                let connection = pidfs_data(&self.connector.pidfd, original)?;
                 ensure!(message == connection, "backup_hello_pidfs_roots_differ");
                 Ok([message, connection])
             }));
             let message_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                super::pidfs_data(&self.process.pidfd, original).map(|_| ())
+                pidfs_data(&self.process.pidfd, original).map(|_| ())
             }));
             let connection_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                super::pidfs_data(&self.connector.pidfd, original).map(|_| ())
+                pidfs_data(&self.connector.pidfd, original).map(|_| ())
             }));
             let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(original)));
             let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([message_post, connection_post, native_post]);
@@ -897,8 +897,8 @@ fn actual_hello_comparison_projects_both_held_roots_with_separate_posts_and_firs
         ("self.check(original)?;", ""),
         ("message == connection", "true"),
         (
-            "let message = super::pidfs_data(&self.process.pidfd, original)?;",
-            "let message = super::pidfs_data(&self.connector.pidfd, original)?;",
+            "let message = pidfs_data(&self.process.pidfd, original)?;",
+            "let message = pidfs_data(&self.connector.pidfd, original)?;",
         ),
         (
             "let message_post = std::panic::catch_unwind",
@@ -1025,7 +1025,7 @@ fn submit_post_contract(name: &str, body: &str) -> bool {
             "fn post_whole(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let Some(submit) = &mut self.submit else { return Ok(SubmitPostData::NotEntered); }; submit.check(original)?; Ok(SubmitPostData::WholeChecked) }"
         }
         "post_controller_self" => {
-            "fn post_controller_self(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let (root, expected) = match &self.submit { Some(submit) => (Some(&submit.controller_self), Some(&submit.controller_self_data)), None => (self.controller_self.as_ref(), self.controller_self_data.as_ref()) }; let Some(root) = root else { return Ok(SubmitPostData::NotEntered); }; let actual = super::super::process::pidfs_data(root, original)?; ensure!(expected == Some(&actual), \"backup_controller_self_root_changed\"); Ok(SubmitPostData::ActorChecked) }"
+            "fn post_controller_self(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let (root, expected) = match &self.submit { Some(submit) => (Some(&submit.controller_self), Some(&submit.controller_self_data)), None => (self.controller_self.as_ref(), self.controller_self_data.as_ref()) }; let Some(root) = root else { return Ok(SubmitPostData::NotEntered); }; let actual = pidfs_data(root, original)?; ensure!(expected == Some(&actual), \"backup_controller_self_root_changed\"); Ok(SubmitPostData::ActorChecked) }"
         }
         _ => return false,
     };
@@ -1146,7 +1146,7 @@ fn submit_contract(
         "stage.check_serving_acquisition(original)?;",
         "self.post_resources()?;",
         "self.controller_self = Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(), rustix::process::PidfdFlags::empty())?));",
-        "self.controller_self_data = Some(super::super::process::pidfs_data(self.controller_self.as_ref().expect(\"installed actual Controller self root\"), original)?);",
+        "self.controller_self_data = Some(pidfs_data(self.controller_self.as_ref().expect(\"installed actual Controller self root\"), original)?);",
         "wait(&self.connection.as_ref().expect(\"captured actual connection\").socket, PollFlags::IN, original)?;",
         "original.remaining()?;",
         "self.hello_packet = Some(net::recv_pidfd_packet(&self.connection.as_ref().expect(\"captured actual connection\").socket, &mut [IoSliceMut::new(&mut hello_bytes)])?);",
@@ -1211,7 +1211,7 @@ fn submit_contract(
     }
     [
         "self.original.check(original)?;",
-        "let root = super::super::process::pidfs_data(&self.controller_self, original)?;",
+        "let root = pidfs_data(&self.controller_self, original)?;",
         "ensure!(root == self.controller_self_data, \"backup_controller_self_root_changed\");",
         "self.connection.check_resources()?; self.sender.check(original)?;",
         "self.hello_sender.check_same_submit_actor(&mut self.sender, original)?;",

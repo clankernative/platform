@@ -9,7 +9,7 @@ use crate::security_epoch::{
         EnrolledRoleStage, SameEnrolledOwner,
         issuer_peer::IssuerReceipt,
         owner::BackupSubmitOriginal,
-        process::backup_anchor::ScheduledJobSender,
+        process::{backup_anchor::ScheduledJobSender, pidfs_data},
         protocol::{BackupObserverIdentityData, SignedBackupObservation},
         storage_socket_directory::ScheduledBackupSocketDirectory,
     },
@@ -423,7 +423,7 @@ impl PendingBackupSubmit {
             rustix::process::getpid(),
             rustix::process::PidfdFlags::empty(),
         )?));
-        self.controller_self_data = Some(super::super::process::pidfs_data(
+        self.controller_self_data = Some(pidfs_data(
             self.controller_self
                 .as_ref()
                 .expect("installed actual Controller self root"),
@@ -791,7 +791,7 @@ impl PendingBackupSubmit {
         let Some(root) = root else {
             return Ok(SubmitPostData::NotEntered);
         };
-        let actual = super::super::process::pidfs_data(root, original)?;
+        let actual = pidfs_data(root, original)?;
         ensure!(
             expected == Some(&actual),
             "backup_controller_self_root_changed"
@@ -1091,7 +1091,7 @@ impl CapturedScheduledBackupSubmit {
         let requested = (|| {
             ensure!(!self.refused, "backup_submit_refused");
             self.original.check(original)?;
-            let root = super::super::process::pidfs_data(&self.controller_self, original)?;
+            let root = pidfs_data(&self.controller_self, original)?;
             ensure!(
                 root == self.controller_self_data,
                 "backup_controller_self_root_changed"

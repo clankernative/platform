@@ -7,7 +7,7 @@ use crate::security_epoch::{
     native_enrollment::{
         issuer_costs::{Costs, HashCosts, Subject},
         policy::EnrollmentPolicy,
-        process::{MessageProcess, live},
+        process::{MessageProcess, live, pidfs_data},
         protocol::ProcessData,
         scheduled_runtime::{self, ScheduledRuntimeData},
     },
@@ -47,8 +47,8 @@ impl ScheduledJobSender {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
                 self.check(original)?;
-                let message = super::pidfs_data(&self.process.pidfd, original)?;
-                let connection = super::pidfs_data(&self.connector.pidfd, original)?;
+                let message = pidfs_data(&self.process.pidfd, original)?;
+                let connection = pidfs_data(&self.connector.pidfd, original)?;
                 ensure!(message == connection, "backup_hello_pidfs_roots_differ");
                 Ok([message, connection])
             },
@@ -56,10 +56,10 @@ impl ScheduledJobSender {
         // Neither a failed projection/native check nor the first root failure
         // can suppress the other actual retained root post.
         let message_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::pidfs_data(&self.process.pidfd, original).map(|_| ())
+            pidfs_data(&self.process.pidfd, original).map(|_| ())
         }));
         let connection_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::pidfs_data(&self.connector.pidfd, original).map(|_| ())
+            pidfs_data(&self.connector.pidfd, original).map(|_| ())
         }));
         let native_post =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(original)));
