@@ -559,7 +559,8 @@ impl<'controller> RetainedScheduledBackupAction<'controller> {
             storage,
             root,
             metadata,
-        }.capture_fixed()
+        }
+        .capture_fixed()
     }
 
     /// Final native-only retirement, not capture-ready or handoff completion.
@@ -594,7 +595,8 @@ impl<'controller> ScheduledBackupCaptureAttempt<'controller, '_> {
                 // Keep the exact lexical stage in this unmoved local while the
                 // callee verifies the input seal; only then may it consume it.
                 let mut stage = Some(
-                    self.action.parent
+                    self.action
+                        .parent
                         .controller
                         .borrow_saved_backup_request(&mut self.action.parent.request)?,
                 );
@@ -639,7 +641,8 @@ impl<'controller> ScheduledBackupCaptureAttempt<'controller, '_> {
             }));
             // Even successful intermediate native completion cannot replace this
             // actual saved request's independent requester + native post.
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.action.check()));
+            let checked =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.action.check()));
             if !matches!(&requested, Ok(Ok(_))) || !matches!(&checked, Ok(Ok(()))) {
                 self.action.refuse();
                 self.storage.refuse();
@@ -648,7 +651,6 @@ impl<'controller> ScheduledBackupCaptureAttempt<'controller, '_> {
             settle(requested, checked).map(|unavailable| match unavailable {})
         }
     }
-
 }
 
 impl Drop for ScheduledBackupCaptureAttempt<'_, '_> {
