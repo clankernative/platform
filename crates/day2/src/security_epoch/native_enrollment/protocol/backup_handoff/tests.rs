@@ -548,8 +548,16 @@ fn controller_offer_rejects_every_nested_struct_sequence_alias_of_the_same_signe
         // actual struct order, not turn into a malformed/missing-field case
         // when the signed record grows.
         assert_eq!(
-            fields.iter().copied().collect::<std::collections::BTreeSet<_>>(),
-            selected.as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(),
+            fields
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>(),
+            selected
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
             "complete sequence fixture {path:?}"
         );
         let values = fields
