@@ -1621,6 +1621,7 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
 
 #[test]
 fn actual_offer_loan_retains_only_same_pending_and_original_with_no_parts_factory_or_getter() {
+    use syn::parse::Parser;
     let common = include_str!("../native_enrollment.rs");
     let socket = include_str!("channel/scheduled_backup.rs");
     let storage = include_str!("owner/storage.rs");
@@ -1666,8 +1667,18 @@ fn actual_offer_loan_retains_only_same_pending_and_original_with_no_parts_factor
     ] {
         let mut sources = [common, socket, storage]
             .map(|source| syn::parse_file(source).unwrap().to_token_stream().to_string());
-        let before = before.parse::<proc_macro2::TokenStream>().unwrap().to_string();
-        let after = after.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        let field = part == 0 && (before.starts_with("pending:") || before.starts_with("unavailable:"));
+        let render = |source: &str| {
+            if field {
+                syn::Field::parse_named.parse_str(source).unwrap().to_token_stream().to_string()
+            } else if part == 2 {
+                syn::parse_str::<syn::FnArg>(source).unwrap().to_token_stream().to_string()
+            } else {
+                source.parse::<proc_macro2::TokenStream>().unwrap().to_string()
+            }
+        };
+        let before = render(before);
+        let after = render(after);
         assert_eq!(
             sources[part].matches(&before).count(),
             1,
