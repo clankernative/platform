@@ -2,7 +2,9 @@
 //! The generic storage only moves ownership; it never checks a guard or grants
 //! authority. Model tests may use marker DATA, never a fabricated native guard.
 
-use super::{EnrolledCurrentRequest, EnrolledProcessRoleOwner, NativeConsumerOrigin, OwnerIdentity};
+use super::{
+    EnrolledCurrentRequest, EnrolledProcessRoleOwner, NativeConsumerOrigin, OwnerIdentity,
+};
 use crate::security_epoch::native_clock::{
     NativeAcquisition, NativeConnectionClock, NativeOriginalRefusal,
 };
@@ -851,7 +853,11 @@ mod tests {
             } else {
                 EnrolledStageFrame::borrowed(&mut frame)
             };
-            assert!(stage.retire_saved_backup(&mut clock, &mut narrower).is_err());
+            assert!(
+                stage
+                    .retire_saved_backup(&mut clock, &mut narrower)
+                    .is_err()
+            );
             assert!(stage.as_mut().remaining().is_err());
             assert!(narrower.remaining().is_err());
             assert!(clock.bind_captured_current(original()).is_err());
