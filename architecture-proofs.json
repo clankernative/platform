@@ -15,7 +15,7 @@
     {
       "source": "crates/day2/src/oauth/native_management.rs",
       "scope": "const",
-      "fingerprint": "sha256:9c362055c9cf80e26adf6c4578927ac4d9a115e3ce400ca809acd243436cd90f",
+      "fingerprint": "sha256:eac99a49670ee00055b4e1c9766bbfecf8e02bd843c12b43eee351c436b4203d",
       "registration": null
     },
     {
@@ -1118,12 +1118,25 @@
           }
         }
       ],
-      "methods": [],
-      "factories": [],
-      "material_uses": [],
+      "methods": [
+        "fn run (mut self , hold : & mut AppBackupExclusion < '_ >) -> Result < std :: convert :: Infallible >"
+      ],
+      "factories": [
+        {
+          "owner": null,
+          "signature": "pub (crate) fn await_controller_backup_source (runtime : & crate :: store :: Runtime) -> Result < std :: convert :: Infallible >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "AppBackupSourceAttempt < '_ , '_ >",
+          "signature": "fn run (mut self , hold : & mut AppBackupExclusion < '_ >) -> Result < std :: convert :: Infallible >"
+        }
+      ],
       "proof_uses": [],
       "kind": "private_material",
-      "consuming_methods": []
+      "consuming_methods": [],
+      "destructor": "sha256:7ebdb38128ebdeedd317b1a9777d256ea34250c8d0b8e3030017365d072bb0fb"
     },
     {
       "source": "crates/day2/src/oauth/native_management.rs",
@@ -12231,7 +12244,7 @@
         "pub (crate) fn narrow_io_acquisition (& mut self , max_lease_seconds : u32) -> Result < NativeAcquisition >",
         "pub (in crate :: security_epoch) fn narrow_io_acquisition_retained (& mut self , max_lease_seconds : u32 , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow) -> Result < NativeAcquisition >",
         "pub (in crate :: security_epoch :: native_enrollment) fn protected_restore_statement (& mut self) -> Result < Statement >",
-        "pub (in crate :: security_epoch) fn refuse (& mut self)",
+        "pub (crate) fn refuse (& mut self)",
         "pub (in crate :: security_epoch) fn refuse_serving (& mut self)",
         "pub (crate) fn require_current_role (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn require_protected_restore_role (& mut self , expected : NativeRole) -> Result < () >",
@@ -12367,6 +12380,10 @@
         },
         {
           "owner": "EnrolledRoleStage < '_ >",
+          "signature": "pub (crate) fn refuse (& mut self)"
+        },
+        {
+          "owner": "EnrolledRoleStage < '_ >",
           "signature": "pub (crate) fn require_current_role (& mut self) -> Result < () >"
         },
         {
@@ -12464,10 +12481,6 @@
         {
           "owner": "EnrolledRoleStage < '_ >",
           "signature": "pub (in crate :: security_epoch) fn narrow_io_acquisition_retained (& mut self , max_lease_seconds : u32 , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow) -> Result < NativeAcquisition >"
-        },
-        {
-          "owner": "EnrolledRoleStage < '_ >",
-          "signature": "pub (in crate :: security_epoch) fn refuse (& mut self)"
         },
         {
           "owner": "EnrolledRoleStage < '_ >",
