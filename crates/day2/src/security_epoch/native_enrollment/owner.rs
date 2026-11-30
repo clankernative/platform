@@ -7586,6 +7586,52 @@ mod backup_app_terminal_commit_controls {
         }
     }
 
+    fn physical_preparation_post(source:&str)->bool {
+        let actual=method(source,"AppBackupPhysical","finish_source");
+        let body=layout(&actual.block);
+        let parts=["let mut terminal = crate :: security_epoch :: native_enrollment :: AppBackupTerminal :: capture",
+            "let prepared = std :: panic :: catch_unwind", "terminal . prepare ()",
+            "self . hold . post_source_action (prepared) ? ;", "self . hold . finish_source (& mut terminal)"];
+        let mut from=0;
+        for part in parts {
+            let Some(at)=body[from..].find(part) else {return false;};
+            from+=at+part.len();
+        }
+        body.matches("post_source_action").count()==1 && body.matches("terminal . prepare ()").count()==1
+    }
+
+    fn actual_hold_post(source:&str)->bool {
+        let actual=method(source,"AppBackupExclusion","post_source_action");
+        let expected:syn::Block=syn::parse_quote!({
+            let held=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_drained()));
+            match super::backup_source_posts([requested,held]) {
+                Err(panic)=>std::panic::resume_unwind(panic),
+                Ok(result)=>result,
+            }
+        });
+        layout(&actual.block)==layout(&expected)
+    }
+
+    #[test]
+    fn actual_physical_preparation_always_posts_the_same_exclusion_before_counter_or_slot_work() {
+        let physical=include_str!("../storage_authority/initial/backup_source.rs");
+        let hold=include_str!("../../oauth/native_management/response_tickets.rs");
+        assert!(physical_preparation_post(physical));
+        assert!(actual_hold_post(hold));
+        for (source,owner,name,target,replacement,guard) in [
+            (physical,"AppBackupPhysical","finish_source","self . hold . post_source_action (prepared) ? ;","",physical_preparation_post as fn(&str)->bool),
+            (physical,"AppBackupPhysical","finish_source","post_source_action (prepared)","post_source_action (Ok (Ok (())))",physical_preparation_post),
+            (hold,"AppBackupExclusion","post_source_action","self . check_drained ()","Ok (())",actual_hold_post),
+            (hold,"AppBackupExclusion","post_source_action","[requested , held]","[held , requested]",actual_hold_post),
+            (hold,"AppBackupExclusion","post_source_action","Err (panic) => std :: panic :: resume_unwind (panic)","Err (_) => Ok (())",actual_hold_post),
+        ] {
+            let body=method(source,owner,name).block.to_token_stream().to_string();
+            assert_eq!(body.matches(target).count(),1,"{target}");
+            let block=syn::parse_str(&body.replacen(target,replacement,1)).unwrap();
+            assert!(!guard(&rewrite(source,owner,name,block)),"{target}");
+        }
+    }
+
     #[test]
     fn actual_terminal_root_keeps_independent_negative_parents_until_whole_completion() {
         let actual=method(include_str!("owner.rs"),"AppBackupTerminal","drop");
