@@ -482,6 +482,13 @@ mod source_close_controls {
             assert!(loan.spend().is_err());
             assert!(loan.begin_signing().is_err());
         }
+        let mut state=super::SourceCloseSigningState {same:None,statement:None,exchange:None,attempted:false,key_attempted:false,refused:false};
+        let mut content=None;
+        let mut loan=super::SourceCloseSigningLoan {state:&mut state,content:&mut content};
+        assert!(loan.begin_signing().is_err());
+        assert!(loan.spend().is_err());
+        assert!(loan.begin_signing().is_err());
+        assert!(state.attempted && state.key_attempted && state.refused);
         let source=include_str!("source.rs");
         let expected:syn::Block=syn::parse_quote!({
             let spent=std::mem::replace(&mut self.state.key_attempted,true);
@@ -496,6 +503,41 @@ mod source_close_controls {
         for(old,new)in[("std :: mem :: replace (& mut self . state . key_attempted , true)","false"),("spent || ! self . state . attempted || self . state . refused","false")] {
             assert_eq!(actual.matches(old).count(),1);
             assert_ne!(actual.replacen(old,new,1),normalized(&expected));
+        }
+    }
+
+    fn closed_owner_guard(source:&str)->bool {
+        let expected:syn::Block=syn::parse_quote!({
+            let result = (|| {
+                ensure!(
+                    self.state.attempted && self.state.key_attempted && !self.state.refused
+                        && self.content.is_some()
+                        && self.state.statement.as_ref() == Some(statement)
+                        && self.state.exchange.as_ref() == Some(exchange),
+                    "backup_source_close_signer_changed"
+                );
+                self.state.same.as_mut().ok_or_else(||anyhow::anyhow!("backup_source_close_owner_missing"))?.check(stage)
+            })();
+            if result.is_err() { self.refuse(); stage.refuse_serving(); }
+            result
+        });
+        normalized(&method(source,"SourceCloseSigningLoan","check").block)==normalized(&expected)
+    }
+
+    #[test]
+    fn source_closed_actual_owner_and_original_join_cannot_be_replaced_by_data_or_plain_stage_check() {
+        let source=include_str!("source.rs");
+        assert!(closed_owner_guard(source));
+        let body=normalized(&method(source,"SourceCloseSigningLoan","check").block);
+        for(old,new)in[
+            ("self . state . same . as_mut ()","replacement . as_mut ()"),
+            ("self . state . statement . as_ref () == Some (statement)","true"),
+            ("self . state . exchange . as_ref () == Some (exchange)","true"),
+            ("self . content . is_some ()","true"),
+            ("self . state . key_attempted","true"),
+        ] {
+            assert_eq!(body.matches(old).count(),1);
+            assert!(!closed_owner_guard(&replace_body(source,"SourceCloseSigningLoan","check",&body.replacen(old,new,1))));
         }
     }
 }
