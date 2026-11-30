@@ -7564,7 +7564,7 @@ mod backup_source_carrier_tests {
                 if let syn::Item::Fn(item) = item
                     && item.sig.ident == "await_controller_backup_source"
                 {
-                    item.block = Box::new(replacement.clone());
+                    *item.block = replacement.clone();
                 }
             }
             assert!(
@@ -7584,7 +7584,7 @@ mod backup_source_carrier_tests {
             if let syn::Item::Fn(item) = item
                 && item.sig.ident == "await_controller_backup_source"
             {
-                item.block = Box::new(syn::parse_str(&changed).unwrap());
+                *item.block = syn::parse_str(&changed).unwrap();
             }
         }
         assert!(!entry_guard(&changed_file.to_token_stream().to_string()));
