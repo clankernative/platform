@@ -20,7 +20,10 @@ impl CurrentVolumePhase<'_, '_> {
     ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ensure!(
-                matches!(self.reader.authentication, ProviderAuthentication::ConnectionRequest),
+                matches!(
+                    self.reader.authentication,
+                    ProviderAuthentication::ConnectionRequest
+                ),
                 "backup_source_warm_connection_request_required"
             );
             let CurrentVolumeOwnerBinding::Retained(owner) = &mut self.owner.binding else {
@@ -35,12 +38,10 @@ impl CurrentVolumePhase<'_, '_> {
         }));
         // The actual retained owner and native stage post independently even
         // if provenance/selection checking failed or unwound before either.
-        let owner = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.post_retained_owner()
-        }));
-        let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.reader.stage.check()
-        }));
+        let owner =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_retained_owner()));
+        let native =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.reader.stage.check()));
         if !matches!(&requested, Ok(Ok(())))
             || !matches!(&owner, Ok(Ok(())))
             || !matches!(&native, Ok(Ok(())))
