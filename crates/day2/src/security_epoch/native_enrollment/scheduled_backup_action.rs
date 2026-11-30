@@ -4,7 +4,7 @@
 
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
-    EnrolledCurrentRequest, EnrolledProcessRoleOwner, NativeRole,
+    EnrolledCurrentRequest, EnrolledProcessRoleOwner, EnrolledRoleStage, EnrolledStorageStage, NativeRole,
 };
 use anyhow::{Result, ensure};
 use day2_capabilities::security_epoch::AuthorityScope;
@@ -17,6 +17,86 @@ pub(in crate::security_epoch::native_enrollment) struct ScheduledBackupSocketLis
     #[cfg(not(target_os = "linux"))]
     unavailable: std::convert::Infallible,
     local: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+/// One nonescaping borrow of the actual pending Hello and SAME original.
+/// Only PendingBackupSubmit::prepare fills this literal, after retaining its
+/// real Hello sender. No parsed DATA, parts constructor or native getter.
+pub(in crate::security_epoch::native_enrollment) struct ScheduledBackupOfferLoan<'offer> {
+    #[cfg(target_os = "linux")]
+    pending: &'offer mut super::channel::PendingBackupSubmit,
+    #[cfg(not(target_os = "linux"))]
+    unavailable: std::convert::Infallible,
+    original: &'offer mut crate::security_epoch::native_clock::NativeAcquisition,
+    local: std::marker::PhantomData<&'offer mut std::rc::Rc<()>>,
+}
+
+impl ScheduledBackupOfferLoan<'_> {
+    pub(in crate::security_epoch::native_enrollment) fn check_storage(
+        &mut self,
+        storage: &mut EnrolledStorageStage<'_, '_>,
+    ) -> Result<()> {
+        storage.check_storage_acquisition(self.original)
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn identity_data(
+        &mut self,
+        storage: &mut EnrolledStorageStage<'_, '_>,
+    ) -> Result<super::protocol::BackupObserverIdentityData> {
+        storage.backup_observer_identity_data(self.original)
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn prepare_data(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> anyhow::Result<crate::security_epoch::scheduled_backup::requester::SubmitOfferData> {
+        #[cfg(target_os = "linux")]
+        {
+            self.pending
+                .prepare_controller_offer_data(stage, self.original)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_backup_offer_platform_unsupported");
+        }
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn retain_data(
+        &mut self,
+        signed: super::protocol::backup_handoff::SignedControllerOfferData,
+        policy: &super::policy::EnrollmentPolicy,
+    ) -> anyhow::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.pending.retain_controller_offer_data(signed, policy)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (signed, policy);
+            self.refuse();
+            anyhow::bail!("native_backup_offer_platform_unsupported");
+        }
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn post_actor(&mut self) -> anyhow::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.pending.post_controller_offer_sender(self.original)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.refuse();
+            anyhow::bail!("native_backup_offer_platform_unsupported");
+        }
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) {
+        self.original.refuse();
+        #[cfg(target_os = "linux")]
+        self.pending.refuse();
+    }
 }
 
 /// Nonescaping borrow of the genuine admitted requester inside the SAME saved
@@ -258,7 +338,38 @@ impl<'controller> PendingScheduledBackupAction<'controller> {
                 self.check()?;
                 let mut stage = self.controller.borrow_current_request(&mut self.request)?;
                 let connection = listener.native.accept(&mut stage, &mut self.original)?;
-                let submitted = connection.receive_submit(&mut stage, &mut self.original)?;
+                let mut pending = connection.capture_submit();
+                // Keep the complete partial owner OUTSIDE both catches. A
+                // failed Hello/sign/send/Submit cannot drop it before posts.
+                let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    pending.prepare_hello(&mut stage, &mut self.original)?;
+                    {
+                        let mut offer = ScheduledBackupOfferLoan {
+                            pending: &mut pending,
+                            original: &mut self.original,
+                            local: std::marker::PhantomData,
+                        };
+                        stage.storage()?.sign_backup_controller_offer(&mut offer)?;
+                    }
+                    pending.prepare_submit(&mut stage, &mut self.original)
+                }));
+                let posts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    pending.post_submit_all(&mut stage, &mut self.original)
+                }));
+                if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+                    pending.refuse(); stage.refuse_serving(); self.original.refuse();
+                }
+                match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts]) {
+                    Err(panic) => std::panic::resume_unwind(panic),
+                    Ok(result) => result?,
+                }
+                let submitted = match pending.finish_checked() {
+                    Ok(submitted) => submitted,
+                    Err(error) => {
+                        stage.refuse_serving(); self.original.refuse();
+                        return Err(error);
+                    }
+                };
                 let observed = submitted.observe_issuer(&mut stage, &mut self.original)?;
                 observed.try_admit_request(&mut stage, &mut self.original)
             }));
@@ -566,6 +677,7 @@ const _: () = {
     closed!(RetiredScheduledBackupAction<'static>);
     closed!(RootAttemptActionPermit<'static>);
     closed!(ScheduledBackupRequesterLoan<'static>);
+    closed!(ScheduledBackupOfferLoan<'static>);
     closed!(ScheduledBackupSocketListener);
 };
 

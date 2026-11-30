@@ -1,7 +1,7 @@
 //! Purpose-closed statements from the actual retained key and ORIGINAL stage.
 //! Parsed DATA cannot replace a stage clock, process handle or key owner.
 
-use super::super::ScheduledBackupOfferLoan;
+use super::super::scheduled_backup_action::ScheduledBackupOfferLoan;
 use super::EnrolledStorageStage;
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
@@ -33,12 +33,12 @@ impl EnrolledStorageStage<'_, '_> {
         offer_loan: &mut ScheduledBackupOfferLoan<'_>,
     ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
-            self.check_storage_acquisition(offer_loan.original)?;
+            offer_loan.check_storage(self)?;
             self.stage.require_current_role()?;
             let scope = self.scheduled_backup_root_selection()?.scope;
             self.stage.check_for(&scope, NativeRole::EpochController)?;
             let offer = offer_loan.prepare_data(self.stage)?;
-            let identity = self.backup_observer_identity_data(offer_loan.original)?;
+            let identity = offer_loan.identity_data(self)?;
             #[cfg(target_os = "linux")]
             {
                 use super::super::protocol::backup_handoff::{
@@ -79,7 +79,7 @@ impl EnrolledStorageStage<'_, '_> {
         let actor_post =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| offer_loan.post_actor()));
         let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.check_storage_acquisition(offer_loan.original)
+            offer_loan.check_storage(self)
         }));
         let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
             actor_post,

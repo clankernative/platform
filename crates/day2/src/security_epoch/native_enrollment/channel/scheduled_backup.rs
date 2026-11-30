@@ -307,61 +307,10 @@ impl ScheduledBackupSocketResource {
 }
 
 impl ScheduledBackupConnection {
-    /// Consumes this actual connection before the first fallible receive.
-    /// The outer fixed Submit action already owns its genuine original. Take
-    /// the SAME guard saved before accept; never start, renew, return or
-    /// reconstruct a clock. Hello/Offer/Submit all spend this original.
-    pub(in crate::security_epoch::native_enrollment) fn receive_submit(
-        self,
-        stage: &mut EnrolledRoleStage<'_>,
-        original: &mut NativeAcquisition,
-    ) -> Result<CapturedScheduledBackupSubmit> {
-        let mut pending = PendingBackupSubmit::capture(self);
-        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.prepare(stage, original)
-        }));
-        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.post_original(original)
-        }));
-        let resource_post =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pending.post_resources()));
-        let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.post_hello(original).map(|_| ())
-        }));
-        let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.post_sender(original).map(|_| ())
-        }));
-        let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.post_whole(original).map(|_| ())
-        }));
-        let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            stage.check_serving_acquisition(original)
-        }));
-        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            original_post,
-            resource_post,
-            hello_post,
-            sender_post,
-            whole_post,
-            stage_post,
-        ]);
-        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
-            pending.refuse();
-            stage.refuse_serving();
-            original.refuse();
-        }
-        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts]) {
-            Err(panic) => std::panic::resume_unwind(panic),
-            Ok(result) => result?,
-        }
-        let ready = pending.require_checked();
-        if ready.is_err() {
-            pending.refuse();
-            stage.refuse_serving();
-            original.refuse();
-        }
-        ready?;
-        Ok(pending.move_checked())
+    /// Capture the actual accepted connection before any Hello work. The
+    /// saved outer action retains this whole partial owner through every post.
+    pub(in crate::security_epoch::native_enrollment) fn capture_submit(self) -> PendingBackupSubmit {
+        PendingBackupSubmit::capture(self)
     }
 
     fn check_resources(&self) -> Result<()> {
@@ -394,7 +343,11 @@ pub(in crate::security_epoch::native_enrollment) struct PendingBackupSubmit {
     submit_packet: Option<rustix::net::ReceivedPidfdPacket>,
     sender: Option<ScheduledJobSender>,
     offer: Option<crate::security_epoch::scheduled_backup::requester::SubmitOfferData>,
+    selected: Option<crate::security_epoch::scheduled_backup::requester::RequesterPolicy>,
     offer_signing_attempted: bool,
+    submit_attempted: bool,
+    posts_attempted: bool,
+    posts_checked: bool,
     offer_proof: Option<super::super::protocol::backup_handoff::SignedControllerOfferData>,
     offer_proof_wire: Option<Vec<u8>>,
     intent: Option<Vec<u8>>,
@@ -422,7 +375,11 @@ impl PendingBackupSubmit {
             submit_packet: None,
             sender: None,
             offer: None,
+            selected: None,
             offer_signing_attempted: false,
+            submit_attempted: false,
+            posts_attempted: false,
+            posts_checked: false,
             offer_proof: None,
             offer_proof_wire: None,
             intent: None,
@@ -434,15 +391,15 @@ impl PendingBackupSubmit {
         }
     }
 
-    fn prepare(
+    pub(in crate::security_epoch::native_enrollment) fn prepare_hello(
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
         original: &mut NativeAcquisition,
     ) -> Result<()> {
-        ensure!(
-            !self.attempted && !self.refused && !self.checked && !self.transferred,
-            "backup_submit_exchange_spent"
-        );
+        if self.attempted || self.refused || self.checked || self.transferred {
+            self.refuse(); stage.refuse_serving(); original.refuse();
+            anyhow::bail!("backup_submit_exchange_spent");
+        }
         self.attempted = true;
         self.original
             .as_mut()
@@ -523,14 +480,24 @@ impl PendingBackupSubmit {
             (requester_nonce, controller_nonce),
             domain,
         )?);
-        {
-            let mut offer = super::super::ScheduledBackupOfferLoan {
-                pending: &mut *self,
-                original: &mut *original,
-                local: std::marker::PhantomData,
-            };
-            stage.storage()?.sign_backup_controller_offer(&mut offer)?;
+        self.selected = Some(selected);
+        Ok(())
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn prepare_submit(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let available = !std::mem::replace(&mut self.submit_attempted, true)
+            && self.attempted && !self.refused && !self.checked && !self.transferred
+            && self.offer_signing_attempted && self.offer_proof.is_some()
+            && self.offer_proof_wire.is_some() && self.selected.is_some();
+        if !available {
+            self.refuse(); stage.refuse_serving(); original.refuse();
+            anyhow::bail!("backup_submit_phase_spent");
         }
+        let selected = self.selected.take().expect("retained same Hello policy");
         let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
             self.post_original(original)?;
             self.post_resources()?;
@@ -697,6 +664,49 @@ impl PendingBackupSubmit {
         Ok(())
     }
 
+    /// Run every original independent post before recording positive local
+    /// completion. No caller-supplied outcome or boolean can mark this posted.
+    pub(in crate::security_epoch::native_enrollment) fn post_submit_all(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        if std::mem::replace(&mut self.posts_attempted, true) {
+            self.refuse(); stage.refuse_serving(); original.refuse();
+            anyhow::bail!("backup_submit_posts_spent");
+        }
+        let eligible = self.require_checked().is_ok();
+        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_original(original)));
+        let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_resources()));
+        let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_hello(original).map(|_| ())));
+        let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_sender(original).map(|_| ())));
+        let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_whole(original).map(|_| ())));
+        let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check_serving_acquisition(original)));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            original_post, resource_post, hello_post, sender_post, whole_post, stage_post,
+        ]);
+        if !eligible || !matches!(&posts, Ok(Ok(()))) {
+            self.refuse(); stage.refuse_serving(); original.refuse();
+        }
+        match posts {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result?,
+        }
+        ensure!(eligible, "backup_submit_not_prepared");
+        self.posts_checked = true;
+        Ok(())
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn finish_checked(mut self) -> Result<CapturedScheduledBackupSubmit> {
+        let ready = (|| {
+            ensure!(self.posts_attempted && self.posts_checked, "backup_submit_posts_missing");
+            self.require_checked()
+        })();
+        if ready.is_err() { self.refuse(); }
+        ready?;
+        Ok(self.move_checked())
+    }
+
     fn post_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         let saved = match &mut self.submit {
             Some(submit) => Some(&mut submit.original),
@@ -818,6 +828,8 @@ impl PendingBackupSubmit {
     fn require_checked(&self) -> Result<()> {
         ensure!(
             self.attempted
+                && self.submit_attempted
+                && self.selected.is_none()
                 && self.checked
                 && !self.refused
                 && !self.transferred

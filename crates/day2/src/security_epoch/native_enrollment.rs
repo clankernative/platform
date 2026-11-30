@@ -112,72 +112,6 @@ pub(crate) use storage_peer::{
 };
 pub(crate) use storage_peer_wire::{AdminReadAction, SqliteCohort, StoragePeerRequest};
 
-/// One nonescaping borrow of the actual pending Hello and SAME original.
-/// Only PendingBackupSubmit::prepare fills this literal, after retaining its
-/// real Hello sender. No parsed DATA, parts constructor or native getter.
-struct ScheduledBackupOfferLoan<'offer> {
-    #[cfg(target_os = "linux")]
-    pending: &'offer mut channel::PendingBackupSubmit,
-    #[cfg(not(target_os = "linux"))]
-    unavailable: std::convert::Infallible,
-    original: &'offer mut crate::security_epoch::native_clock::NativeAcquisition,
-    local: std::marker::PhantomData<&'offer mut std::rc::Rc<()>>,
-}
-
-impl ScheduledBackupOfferLoan<'_> {
-    fn prepare_data(
-        &mut self,
-        stage: &mut EnrolledRoleStage<'_>,
-    ) -> anyhow::Result<crate::security_epoch::scheduled_backup::requester::SubmitOfferData> {
-        #[cfg(target_os = "linux")]
-        {
-            self.pending
-                .prepare_controller_offer_data(stage, self.original)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.refuse();
-            stage.refuse_serving();
-            anyhow::bail!("native_backup_offer_platform_unsupported");
-        }
-    }
-
-    fn retain_data(
-        &mut self,
-        signed: protocol::backup_handoff::SignedControllerOfferData,
-        policy: &policy::EnrollmentPolicy,
-    ) -> anyhow::Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            self.pending.retain_controller_offer_data(signed, policy)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (signed, policy);
-            self.refuse();
-            anyhow::bail!("native_backup_offer_platform_unsupported");
-        }
-    }
-
-    fn post_actor(&mut self) -> anyhow::Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            self.pending.post_controller_offer_sender(self.original)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.refuse();
-            anyhow::bail!("native_backup_offer_platform_unsupported");
-        }
-    }
-
-    fn refuse(&mut self) {
-        self.original.refuse();
-        #[cfg(target_os = "linux")]
-        self.pending.refuse();
-    }
-}
-
 // Private actual-resource port at the common owning boundary. Only the fixed
 // restored-App attempt fills it. It is neither a public parts API nor a role,
 // SQL, Current or installation permission. Its history always owns the first
@@ -341,7 +275,6 @@ const _: () = {
             let _ = <RestoredCurrentPeerPort<'static> as Ambiguous<_>>::check;
             let _ = <RestoredPeerConnection<'static> as Ambiguous<_>>::check;
             let _ = <CapturedRestoredControllerRequest as Ambiguous<_>>::check;
-            let _ = <ScheduledBackupOfferLoan<'static> as Ambiguous<_>>::check;
         }};
     }
     assert_not_impl!(Clone);
@@ -352,17 +285,7 @@ const _: () = {
     assert_not_impl!(Sync);
     assert_not_impl!(serde::Serialize);
     assert_not_impl!(serde::Deserialize<'static>);
-    macro_rules! assert_offer_not_impl {
-        ($bound:path) => {{
-            trait Ambiguous<T> { fn check() {} }
-            impl<T: ?Sized> Ambiguous<()> for T {}
-            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
-            let _ = <ScheduledBackupOfferLoan<'static> as Ambiguous<_>>::check;
-        }};
-    }
-    assert_offer_not_impl!(std::os::fd::AsFd);
-    assert_offer_not_impl!(std::os::fd::AsRawFd);
-    assert_offer_not_impl!(std::ops::Deref);
+
 };
 
 /// Closed current-peer request DATA, never storage or serving permission.
