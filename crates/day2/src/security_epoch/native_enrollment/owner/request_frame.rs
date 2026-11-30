@@ -214,12 +214,11 @@ impl EnrolledRequestFrame {
         refuse_frame(&mut self.inner);
     }
 
-    /// Retire THIS owned saved request using its same, at-most-five-second
-    /// backup view. This is not borrowed-stage detachment or a restore turn.
-    /// The whole frame stays in its owner; no resource is dropped here.
-    pub(super) fn retire_scheduled_backup(
+    /// Historical binding checks only, never a fresh native sample, completion
+    /// witness or permission to cross an I/O boundary. Both entry and final
+    /// retirement inspect these SAME actual fields; no ceiling is copied.
+    fn require_backup_original(
         &mut self,
-        clock: &mut NativeConnectionClock,
         original: &mut NativeAcquisition,
     ) -> Result<()> {
         let requested = (|| {
@@ -244,7 +243,26 @@ impl EnrolledRequestFrame {
                         .is_some_and(|limit| limit <= Duration::from_secs(5)),
                 "backup_retirement_original_changed"
             );
-            // This is the final real sample, on the SAME narrower view, not
+            Ok(())
+        })();
+        if requested.is_err() {
+            self.refuse();
+            original.refuse();
+        }
+        requested
+    }
+
+    /// Retire THIS owned saved request using its same, at-most-five-second
+    /// backup view. This is not borrowed-stage detachment or a restore turn.
+    /// The whole frame stays in its owner; no resource is dropped here.
+    pub(super) fn retire_scheduled_backup(
+        &mut self,
+        clock: &mut NativeConnectionClock,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = (|| {
+            self.require_backup_original(original)?;
+            // The final real sample remains on the SAME narrower view, not
             // the possibly wider parent. Equality/rewind/refusal still fail.
             clock.retire_checked(original)
         })();
@@ -456,6 +474,25 @@ impl<'a> EnrolledStageFrame<'a> {
                 anyhow::bail!("epoch_native_borrowed_original_cannot_detach")
             }
         }
+    }
+
+    /// Same actual saved mode and narrower original, without retiring either.
+    /// Existing native/requester/transport freshness boundaries remain required.
+    pub(super) fn require_saved_backup_original(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = match &mut self.source {
+            StageSource::ScheduledBackup { frame, finished } if !**finished => {
+                frame.require_backup_original(original)
+            }
+            _ => Err(anyhow::anyhow!("backup_saved_request_binding_required")),
+        };
+        if requested.is_err() {
+            self.refuse();
+            original.refuse();
+        }
+        requested
     }
 
     /// Fixed saved-backup retirement only. Ordinary borrowed and App frames
@@ -837,6 +874,48 @@ mod tests {
                 clock.bind_captured_current(original()).is_err(),
                 "cut {cut}"
             );
+        }
+    }
+
+    #[test]
+    fn nonretiring_backup_binding_leaves_clocks_live_but_cannot_replace_the_final_expiry_check() {
+        // Actual clock/frame primitives, not a fabricated enrolled owner.
+        let (mut clock, mut actual) = clock_pair();
+        let mut narrower = actual.narrow(1, Duration::from_secs(105)).unwrap();
+        let mut frame = EnrolledRequestFrame::new(actual);
+        let saved = frame.original_mut().interval_data().unwrap();
+        let backup = narrower.interval_data().unwrap();
+        frame.require_backup_original(&mut narrower).unwrap();
+        assert_eq!(frame.original_mut().interval_data().unwrap(), saved);
+        assert_eq!(narrower.interval_data().unwrap(), backup);
+        assert!(frame.original_mut().remaining().is_ok());
+        assert!(narrower.remaining().is_ok());
+        fixture_observe_at(&mut narrower, backup.1);
+        // Binding is historical comparison, never a fresh grant. The final
+        // actual clock must still reject equality, even after entry passed.
+        frame.require_backup_original(&mut narrower).unwrap();
+        assert!(frame.retire_scheduled_backup(&mut clock, &mut narrower).is_err());
+        assert!(frame.original_mut().remaining().is_err());
+        fixture_observe_at(&mut narrower, backup.0);
+        assert!(narrower.remaining().is_err());
+        assert!(clock.bind_captured_current(original()).is_err());
+    }
+
+    #[test]
+    fn ordinary_owned_and_borrowed_modes_cannot_validate_as_the_saved_backup() {
+        for owned in [false, true] {
+            let (mut clock, mut actual) = clock_pair();
+            let mut narrower = actual.narrow(1, Duration::from_secs(105)).unwrap();
+            let mut frame = EnrolledRequestFrame::new(actual);
+            let mut stage = if owned {
+                EnrolledStageFrame::owned(frame)
+            } else {
+                EnrolledStageFrame::borrowed(&mut frame)
+            };
+            assert!(stage.require_saved_backup_original(&mut narrower).is_err());
+            assert!(stage.as_mut().remaining().is_err());
+            assert!(narrower.remaining().is_err());
+            assert!(clock.bind_captured_current(original()).is_err());
         }
     }
 
