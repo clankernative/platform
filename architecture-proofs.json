@@ -149,7 +149,7 @@
     {
       "source": "crates/day2/src/security_epoch/native_backup/source.rs",
       "scope": "const",
-      "fingerprint": "sha256:622265293267c6e464ad630a80c108e300225fcf6ca0356fb331c38b3e95ce49"
+      "fingerprint": "sha256:f0c007ffc095406bb3b2460b54ff8143db3d43e7865bcf8732d00de42bbe8d15"
     },
     {
       "source": "crates/day2/src/security_epoch/native_clock.rs",
@@ -8608,6 +8608,7 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
+        "fn await_source_closed (& mut self) -> Result < () >",
         "fn check (& mut self) -> Result < () >",
         "fn refuse (& mut self)"
       ],
@@ -8618,6 +8619,10 @@
         }
       ],
       "material_uses": [
+        {
+          "owner": "AppBackupSourcePhase < '_ , '_ , '_ , '_ , '_ , '_ >",
+          "signature": "fn await_source_closed (& mut self) -> Result < () >"
+        },
         {
           "owner": "AppBackupSourcePhase < '_ , '_ , '_ , '_ , '_ , '_ >",
           "signature": "fn check (& mut self) -> Result < () >"
@@ -8639,9 +8644,11 @@
       "methods": [
         "pub (in crate :: security_epoch) fn admit_activated (& mut self , db : & rusqlite :: Connection) -> Result < () >",
         "pub (in crate :: security_epoch) fn admit_opened (& mut self , db : & rusqlite :: Connection) -> Result < () >",
+        "pub (in crate :: security_epoch) fn announce_source_closed (& mut self , closing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn archive_instance_data (& mut self , metadata : & crate :: store :: InitialStoreMetadata) -> Result < crate :: artifact :: Instance >",
         "pub (in crate :: security_epoch) fn begin_source (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch) fn begin_transaction (& mut self , db : & rusqlite :: Connection) -> Result < () >",
+        "pub (in crate :: security_epoch) fn bind_source_close_signer (& mut self , signing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningState) -> Result < () >",
         "pub (in crate :: security_epoch) fn check_closed_source (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch) fn check_local (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch) fn check_metadata (& mut self) -> Result < () >",
@@ -8678,6 +8685,10 @@
         },
         {
           "owner": "ControllerBackupSourceLoan < '_ , '_ , '_ , '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn announce_source_closed (& mut self , closing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "ControllerBackupSourceLoan < '_ , '_ , '_ , '_ , '_ >",
           "signature": "pub (in crate :: security_epoch) fn archive_instance_data (& mut self , metadata : & crate :: store :: InitialStoreMetadata) -> Result < crate :: artifact :: Instance >"
         },
         {
@@ -8687,6 +8698,10 @@
         {
           "owner": "ControllerBackupSourceLoan < '_ , '_ , '_ , '_ , '_ >",
           "signature": "pub (in crate :: security_epoch) fn begin_transaction (& mut self , db : & rusqlite :: Connection) -> Result < () >"
+        },
+        {
+          "owner": "ControllerBackupSourceLoan < '_ , '_ , '_ , '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn bind_source_close_signer (& mut self , signing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningState) -> Result < () >"
         },
         {
           "owner": "ControllerBackupSourceLoan < '_ , '_ , '_ , '_ , '_ >",
@@ -9742,6 +9757,7 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
+        "pub (in crate :: security_epoch) fn announce_closed_fixed (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch) fn archive_fixed < 'archive > (& 'archive mut self , metadata : & crate :: store :: InitialStoreMetadata , transfer_resources : & 'archive mut PendingTransferResources) -> Result < CapturedNativeBackupArchive < 'archive , 'capture , 'source , 'storage , 'original , 'seal , 'role > , >",
         "pub (in crate :: security_epoch) fn check_source (& mut self) -> Result < () >"
       ],
@@ -9759,6 +9775,10 @@
         {
           "owner": null,
           "signature": "fn verify_image (source : & mut CapturedNativeBackupSource < '_ , '_ , '_ , '_ , '_ , '_ > , image : & super :: archive :: ImmutableArchiveImage) -> Result < () >"
+        },
+        {
+          "owner": "CapturedNativeBackupSource < '_ , '_ , '_ , '_ , '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn announce_closed_fixed (& mut self) -> Result < () >"
         },
         {
           "owner": "CapturedNativeBackupSource < '_ , '_ , '_ , '_ , '_ , '_ >",
@@ -9931,6 +9951,28 @@
           "signature": "pub (in crate :: security_epoch) fn refuse_data (& mut self)"
         }
       ],
+      "owning_children": [],
+      "proof_uses": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_backup/source.rs",
+      "type_name": "SourceCloseSigningLoan",
+      "kind": "private_material",
+      "consuming_methods": [],
+      "methods": [],
+      "factories": [],
+      "material_uses": [],
+      "owning_children": [],
+      "proof_uses": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_backup/source.rs",
+      "type_name": "SourceCloseSigningState",
+      "kind": "private_material",
+      "consuming_methods": [],
+      "methods": [],
+      "factories": [],
+      "material_uses": [],
       "owning_children": [],
       "proof_uses": []
     },
@@ -12429,6 +12471,7 @@
         "pub (in crate :: security_epoch) fn scheduled_backup_root_selection (& mut self) -> Result < crate :: security_epoch :: scheduled_backup :: requester :: RequesterPolicy >",
         "pub (in crate :: security_epoch :: native_enrollment) fn sign_backup_controller_offer (& mut self , offer_loan : & mut ScheduledBackupOfferLoan < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn sign_backup_observer_bind (& mut self , expected : & BackupObserverIdentityData , intent : & [u8] , nonces : (& Digest , & Digest) , original : & mut NativeAcquisition) -> Result < String >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn sign_backup_source_closed (& mut self , closing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ > , exchange : & Digest) -> Result < Message >",
         "pub (in crate :: security_epoch :: native_enrollment) fn sign_storage_message (& mut self , body : Body) -> Result < Message >",
         "pub (in crate :: security_epoch :: native_enrollment) fn storage_peer_code (& mut self) -> Result < Digest >",
         "pub (in crate :: security_epoch :: native_enrollment) fn storage_peer_role (& mut self) -> Result < NativeRole >",
@@ -12513,6 +12556,10 @@
         {
           "owner": "EnrolledStorageStage < '_ , '_ >",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn sign_backup_observer_bind (& mut self , expected : & BackupObserverIdentityData , intent : & [u8] , nonces : (& Digest , & Digest) , original : & mut NativeAcquisition) -> Result < String >"
+        },
+        {
+          "owner": "EnrolledStorageStage < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn sign_backup_source_closed (& mut self , closing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ > , exchange : & Digest) -> Result < Message >"
         },
         {
           "owner": "EnrolledStorageStage < '_ , '_ >",
@@ -23033,17 +23080,21 @@
         "pub (crate) fn acknowledge_known (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn acknowledge_restore_fence (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData , confirmation : & crate :: security_epoch :: firestore :: ReservationConfirmation) -> Result < () >",
         "pub (in crate :: security_epoch) fn acknowledge_restore_stop (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData) -> Result < () >",
+        "pub (in crate :: security_epoch) fn announce_backup_source_closed (& mut self , stage : & mut EnrolledRoleStage < '_ > , closing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ >) -> Result < () >",
         "pub (crate) fn announce_known (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn announce_restore_fence (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData , confirmation : & crate :: security_epoch :: firestore :: ReservationConfirmation) -> Result < () >",
         "pub (in crate :: security_epoch) fn announce_restore_stop (& mut self , stage : & mut EnrolledRoleStage < '_ > , issuer : & mut super :: super :: FrozenRoleIssuer) -> Result < () >",
         "pub (crate) fn await_acknowledgement (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn await_admin_result (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < super :: super :: AdminPeerResult >",
+        "pub (in crate :: security_epoch) fn await_backup_source_closed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (crate) fn await_known (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (crate) fn await_release (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn await_restore_fence (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData) -> Result < crate :: security_epoch :: firestore :: ReservationConfirmation >",
         "pub (in crate :: security_epoch) fn await_restore_fence_confirmed (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData , confirmation : & crate :: security_epoch :: firestore :: ReservationConfirmation) -> Result < () >",
         "pub (in crate :: security_epoch) fn await_restore_release (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData) -> Result < () >",
         "pub (in crate :: security_epoch) fn await_restore_stopped (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < super :: super :: AuthorityStopData >",
+        "fn backup_source_close_packet (& mut self , stage : & mut EnrolledRoleStage < '_ > , role : NativeRole , closing : Option < & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ > >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn bind_backup_source_close_signer (& mut self , stage : & mut EnrolledRoleStage < '_ > , signing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningState) -> Result < () >",
         "pub (crate) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn checked_restored_controller_reader (& mut self , stage : & mut EnrolledRoleStage < '_ > , selected : & day2_capabilities :: security_epoch :: EpochStore) -> Result < crate :: security_epoch :: firestore :: RestoreWriterPeerRead >",
         "fn completion_packet (& mut self , stage : & mut EnrolledRoleStage < '_ > , expected : Completion , next : Completion , role : NativeRole , send : bool) -> Result < () >",
@@ -23112,6 +23163,10 @@
       "material_uses": [
         {
           "owner": "CurrentStoragePeerPhase < '_ >",
+          "signature": "fn backup_source_close_packet (& mut self , stage : & mut EnrolledRoleStage < '_ > , role : NativeRole , closing : Option < & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ > >) -> Result < () >"
+        },
+        {
+          "owner": "CurrentStoragePeerPhase < '_ >",
           "signature": "fn completion_packet (& mut self , stage : & mut EnrolledRoleStage < '_ > , expected : Completion , next : Completion , role : NativeRole , send : bool) -> Result < () >"
         },
         {
@@ -23172,6 +23227,10 @@
         },
         {
           "owner": "CurrentStoragePeerPhase < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn announce_backup_source_closed (& mut self , stage : & mut EnrolledRoleStage < '_ > , closing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "CurrentStoragePeerPhase < '_ >",
           "signature": "pub (in crate :: security_epoch) fn announce_restore_fence (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData , confirmation : & crate :: security_epoch :: firestore :: ReservationConfirmation) -> Result < () >"
         },
         {
@@ -23181,6 +23240,10 @@
         {
           "owner": "CurrentStoragePeerPhase < '_ >",
           "signature": "pub (in crate :: security_epoch) fn await_admin_result (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < super :: super :: AdminPeerResult >"
+        },
+        {
+          "owner": "CurrentStoragePeerPhase < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn await_backup_source_closed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
         },
         {
           "owner": "CurrentStoragePeerPhase < '_ >",
@@ -23197,6 +23260,10 @@
         {
           "owner": "CurrentStoragePeerPhase < '_ >",
           "signature": "pub (in crate :: security_epoch) fn await_restore_stopped (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < super :: super :: AuthorityStopData >"
+        },
+        {
+          "owner": "CurrentStoragePeerPhase < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn bind_backup_source_close_signer (& mut self , stage : & mut EnrolledRoleStage < '_ > , signing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningState) -> Result < () >"
         },
         {
           "owner": "CurrentStoragePeerPhase < '_ >",
@@ -26211,6 +26278,7 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
+        "pub (in crate :: security_epoch) fn await_source_closed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn refuse (& mut self)"
       ],
@@ -26221,6 +26289,10 @@
         }
       ],
       "material_uses": [
+        {
+          "owner": "AppBackupPhysical < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn await_source_closed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
         {
           "owner": "AppBackupPhysical < '_ , '_ >",
           "signature": "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
@@ -26240,6 +26312,8 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
+        "pub (in crate :: security_epoch) fn announce_source_closed (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ > , closing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn bind_source_close_signer (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ > , signing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningState) -> Result < () >",
         "pub (in crate :: security_epoch) fn check (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn check_activated_database (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ > , db : & rusqlite :: Connection) -> Result < () >",
         "pub (in crate :: security_epoch) fn check_archive_graph (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ >) -> Result < () >",
@@ -26262,6 +26336,14 @@
         {
           "owner": "ControllerBackupPhysical < '_ , '_ , '_ >",
           "signature": "fn prepare_exclusion (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ >) -> Result < () >"
+        },
+        {
+          "owner": "ControllerBackupPhysical < '_ , '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn announce_source_closed (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ > , closing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "ControllerBackupPhysical < '_ , '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn bind_source_close_signer (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ > , signing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningState) -> Result < () >"
         },
         {
           "owner": "ControllerBackupPhysical < '_ , '_ , '_ >",
