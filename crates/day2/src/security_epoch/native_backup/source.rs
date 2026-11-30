@@ -27,6 +27,206 @@ pub(in crate::security_epoch) struct CapturedNativeBackupSource<
 > {
     loan: &'capture mut ControllerBackupSourceLoan<'source, 'storage, 'original, 'seal, 'role>,
     content: Option<SnapshotContent>,
+    close_signing: SourceCloseSigningState,
+}
+
+/// Born only in capture after successful close and every independent post.
+/// It stays in the SAME captured source; another short loan cannot rearm it.
+pub(in crate::security_epoch) struct SourceCloseSigningState {
+    same: Option<crate::security_epoch::native_enrollment::SameEnrolledOwner>,
+    statement: Option<day2_capabilities::Digest>,
+    exchange: Option<day2_capabilities::Digest>,
+    attempted: bool,
+    refused: bool,
+}
+
+/// Short disjoint borrow of the actual captured content and persistent state.
+/// The actual native source/reader/guards/peer/exclusion stay in the other
+/// exclusive captured-source field through every independent outer post.
+pub(in crate::security_epoch) struct SourceCloseSigningLoan<'closed> {
+    state: &'closed mut SourceCloseSigningState,
+    content: &'closed mut Option<SnapshotContent>,
+}
+
+#[cfg(test)]
+mod source_close_controls {
+    use quote::ToTokens;
+
+    fn method(source: &str, owner: &str, name: &str) -> syn::ImplItemFn {
+        let file = syn::parse_file(source).unwrap();
+        let found = file.items.into_iter().filter_map(|item| match item {
+            syn::Item::Impl(item) if matches!(&*item.self_ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident==owner)) => Some(item), _ => None,
+        }).flat_map(|item|item.items).filter_map(|item|match item {syn::ImplItem::Fn(item) if item.sig.ident==name => Some(item),_=>None}).collect::<Vec<_>>();
+        assert_eq!(found.len(),1,"actual method {owner}::{name}");
+        found.into_iter().next().unwrap()
+    }
+
+    fn normalized<T: ToTokens>(value: &T) -> String {
+        fn trim(stream: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+            stream.into_iter().map(|token|match token {
+                proc_macro2::TokenTree::Group(group) => {
+                    let mut inner=trim(group.stream()).into_iter().collect::<Vec<_>>();
+                    if group.delimiter()!=proc_macro2::Delimiter::Parenthesis && matches!(inner.last(), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char()==','){inner.pop();}
+                    proc_macro2::TokenTree::Group(proc_macro2::Group::new(group.delimiter(),inner.into_iter().collect()))
+                }, other=>other,
+            }).collect()
+        }
+        trim(value.to_token_stream()).to_string()
+    }
+
+    fn ordered(body: &str, parts: &[&str]) -> bool {
+        let mut offset=0;
+        for part in parts {let Some(at)=body[offset..].find(part) else{return false;};offset+=at+part.len();}
+        true
+    }
+
+    fn replace_body(source: &str, owner: &str, name: &str, replacement: &str) -> String {
+        let mut file=syn::parse_file(source).unwrap();
+        let mut changed=0;
+        for item in &mut file.items {
+            if let syn::Item::Impl(item)=item
+                && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident==owner)) {
+                for part in &mut item.items {
+                    if let syn::ImplItem::Fn(part)=part && part.sig.ident==name {
+                        part.block=syn::parse_str(replacement).unwrap();
+                        changed+=1;
+                    }
+                }
+            }
+        }
+        assert_eq!(changed,1);
+        file.to_token_stream().to_string()
+    }
+
+    fn captured_guard(source: &str) -> bool {
+        let real=method(source,"CapturedNativeBackupSource","announce_closed_fixed");
+        let expected:syn::Block=syn::parse_quote!({
+            let mut closing = SourceCloseSigningLoan { state: &mut self.close_signing, content: &mut self.content };
+            let source = &mut self.loan;
+            let requested = catch_unwind(AssertUnwindSafe(|| {
+                closing.spend()?;
+                source.check_closed_source()?;
+                source.announce_source_closed(&mut closing)
+            }));
+            let post = catch_unwind(AssertUnwindSafe(|| source.check_closed_source()));
+            if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+                source.refuse();
+                closing.refuse();
+            }
+            settle(requested, post)
+        });
+        normalized(&real.block)==normalized(&expected)
+    }
+
+    #[test]
+    fn actual_source_closed_short_loan_spends_persistent_state_before_validation_and_posts_on_every_result() {
+        let source=include_str!("source.rs");
+        assert!(captured_guard(source));
+        let real=normalized(&method(source,"CapturedNativeBackupSource","announce_closed_fixed").block);
+        for(old,new) in [
+            ("closing . spend () ? ;",""),
+            ("state : & mut self . close_signing","state : & mut replacement"),
+            ("content : & mut self . content","content : & mut replacement"),
+            ("source . check_closed_source () ? ;",""),
+            ("source . announce_source_closed (& mut closing)","Ok (())"),
+            ("let post = catch_unwind (AssertUnwindSafe (|| source . check_closed_source ())) ;","let post = Ok (Ok (())) ;"),
+            ("closing . refuse () ;",""),
+            ("settle (requested , post)","Ok (())"),
+        ] {
+            assert_eq!(real.matches(old).count(),1,"{old}");
+            let replacement=real.replacen(old,new,1);
+            // Change the actual method AST, never its quoted expectation.
+            assert!(!captured_guard(&replace_body(source,"CapturedNativeBackupSource","announce_closed_fixed",&replacement)));
+        }
+    }
+
+    #[test]
+    fn actual_source_closed_state_birth_follows_all_close_posts_and_keeps_only_the_actual_capture() {
+        let source=include_str!("source.rs");
+        let file=syn::parse_file(source).unwrap();
+        let capture=file.items.iter().find_map(|item|match item{syn::Item::Fn(item) if item.sig.ident=="capture"=>Some(item),_=>None}).unwrap();
+        let body=normalized(&capture.block);
+        let required=["let content = settle (requested , posts) ?", "loan . check_closed_source () ?", "let mut close_signing = SourceCloseSigningState", "loan . bind_source_close_signer (& mut close_signing) ?", "Ok (CapturedNativeBackupSource", "content : Some (content)", "close_signing"];
+        assert!(ordered(&body,&required));
+        for target in ["let content = settle (requested , posts) ?", "loan . check_closed_source () ?", "loan . bind_source_close_signer (& mut close_signing) ?", "content : Some (content)"] {
+            assert_eq!(body.matches(target).count(),1);
+            assert!(!ordered(&body.replacen(target,"unrelated ()",1),&required));
+        }
+        let bridge=include_str!("../bootstrap/scheduled_backup/source.rs");
+        let bridge=normalized(&syn::parse_file(bridge).unwrap());
+        assert_eq!(bridge.matches("captured . announce_closed_fixed () ?").count(),1);
+        assert!(ordered(&bridge,&["capture_source (& mut loan) ?", "captured . check_source () ?", "captured . announce_closed_fixed () ?", "captured . archive_fixed"]));
+    }
+
+    #[test]
+    fn actual_source_closed_signer_checks_whole_owner_original_exchange_and_blocks_generic_signing() {
+        let source=include_str!("source.rs");
+        let check=normalized(&method(source,"SourceCloseSigningLoan","check").block);
+        for required in ["self . state . attempted", "! self . state . refused", "self . content . is_some ()", "self . state . statement . as_ref () == Some (statement)", "self . state . exchange . as_ref () == Some (exchange)", ". check (stage)"] {assert_eq!(check.matches(required).count(),1,"{required}");}
+        let owner=include_str!("../native_enrollment/owner/storage.rs");
+        let signer=normalized(&method(owner,"EnrolledStorageStage","sign_backup_source_closed").block);
+        assert!(ordered(&signer,&["require_current_role", "NativeRole :: EpochController", "storage_statement_data", "closing . check (self . stage , & sender , exchange) ?", "Body :: BackupSourceClosed", "self . stage . check () ?", ". key . sign", "self . stage . check () ?", "let post = std :: panic :: catch_unwind", "closing . check (self . stage , & sender , exchange)"]));
+        assert_eq!(signer.matches(". key . sign").count(),1);
+        let parsed=syn::parse_file(owner).unwrap();
+        let guard=parsed.items.iter().find_map(|item|match item{syn::Item::Fn(item) if item.sig.ident=="require_ordinary_storage_body"=>Some(item),_=>None}).unwrap();
+        let expected:syn::Block=syn::parse_quote!({ensure!(!matches!(body, Body::Restore { .. } | Body::BackupSourceClosed { .. }), "restore_peer_requires_owning_supplier");Ok(())});
+        assert_eq!(normalized(&guard.block),normalized(&expected));
+        let native=include_str!("../native_enrollment/storage_peer/continuation.rs");
+        let packet=normalized(&method(native,"CurrentStoragePeerPhase","backup_source_close_packet").block);
+        assert!(ordered(&packet,&["Completion :: Waiting", "StoragePeerPurpose :: ScheduledBackupSource", "self . completion = Completion :: Refused", "self . check (stage) ?", ". sign_backup_source_closed (closing , & exchange) ?", ". send_storage", ". receive_storage", ". accept_message", ". require_backup_source_closed (& self . exchange) ?", "self . check (stage) ?", "self . completion = if role"]));
+        assert!(!packet.contains("sign_storage_message"));
+        let ordinary=normalized(&method(native,"CurrentStoragePeerPhase","completion_packet").block);
+        assert!(ordinary.contains("self . exchange . request . purpose () != StoragePeerPurpose :: ScheduledBackupSource"));
+        let physical=include_str!("../storage_authority/initial/backup_source.rs");
+        for (owner,name) in [("ControllerBackupPhysical","announce_source_closed"),("AppBackupPhysical","await_source_closed")] {
+            let body=normalized(&method(physical,owner,name).block);
+            assert!(ordered(&body,&["let requested = std :: panic :: catch_unwind", "self . check", "self . peer", "let post = std :: panic :: catch_unwind", "self . check", "self . refuse ()", "settle_scheduled_backup_posts ([requested , post])"]));
+        }
+    }
+}
+
+impl SourceCloseSigningState {
+    pub(in crate::security_epoch) fn bind_actual(
+        &mut self,
+        stage: &mut crate::security_epoch::native_enrollment::EnrolledRoleStage<'_>,
+        statement: day2_capabilities::Digest,
+        exchange: day2_capabilities::Digest,
+    ) -> Result<()> {
+        let result = (|| {
+            ensure!(!self.refused && !self.attempted && self.same.is_none() && self.statement.is_none() && self.exchange.is_none(), "backup_source_close_binding_spent");
+            stage.require_current_role()?;
+            self.same = Some(stage.capture_same_owner()?);
+            self.statement = Some(statement);
+            self.exchange = Some(exchange);
+            Ok(())
+        })();
+        if result.is_err() { self.refused = true; stage.refuse_serving(); }
+        result
+    }
+}
+
+impl SourceCloseSigningLoan<'_> {
+    fn spend(&mut self) -> Result<()> {
+        let spent = std::mem::replace(&mut self.state.attempted, true);
+        if spent || self.state.refused { self.refuse(); anyhow::bail!("backup_source_close_signing_spent"); }
+        Ok(())
+    }
+
+    pub(in crate::security_epoch) fn check(
+        &mut self,
+        stage: &mut crate::security_epoch::native_enrollment::EnrolledRoleStage<'_>,
+        statement: &day2_capabilities::Digest,
+        exchange: &day2_capabilities::Digest,
+    ) -> Result<()> {
+        let result = (|| {
+            ensure!(self.state.attempted && !self.state.refused && self.content.is_some() && self.state.statement.as_ref() == Some(statement) && self.state.exchange.as_ref() == Some(exchange), "backup_source_close_signer_changed");
+            self.state.same.as_mut().ok_or_else(||anyhow::anyhow!("backup_source_close_owner_missing"))?.check(stage)
+        })();
+        if result.is_err() { self.refuse(); stage.refuse_serving(); }
+        result
+    }
+
+    pub(in crate::security_epoch) fn refuse(&mut self) { self.state.refused = true; }
 }
 
 /// The complete sealed historical image remains paired with the exact source
@@ -452,6 +652,22 @@ impl Drop for CapturedNativeBackupArchive<'_, '_, '_, '_, '_, '_, '_> {
 }
 
 impl CapturedNativeBackupSource<'_, '_, '_, '_, '_, '_> {
+    pub(in crate::security_epoch) fn announce_closed_fixed(&mut self) -> Result<()> {
+        let mut closing = SourceCloseSigningLoan { state: &mut self.close_signing, content: &mut self.content };
+        let source = &mut self.loan;
+        let requested = catch_unwind(AssertUnwindSafe(|| {
+            closing.spend()?;
+            source.check_closed_source()?;
+            source.announce_source_closed(&mut closing)
+        }));
+        let post = catch_unwind(AssertUnwindSafe(|| source.check_closed_source()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            source.refuse();
+            closing.refuse();
+        }
+        settle(requested, post)
+    }
+
     pub(in crate::security_epoch) fn check_source(&mut self) -> Result<()> {
         self.loan.check_closed_source()
     }
@@ -742,9 +958,12 @@ pub(in crate::security_epoch) fn capture<'capture, 'source, 'storage, 'original,
     drop(connection);
     let content = settle(requested, posts)?;
     loan.check_closed_source()?;
+    let mut close_signing = SourceCloseSigningState { same: None, statement: None, exchange: None, attempted: false, refused: false };
+    loan.bind_source_close_signer(&mut close_signing)?;
     Ok(CapturedNativeBackupSource {
         loan,
         content: Some(content),
+        close_signing,
     })
 }
 
@@ -839,6 +1058,32 @@ const _: () = {
     );
     assert_not_impl!(PendingArchiveTransferState, std::ops::Deref);
     assert_not_impl!(KnownClosedBackupSource, Clone);
+    assert_not_impl!(SourceCloseSigningState, Clone);
+    assert_not_impl!(SourceCloseSigningState, Copy);
+    assert_not_impl!(SourceCloseSigningState, Default);
+    assert_not_impl!(SourceCloseSigningState, std::fmt::Debug);
+    assert_not_impl!(SourceCloseSigningState, Send);
+    assert_not_impl!(SourceCloseSigningState, Sync);
+    assert_not_impl!(SourceCloseSigningState, serde::Serialize);
+    assert_not_impl!(SourceCloseSigningState, serde::Deserialize<'static>);
+    assert_not_impl!(SourceCloseSigningState, std::os::fd::AsFd);
+    assert_not_impl!(SourceCloseSigningState, std::os::fd::AsRawFd);
+    assert_not_impl!(SourceCloseSigningState, std::os::fd::IntoRawFd);
+    assert_not_impl!(SourceCloseSigningState, std::ops::Deref);
+    assert_not_impl!(SourceCloseSigningState, AsRef<std::fs::File>);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, Clone);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, Copy);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, Default);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, std::fmt::Debug);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, Send);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, Sync);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, serde::Serialize);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, serde::Deserialize<'static>);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, std::os::fd::AsFd);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, std::os::fd::AsRawFd);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, std::os::fd::IntoRawFd);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, std::ops::Deref);
+    assert_not_impl!(SourceCloseSigningLoan<'static>, AsRef<std::fs::File>);
     assert_not_impl!(KnownClosedBackupSource, Copy);
     assert_not_impl!(KnownClosedBackupSource, Default);
     assert_not_impl!(KnownClosedBackupSource, std::fmt::Debug);

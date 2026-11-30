@@ -24,6 +24,7 @@ pub(in crate::security_epoch) use source::PendingArchiveTransferState;
 pub(in crate::security_epoch) use source::PendingImageBorrow;
 pub(in crate::security_epoch) use source::PendingPageBorrow;
 pub(in crate::security_epoch) use source::PendingTransferResources;
+pub(in crate::security_epoch) use source::{SourceCloseSigningLoan, SourceCloseSigningState};
 pub(in crate::security_epoch) use source::{KnownClosedBackupSource, capture as capture_source};
 
 const STEP_PAGES: i32 = 16;

@@ -689,6 +689,11 @@ pub(in crate::security_epoch::native_enrollment) enum Body {
         frozen: Box<protocol::FrozenIssuance>,
         signature: String,
     },
+    /// Only reader-close progress on the exact source exchange. This is not
+    /// source disposal, consumer completion, an ACK or upload permission.
+    BackupSourceClosed {
+        exchange: Digest,
+    },
     CurrentStopped {
         exchange: Digest,
         stopped: Digest,
@@ -777,6 +782,7 @@ impl Body {
             Self::CurrentConsumed { .. } => (Protocol::CurrentStorage, Step::Consumed, None),
             Self::CurrentReleased { .. } => (Protocol::CurrentStorage, Step::Released, None),
             Self::CurrentStop { .. } => (Protocol::CurrentStorage, Step::Frozen, None),
+            Self::BackupSourceClosed { .. } => (Protocol::CurrentStorage, Step::SourceClosed, None),
             Self::CurrentStopped { .. } => (Protocol::CurrentStorage, Step::Drained, None),
             Self::CurrentFence { .. } => (Protocol::CurrentStorage, Step::Fenced, None),
             Self::CurrentFenceConfirmed { .. } => {
@@ -871,6 +877,10 @@ impl Body {
                     "restore_stop_current_original_required"
                 );
             }
+            Self::BackupSourceClosed { .. } => ensure!(
+                expected == StagePurpose::CurrentRole,
+                "backup_source_close_current_original_required"
+            ),
         }
         Ok(())
     }
@@ -884,6 +894,18 @@ impl Body {
             }
             _ => false,
         }
+    }
+
+    /// Comparison only, after actual retained-peer authentication. Binding all
+    /// fields of the same exchange does not prove native source disposal.
+    pub(super) fn require_backup_source_closed(&self, expected: &CurrentExchange) -> Result<()> {
+        expected.request.backup_source_data()?;
+        let digest = expected.digest()?;
+        ensure!(
+            matches!(self, Self::BackupSourceClosed { exchange } if *exchange == digest),
+            "backup_source_close_exchange_changed"
+        );
+        Ok(())
     }
 
     pub(in crate::security_epoch::native_enrollment) fn sender_role(&self) -> NativeRole {
@@ -902,6 +924,7 @@ impl Body {
             | Self::Complete { .. }
             | Self::CurrentBeginReady { .. }
             | Self::BackupSourceBeginReady { .. }
+            | Self::BackupSourceClosed { .. }
             | Self::CurrentOffer { .. }
             | Self::CurrentReady { .. }
             | Self::CurrentResult { .. }
@@ -1180,7 +1203,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Message> {
             require_stage_objects(&value, "/body/frozen/selection/controller")?;
         }
         Some("current_fence") => require_object(&value, "/body/confirmation")?,
-        Some("current_stopped" | "current_fence_confirmed" | "current_stop_released") => {}
+        Some("current_stopped" | "current_fence_confirmed" | "current_stop_released" | "backup_source_closed") => {}
         Some(
             "confirm" | "complete" | "accepted" | "current_ack" | "current_ready"
             | "current_result" | "current_consumed" | "current_released",

@@ -57,6 +57,7 @@ pub(super) enum Step {
     Fenced,
     FenceConfirmed,
     StopReleased,
+    SourceClosed,
     RoleReady,
     RoleDecision,
     AppPrepared,
@@ -154,6 +155,7 @@ pub(super) struct Transcript {
 enum StorageTail {
     Ordinary,
     Restore,
+    BackupSource,
 }
 
 impl Protocol {
@@ -761,6 +763,17 @@ impl Transcript {
                 (Actor::App, Step::FenceConfirmed),
                 (Actor::Controller, Step::StopReleased),
             ]
+        } else if self.protocol == Protocol::CurrentStorage
+            && self.storage_tail == StorageTail::BackupSource
+        {
+            &[
+                (Actor::Controller, Step::BeginReady),
+                (Actor::App, Step::Hello),
+                (Actor::Controller, Step::Offer),
+                (Actor::App, Step::Ack),
+                (Actor::Controller, Step::Ready),
+                (Actor::Controller, Step::SourceClosed),
+            ]
         } else {
             self.protocol.messages()
         }
@@ -784,6 +797,19 @@ impl Transcript {
                     "restore_stop_current_original_required"
                 );
                 self.storage_tail = StorageTail::Restore;
+            }
+            if self.protocol == Protocol::CurrentStorage
+                && self.position == 5
+                && self.storage_tail == StorageTail::Ordinary
+                && frame.protocol == Protocol::CurrentStorage
+                && frame.step == Step::SourceClosed
+                && frame.sequence.is_none()
+            {
+                ensure!(
+                    self.purpose == StagePurpose::CurrentRole,
+                    "backup_source_close_current_original_required"
+                );
+                self.storage_tail = StorageTail::BackupSource;
             }
             ensure!(
                 self.next().is_some_and(|(_, expected)| expected == frame),
@@ -1017,6 +1043,60 @@ mod restore_stop_tests {
             .unwrap();
         }
         actual
+    }
+
+    #[test]
+    fn source_closed_tail_preserves_original_and_cannot_release_or_start_another_current() {
+        for actor in [Actor::App, Actor::Controller] {
+            let mut actual = prefix(actor, StagePurpose::CurrentRole);
+            let original = actual.clock.clone().unwrap();
+            let frame = Frame { protocol: Protocol::CurrentStorage, step: Step::SourceClosed, sequence: None };
+            deliver(&mut actual, actor, Actor::Controller, frame, clock(10, true)).unwrap();
+            assert!(actual.complete());
+            assert!(actual.storage_tail == StorageTail::BackupSource);
+            let current = actual.clock.as_ref().unwrap();
+            assert_eq!((&current.domain, current.origin, current.deadline), (&original.domain, original.origin, original.deadline));
+            assert!(actual.begin_current(2, StagePurpose::CurrentRole).is_err());
+            assert!(actual.next().is_none());
+            for step in [Step::SourceClosed, Step::Known, Step::Consumed, Step::Released, Step::Frozen, Step::StopReleased] {
+                let mut actual = prefix(actor, StagePurpose::CurrentRole);
+                deliver(&mut actual, actor, Actor::Controller, frame, clock(10, true)).unwrap();
+                assert!(deliver(&mut actual, actor, Actor::Controller, Frame { step, ..frame }, clock(11, true)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn source_closed_tail_twice_replays_expiry_rewind_sequence_and_wrong_purpose_refusals() {
+        // Independent specification: only the single correctly timed CurrentRole
+        // Controller frame is accepted. No owner or source authority is made.
+        for actor in [Actor::App, Actor::Controller] {
+            for cut in 0..8 {
+                let mut outcomes = Vec::new();
+                for _ in 0..2 {
+                    let purpose = if cut == 7 { StagePurpose::StorageBootstrap } else { StagePurpose::CurrentRole };
+                    let mut actual = prefix(actor, purpose);
+                    let mut frame = Frame { protocol: Protocol::CurrentStorage, step: Step::SourceClosed, sequence: None };
+                    let mut observed = clock(10, true);
+                    match cut {
+                        1 => observed.now = observed.deadline,
+                        2 => observed.now = observed.origin,
+                        3 => frame.sequence = Some(1),
+                        4 => frame.protocol = Protocol::InitialStorage,
+                        5 => observed.domain = Digest::new(b"wrong domain DATA"),
+                        6 => observed.deadline += Duration::from_nanos(1),
+                        _ => {}
+                    }
+                    let result = deliver(&mut actual, actor, Actor::Controller, frame, observed).is_ok();
+                    assert_eq!(result, cut == 0);
+                    assert_eq!(actual.complete(), cut == 0);
+                    assert!(deliver(&mut actual, actor, Actor::Controller, Frame { protocol: Protocol::CurrentStorage, step: Step::SourceClosed, sequence: None }, clock(12, true)).is_err());
+                    assert!(actual.begin_current(2, StagePurpose::CurrentRole).is_err());
+                    outcomes.push((result, actual.refused));
+                }
+                assert_eq!(outcomes[0], outcomes[1]);
+            }
+        }
     }
 
     #[test]

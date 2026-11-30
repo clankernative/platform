@@ -54,6 +54,44 @@ impl<'storage, 'role> CurrentControllerStoragePhase<'storage, 'role> {
 }
 
 impl ControllerBackupPhysical<'_, '_, '_> {
+    pub(in crate::security_epoch) fn announce_source_closed(
+        &mut self,
+        guards: &mut ScheduledBackupSourceGuards<'_, '_, '_, '_>,
+        closing: &mut crate::security_epoch::native_backup::SourceCloseSigningLoan<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(guards)?;
+            self.peer.announce_backup_source_closed(self.file.controller_stage_after_check()?, closing)
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(guards)));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            guards.refuse();
+            closing.refuse();
+        }
+        match settle_scheduled_backup_posts([requested, post]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch) fn bind_source_close_signer(
+        &mut self,
+        guards: &mut ScheduledBackupSourceGuards<'_, '_, '_, '_>,
+        signing: &mut crate::security_epoch::native_backup::SourceCloseSigningState,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(guards)?;
+            self.peer.bind_backup_source_close_signer(self.file.controller_stage_after_check()?, signing)
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(guards)));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) { self.refuse(); guards.refuse(); }
+        match settle_scheduled_backup_posts([requested, post]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     fn prepare_exclusion(
         &mut self,
         guards: &mut ScheduledBackupSourceGuards<'_, '_, '_, '_>,
@@ -517,6 +555,25 @@ impl AppInitialStorageContinuity {
 }
 
 impl AppBackupPhysical<'_, '_> {
+    pub(in crate::security_epoch) fn await_source_closed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(stage)?;
+            self.peer.await_backup_source_closed(stage)
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage)));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            stage.refuse_serving();
+        }
+        match settle_scheduled_backup_posts([requested, post]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     pub(in crate::security_epoch) fn check(
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
