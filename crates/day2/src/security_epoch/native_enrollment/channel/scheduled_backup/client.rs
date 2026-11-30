@@ -20,7 +20,7 @@ use rustix::{
     fs::OFlags,
     net::{self, AddressFamily, SendFlags, SocketFlags, SocketType},
 };
-use std::{fs::File, io::IoSliceMut, marker::PhantomData, rc::Rc, thread::ThreadId};
+use std::{fs::File, io::IoSliceMut, marker::PhantomData, os::fd::AsFd, rc::Rc, thread::ThreadId};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Progress {
@@ -48,6 +48,7 @@ pub(super) struct UnadmittedScheduledBackupClient {
     connection_root_data: Option<PidfsComparisonData>,
     requester_nonce: Option<Digest>,
     offer_packet: Option<net::ReceivedPidfdPacket>,
+    offer_root_data: Option<PidfsComparisonData>,
     offer: Option<backup_handoff::SignedControllerOfferData>,
     progress: Progress,
     process: u32,
@@ -71,6 +72,7 @@ impl UnadmittedScheduledBackupClient {
             connection_root_data: None,
             requester_nonce: None,
             offer_packet: None,
+            offer_root_data: None,
             offer: None,
             progress: Progress::Captured,
             process: std::process::id(),
@@ -155,6 +157,7 @@ impl UnadmittedScheduledBackupClient {
         ensure!(
             self.progress == Progress::HelloSent
                 && self.offer_packet.is_none()
+                && self.offer_root_data.is_none()
                 && self.offer.is_none(),
             "backup_client_offer_spent"
         );
@@ -174,6 +177,10 @@ impl UnadmittedScheduledBackupClient {
         let packet = net::recv_pidfd_packet(socket, &mut [IoSliceMut::new(&mut bytes)])?;
         // Retain a successful packet before any metadata, parsing or post.
         self.offer_packet = Some(packet);
+        self.offer_root_data = Some(root_data(
+            self.offer_packet.as_ref().expect("retained Offer packet").process.as_fd(),
+            &mut self.original,
+        )?);
         self.check_offer_packet()?;
         let count = self
             .offer_packet
@@ -188,6 +195,7 @@ impl UnadmittedScheduledBackupClient {
             self.requester_nonce.as_ref() == Some(&offer.data.offer.requester_nonce),
             "backup_client_offer_nonce_changed"
         );
+        self.check_offer_packet()?;
         // Do not compare endpoint-local socket cookies across the pair. The
         // returned lineage remains untrusted public comparison DATA here.
         // This client supplies neither independent trust nor peer admission.
@@ -195,7 +203,7 @@ impl UnadmittedScheduledBackupClient {
         Ok(())
     }
 
-    fn check_offer_packet(&self) -> Result<()> {
+    fn check_offer_packet(&mut self) -> Result<()> {
         ensure!(
             self.process == std::process::id() && self.thread == std::thread::current().id(),
             "backup_client_packet_owner_changed"
@@ -208,22 +216,18 @@ impl UnadmittedScheduledBackupClient {
             packet.bytes > 0 && packet.bytes <= backup_handoff::MAX_CONTROLLER_OFFER_BYTES,
             "backup_client_offer_packet_bound"
         );
-        ensure!(
-            rustix::io::fcntl_getfd(&packet.process)?.contains(rustix::io::FdFlags::CLOEXEC),
-            "backup_client_offer_pidfd_not_cloexec"
-        );
-        let mut polls = [rustix::event::PollFd::new(&packet.process, PollFlags::IN)];
-        ensure!(
-            rustix::event::poll(
-                &mut polls,
-                Some(&rustix::event::Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 0
-                })
-            )? == 0
-                && polls[0].revents().is_empty(),
-            "backup_client_offer_process_signalled"
-        );
+        let actual = root_data(packet.process.as_fd(), &mut self.original)?;
+        ensure!(self.offer_root_data.as_ref() == Some(&actual), "backup_client_offer_root_changed");
+        if let Some(offer) = &self.offer {
+            offer.data.roots.validate_data()?;
+            ensure!(
+                offer.data.roots.controller_self == actual
+                    && self.connection_root_data.as_ref() == Some(&offer.data.roots.controller_self)
+                    && self.self_root_data.as_ref() == Some(&offer.data.roots.hello_message)
+                    && self.self_root_data.as_ref() == Some(&offer.data.roots.hello_connection),
+                "backup_client_offer_roots_changed"
+            );
+        }
         // No numeric-PID, credential, executable, role or CREATE inference.
         // Explicit credentials can affect which process this PIDFD denotes.
         Ok(())
@@ -263,7 +267,7 @@ impl UnadmittedScheduledBackupClient {
             rustix::process::PidfdFlags::empty(),
         )?));
         self.self_root_data = Some(root_data(
-            self.self_root.as_ref().expect("installed actual self root"),
+            self.self_root.as_ref().expect("installed actual self root").as_fd(),
             &mut self.original,
         )?);
         self.connection_root = Some(File::from(nix::sys::socket::getsockopt(
@@ -273,7 +277,7 @@ impl UnadmittedScheduledBackupClient {
         self.connection_root_data = Some(root_data(
             self.connection_root
                 .as_ref()
-                .expect("installed actual connection root"),
+                .expect("installed actual connection root").as_fd(),
             &mut self.original,
         )?);
         ensure!(
@@ -324,7 +328,7 @@ impl UnadmittedScheduledBackupClient {
     // A failed second acquisition never suppresses the first owner's post.
     fn check_self_root(&mut self) -> Result<()> {
         if let Some(root) = &self.self_root {
-            let actual = root_data(root, &mut self.original)?;
+            let actual = root_data(root.as_fd(), &mut self.original)?;
             ensure!(
                 self.self_root_data.as_ref() == Some(&actual),
                 "backup_client_self_root_changed"
@@ -347,7 +351,7 @@ impl UnadmittedScheduledBackupClient {
 
     fn check_connection_root(&mut self) -> Result<()> {
         if let Some(root) = &self.connection_root {
-            let actual = root_data(root, &mut self.original)?;
+            let actual = root_data(root.as_fd(), &mut self.original)?;
             ensure!(
                 self.connection_root_data.as_ref() == Some(&actual),
                 "backup_client_connection_root_changed"

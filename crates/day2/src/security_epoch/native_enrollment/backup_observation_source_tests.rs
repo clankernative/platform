@@ -741,7 +741,7 @@ fn controller_self_root_contract(source: &str) -> bool {
         &[
             "self.original.as_mut().ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?.check(original)?;",
             "self.controller_self = Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(), rustix::process::PidfdFlags::empty())?));",
-            "self.controller_self_data = Some(pidfs_data(self.controller_self.as_ref().expect(\"installed actual Controller self root\"), original)?);",
+            "self.controller_self_data = Some(pidfs_data(self.controller_self.as_ref().expect(\"installed actual Controller self root\").as_fd(), original)?);",
             "wait(&self.connection.as_ref().expect(\"captured actual connection\").socket, PollFlags::IN, original)?;",
         ],
     ) && prepare
@@ -754,15 +754,15 @@ fn controller_self_root_contract(source: &str) -> bool {
                 "self.connection.is_some() && self.original.is_some() && self.controller_self.is_some() && self.controller_self_data.is_some()",
                 "let controller_self = self.controller_self.take().expect(\"prevalidated actual Controller self root\");",
                 "let controller_self_data = self.controller_self_data.take().expect(\"prevalidated actual Controller self data\");",
-                "self.submit = Some(CapturedScheduledBackupSubmit { connection, sender, hello_sender, offer, offer_proof, offer_proof_wire, intent, original: original_guard, controller_self, controller_self_data, refused: false });",
+                "self.submit = Some(CapturedScheduledBackupSubmit { connection, sender, hello_sender, offer, offer_proof, offer_proof_wire, intent, original: original_guard, controller_self, controller_self_data, prepared_roots, refused: false });",
             ],
         )
         && ordered(
             &check,
             &[
                 "self.original.check(original)?;",
-                "let root = pidfs_data(&self.controller_self, original)?;",
-                "ensure!(root == self.controller_self_data, \"backup_controller_self_root_changed\");",
+                "let root = pidfs_data(self.controller_self.as_fd(), original)?;",
+                "ensure!(root == self.controller_self_data && root == self.prepared_roots.controller_self && self.offer_proof.data.roots == self.prepared_roots, \"backup_controller_self_root_changed\");",
                 "self.connection.check_resources()?;",
             ],
         )
@@ -825,7 +825,7 @@ fn actual_controller_self_root_survives_hello_partial_failure_whole_move_and_all
         (
             "PendingBackupSubmit",
             "post_controller_self",
-            "pidfs_data(root, original)?",
+            "pidfs_data(root.as_fd(), original)?",
             "unrelated_root_data()",
         ),
         (
@@ -854,16 +854,16 @@ fn retained_pidfs_pair_contract(source: &str) -> bool {
         ) -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
             let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
                 self.check(original)?;
-                let message = pidfs_data(&self.process.pidfd, original)?;
-                let connection = pidfs_data(&self.connector.pidfd, original)?;
+                let message = pidfs_data(self.process.pidfd.as_fd(), original)?;
+                let connection = pidfs_data(self.connector.pidfd.as_fd(), original)?;
                 ensure!(message == connection, "backup_hello_pidfs_roots_differ");
                 Ok([message, connection])
             }));
             let message_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                pidfs_data(&self.process.pidfd, original).map(|_| ())
+                pidfs_data(self.process.pidfd.as_fd(), original).map(|_| ())
             }));
             let connection_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                pidfs_data(&self.connector.pidfd, original).map(|_| ())
+                pidfs_data(self.connector.pidfd.as_fd(), original).map(|_| ())
             }));
             let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(original)));
             let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([message_post, connection_post, native_post]);
@@ -897,8 +897,8 @@ fn actual_hello_comparison_projects_both_held_roots_with_separate_posts_and_firs
         ("self.check(original)?;", ""),
         ("message == connection", "true"),
         (
-            "let message = pidfs_data(&self.process.pidfd, original)?;",
-            "let message = pidfs_data(&self.connector.pidfd, original)?;",
+            "let message = pidfs_data(self.process.pidfd.as_fd(), original)?;",
+            "let message = pidfs_data(self.connector.pidfd.as_fd(), original)?;",
         ),
         (
             "let message_post = std::panic::catch_unwind",
@@ -1016,7 +1016,7 @@ fn submit_post_contract(name: &str, body: &str) -> bool {
             "fn post_resources(&mut self) -> Result<()> { let connection = self.submit.as_ref().map(|submit| &submit.connection).or(self.connection.as_ref()); connection.ok_or_else(|| anyhow::anyhow!(\"backup_submit_connection_missing\"))?.check_resources() }"
         }
         "post_hello" => {
-            "fn post_hello(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let sender = match &mut self.submit { Some(submit) => Some(&mut submit.hello_sender), None => self.hello_sender.as_mut() }; let Some(sender) = sender else { return Ok(SubmitPostData::NotEntered); }; sender.check(original)?; Ok(SubmitPostData::ActorChecked) }"
+            "fn post_hello(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let sender = match &mut self.submit { Some(submit) => Some(&mut submit.hello_sender), None => self.hello_sender.as_mut() }; let Some(sender) = sender else { return Ok(SubmitPostData::NotEntered); }; let pair = sender.pidfs_comparison_data(original)?; let expected = match &self.submit { Some(submit) => Some(&submit.prepared_roots), None => self.prepared_roots.as_ref() }; if let Some(expected) = expected { ensure!(pair == [expected.hello_message.clone(), expected.hello_connection.clone()], \"backup_hello_roots_changed\"); } Ok(SubmitPostData::ActorChecked) }"
         }
         "post_sender" => {
             "fn post_sender(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let sender = match &mut self.submit { Some(submit) => Some(&mut submit.sender), None => self.sender.as_mut() }; let Some(sender) = sender else { return Ok(SubmitPostData::NotEntered); }; sender.check(original)?; Ok(SubmitPostData::ActorChecked) }"
@@ -1025,7 +1025,7 @@ fn submit_post_contract(name: &str, body: &str) -> bool {
             "fn post_whole(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let Some(submit) = &mut self.submit else { return Ok(SubmitPostData::NotEntered); }; submit.check(original)?; Ok(SubmitPostData::WholeChecked) }"
         }
         "post_controller_self" => {
-            "fn post_controller_self(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let (root, expected) = match &self.submit { Some(submit) => (Some(&submit.controller_self), Some(&submit.controller_self_data)), None => (self.controller_self.as_ref(), self.controller_self_data.as_ref()) }; let Some(root) = root else { return Ok(SubmitPostData::NotEntered); }; let actual = pidfs_data(root, original)?; ensure!(expected == Some(&actual), \"backup_controller_self_root_changed\"); Ok(SubmitPostData::ActorChecked) }"
+            "fn post_controller_self(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let (root, expected) = match &self.submit { Some(submit) => (Some(&submit.controller_self), Some(&submit.controller_self_data)), None => (self.controller_self.as_ref(), self.controller_self_data.as_ref()) }; let Some(root) = root else { return Ok(SubmitPostData::NotEntered); }; let actual = pidfs_data(root.as_fd(), original)?; ensure!(expected == Some(&actual), \"backup_controller_self_root_changed\"); Ok(SubmitPostData::ActorChecked) }"
         }
         _ => return false,
     };
@@ -1138,7 +1138,7 @@ fn submit_contract(
     let mut next = 0;
     for required in [
         "let original = connection.original.take();",
-        "Self { connection: Some(connection), original, hello_packet: None, hello_sender: None, submit_packet: None, sender: None, offer: None, selected: None, controller_self: None, controller_self_data: None, offer_signing_attempted: false, submit_attempted: false, posts_attempted: false, posts_checked: false, offer_proof: None, offer_proof_wire: None, intent: None, submit: None, attempted: false, checked: false, transferred: false, refused: false }",
+        "Self { connection: Some(connection), original, hello_packet: None, hello_sender: None, submit_packet: None, sender: None, offer: None, selected: None, controller_self: None, controller_self_data: None, prepared_roots: None, offer_signing_attempted: false, submit_attempted: false, posts_attempted: false, posts_checked: false, offer_proof: None, offer_proof_wire: None, intent: None, submit: None, attempted: false, checked: false, transferred: false, refused: false }",
         "self.attempted || self.refused || self.checked || self.transferred",
         "self.attempted = true;",
         "self.original.as_mut().ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?.check(original)?;",
@@ -1146,7 +1146,7 @@ fn submit_contract(
         "stage.check_serving_acquisition(original)?;",
         "self.post_resources()?;",
         "self.controller_self = Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(), rustix::process::PidfdFlags::empty())?));",
-        "self.controller_self_data = Some(pidfs_data(self.controller_self.as_ref().expect(\"installed actual Controller self root\"), original)?);",
+        "self.controller_self_data = Some(pidfs_data(self.controller_self.as_ref().expect(\"installed actual Controller self root\").as_fd(), original)?);",
         "wait(&self.connection.as_ref().expect(\"captured actual connection\").socket, PollFlags::IN, original)?;",
         "original.remaining()?;",
         "self.hello_packet = Some(net::recv_pidfd_packet(&self.connection.as_ref().expect(\"captured actual connection\").socket, &mut [IoSliceMut::new(&mut hello_bytes)])?);",
@@ -1181,7 +1181,7 @@ fn submit_contract(
         "self.hello_sender.as_mut().expect(\"installed actual Hello sender\").check_same_submit_actor(self.sender.as_mut().expect(\"installed actual Submit sender\"), original)?;",
         "self.intent = Some(requester::decode_submit_data(&bytes[..count])?);",
         "requester::require_submit_offer_data(self.intent.as_ref().expect(\"installed actual intent\"), self.offer.as_ref().expect(\"installed actual offer\"))?;",
-        "self.submit = Some(CapturedScheduledBackupSubmit { connection, sender, hello_sender, offer, offer_proof, offer_proof_wire, intent, original: original_guard, controller_self, controller_self_data, refused: false });",
+        "self.submit = Some(CapturedScheduledBackupSubmit { connection, sender, hello_sender, offer, offer_proof, offer_proof_wire, intent, original: original_guard, controller_self, controller_self_data, prepared_roots, refused: false });",
         "self.submit.as_mut().expect(\"installed actual whole Submit\").check(original)?;",
         "self.checked = true;",
         "std::mem::replace(&mut self.posts_attempted, true)",
@@ -1211,8 +1211,8 @@ fn submit_contract(
     }
     [
         "self.original.check(original)?;",
-        "let root = pidfs_data(&self.controller_self, original)?;",
-        "ensure!(root == self.controller_self_data, \"backup_controller_self_root_changed\");",
+        "let root = pidfs_data(self.controller_self.as_fd(), original)?;",
+        "ensure!(root == self.controller_self_data && root == self.prepared_roots.controller_self && self.offer_proof.data.roots == self.prepared_roots, \"backup_controller_self_root_changed\");",
         "self.connection.check_resources()?; self.sender.check(original)?;",
         "self.hello_sender.check_same_submit_actor(&mut self.sender, original)?;",
         "self.offer.require_connection_data(net::sockopt::socket_cookie(&self.connection.socket)?)?;",
@@ -1260,7 +1260,7 @@ fn submit_contract(
             "Ok(SubmitPostData::ActorChecked)",
             "return Ok(SubmitPostData::NotEntered)",
             "self.attempted && self.submit_attempted && self.selected.is_none() && self.checked && !self.refused && !self.transferred && self.submit.is_some()",
-            "self.connection.is_none() && self.original.is_none() && self.controller_self.is_none() && self.controller_self_data.is_none() && self.hello_sender.is_none() && self.sender.is_none() && self.offer.is_none() && self.offer_proof.is_none() && self.offer_proof_wire.is_none() && self.offer_signing_attempted && self.intent.is_none() && self.hello_packet.is_none() && self.submit_packet.is_none()",
+            "self.connection.is_none() && self.original.is_none() && self.controller_self.is_none() && self.controller_self_data.is_none() && self.prepared_roots.is_none() && self.hello_sender.is_none() && self.sender.is_none() && self.offer.is_none() && self.offer_proof.is_none() && self.offer_proof_wire.is_none() && self.offer_signing_attempted && self.intent.is_none() && self.hello_packet.is_none() && self.submit_packet.is_none()",
             "self.transferred = true; self.submit.take().expect(\"prevalidated actual whole Submit\")",
             "if !self.transferred { self.refuse(); }",
         ].iter().all(|required| receive.contains(&fragment(required)))
@@ -1619,6 +1619,8 @@ fn controller_offer_producer_contract(
             "self.stage.check_for(&scope, NativeRole::EpochController)?;",
             "offer_loan.prepare_data(self.stage)?",
             "offer_loan.identity_data(self)?",
+            "offer: offer.offer",
+            "roots: offer.roots",
             "certificate: self.stage.owner.certificate.clone()",
             "controller_admission: self.stage.owner.admission.clone()",
             "data.certificate == identity.certificate",
@@ -1647,22 +1649,61 @@ fn controller_offer_producer_contract(
                 "self.post_resources()?;",
                 "self.post_hello(original)?;",
                 "stage.check_serving_acquisition(original)?;",
+                "let controller_self = pidfs_data(self.controller_self.as_ref().ok_or_else(|| anyhow::anyhow!(\"backup_controller_self_root_missing\"))?.as_fd(), original)?;",
+                "self.controller_self_data.as_ref() == Some(&controller_self)",
+                "self.hello_sender.as_mut().ok_or_else(|| anyhow::anyhow!(\"backup_hello_sender_missing\"))?.pidfs_comparison_data(original)?",
+                "let roots = ControllerRootData { controller_self, hello_message, hello_connection };",
+                "roots.validate_data()?;",
+                "self.prepared_roots = Some(roots);",
                 "self.offer.as_ref().ok_or_else(|| anyhow::anyhow!(\"backup_offer_missing\"))?.clone()",
+                "self.prepared_roots.as_ref().expect(\"retained actual root comparisons\").clone()",
             ],
         )
         && ordered(
             retain,
             &[
                 "self.offer_proof = Some(signed);",
-                "self.offer.as_ref() == Some(&proof.data.offer)",
+                "self.offer.as_ref() == Some(&proof.data.offer) && self.prepared_roots.as_ref() == Some(&proof.data.roots)",
                 "proof.verify_key_lineage_data(policy, &self.offer.as_ref().expect(\"same actual offer\").requester_nonce)?;",
                 "self.offer_proof_wire = Some(proof.encode_data()?);",
             ],
         )
-        && sender_post.contains(&fragment("self.post_hello(original).map(|_| ())"))
+        && ordered(sender_post, &[
+            "let hello = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_hello(original).map(|_| ())));",
+            "let controller = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_controller_self(original).map(|_| ())));",
+            "settle_scheduled_backup_posts([hello, controller])",
+            "self.refuse(); original.refuse();",
+            "match posts { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result }",
+        ])
         && ![signer, prepare, retain, sender_post]
             .iter()
             .any(|body| body.contains(&fragment("NativeAcquisition::begin")))
+}
+
+#[test]
+fn actual_offer_root_cache_cannot_be_substituted_at_prepare_sign_retain_or_actor_post() {
+    let socket = include_str!("channel/scheduled_backup.rs");
+    let storage = include_str!("owner/storage.rs");
+    let signer = selected_method(storage, "EnrolledStorageStage < '_ , '_ >", "sign_backup_controller_offer");
+    let prepare = selected_method(socket, "PendingBackupSubmit", "prepare_controller_offer_data");
+    let retain = selected_method(socket, "PendingBackupSubmit", "retain_controller_offer_data");
+    let post = selected_method(socket, "PendingBackupSubmit", "post_controller_offer_sender");
+    assert!(controller_offer_producer_contract(&signer, &prepare, &retain, &post));
+    for (part, from, to) in [
+        (0, "roots: offer.roots", "roots: unrelated_roots()"),
+        (1, "controller_self_data.as_ref() == Some(&controller_self)", "controller_self_data.as_ref() != Some(&controller_self)"),
+        (1, "ControllerRootData { controller_self, hello_message, hello_connection }", "ControllerRootData { controller_self: hello_message.clone(), hello_message, hello_connection }"),
+        (1, "self.prepared_roots = Some(roots);", "self.prepared_roots = Some(unrelated_roots());"),
+        (2, "self.prepared_roots.as_ref() == Some(&proof.data.roots)", "true"),
+        (3, "self.post_controller_self(original).map(|_| ())", "Ok(())"),
+        (3, "[hello, controller]", "[hello]"),
+    ] {
+        let mut parts = [signer.clone(), prepare.clone(), retain.clone(), post.clone()];
+        let from = fragment(from);
+        assert_eq!(parts[part].matches(&from).count(), 1, "unique actual root join target");
+        parts[part] = parts[part].replacen(&from, &fragment(to), 1);
+        assert!(!controller_offer_producer_contract(&parts[0], &parts[1], &parts[2], &parts[3]));
+    }
 }
 
 #[test]
@@ -4419,8 +4460,8 @@ fn actual_submit_receives_once_after_wait_and_installs_each_packet_before_decode
         (
             "PendingBackupSubmit",
             "post_hello",
-            "sender.check(original)?;",
-            "unrelated()?;",
+            "let pair = sender.pidfs_comparison_data(original)?;",
+            "let pair = unrelated()?;",
         ),
         (
             "PendingBackupSubmit",

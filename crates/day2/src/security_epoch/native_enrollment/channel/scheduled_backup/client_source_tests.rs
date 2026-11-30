@@ -213,6 +213,7 @@ fn fixed_hello(source: &str) -> bool {
         "check_window",
         "is_none",
         "as_ref",
+        "as_fd",
         "ok_or_else",
         "check_socket",
         "check_self_root",
@@ -228,9 +229,9 @@ fn fixed_hello(source: &str) -> bool {
         "self.progress=Progress::SocketHeld",
         "self.progress=Progress::Connected",
         "self.self_root=Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty(),)?))",
-        "self.self_root_data=Some(root_data(self.self_root.as_ref().expect(\"installed actual self root\"),&mut self.original,)?)",
+        "self.self_root_data=Some(root_data(self.self_root.as_ref().expect(\"installed actual self root\").as_fd(),&mut self.original,)?)",
         "self.connection_root=Some(File::from(nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"),nix::sys::socket::sockopt::PeerPidfd,)?))",
-        "self.connection_root_data=Some(root_data(self.connection_root.as_ref().expect(\"installed actual connection root\"),&mut self.original,)?)",
+        "self.connection_root_data=Some(root_data(self.connection_root.as_ref().expect(\"installed actual connection root\").as_fd(),&mut self.original,)?)",
         "self.progress=Progress::HelloAttempted",
         "self.requester_nonce=Some(protocol::nonce(\"scheduled-backup-client-hello\")?)",
         "self.progress=Progress::HelloSent",
@@ -670,13 +671,14 @@ fn bounded_offer_receive(source: &str) -> bool {
     let assignments = [
         "self.progress=Progress::OfferAttempted",
         "self.offer_packet=Some(packet)",
+        "self.offer_root_data=Some(root_data(self.offer_packet.as_ref().expect(\"retained Offer packet\").process.as_fd(),&mut self.original,)?)",
         "self.offer=Some(backup_handoff::decode_controller_offer_data(&bytes[..count],)?)",
         "self.progress=Progress::OfferReceived",
     ]
     .map(expr);
     let bytes: syn::Stmt =
         syn::parse_quote!(let mut bytes = [0_u8; backup_handoff::MAX_CONTROLLER_OFFER_BYTES];);
-    let bound: syn::Stmt = syn::parse_quote!(ensure!(self.progress == Progress::HelloSent && self.offer_packet.is_none() && self.offer.is_none(), "backup_client_offer_spent"););
+    let bound: syn::Stmt = syn::parse_quote!(ensure!(self.progress == Progress::HelloSent && self.offer_packet.is_none() && self.offer_root_data.is_none() && self.offer.is_none(), "backup_client_offer_spent"););
     let nonce: syn::Stmt = syn::parse_quote!(ensure!(self.requester_nonce.as_ref() == Some(&offer.data.offer.requester_nonce), "backup_client_offer_nonce_changed"););
     let body = function.block.to_token_stream().to_string();
     let entry: syn::Stmt = syn::parse_quote!(self.check_window()?;);
@@ -691,6 +693,7 @@ fn bounded_offer_receive(source: &str) -> bool {
                 "wait",
                 "Err",
                 "backup_handoff :: decode_controller_offer_data",
+                "root_data",
                 "Ok",
             ]
             .contains(&name.as_str())
@@ -706,6 +709,7 @@ fn bounded_offer_receive(source: &str) -> bool {
                 "ok_or_else",
                 "into",
                 "check_offer_packet",
+                "as_fd",
                 "expect",
             ]
             .contains(&name.as_str())
@@ -732,6 +736,7 @@ fn bounded_offer_receive(source: &str) -> bool {
             .first()
             .is_some_and(|s| s.to_token_stream().to_string() == entry.to_token_stream().to_string())
         && single_offer_receive(&function)
+        && e.methods.iter().filter(|name| *name == "check_offer_packet").count() == 2
         && ordered(
             &e.ordered,
             &[
@@ -740,7 +745,7 @@ fn bounded_offer_receive(source: &str) -> bool {
                 "self.original.remaining()",
                 "net::recv_pidfd_packet(socket,&mut [IoSliceMut::new(&mut bytes)])",
                 "self.offer_packet=Some(packet)",
-                "self.check_offer_packet()",
+                "self.offer_root_data=Some(root_data(self.offer_packet.as_ref().expect(\"retained Offer packet\").process.as_fd(),&mut self.original,)?)",
                 "self.offer=Some(backup_handoff::decode_controller_offer_data(&bytes[..count],)?)",
                 "self.progress=Progress::OfferReceived",
             ],
@@ -755,6 +760,7 @@ fn single_offer_receive(function: &syn::ImplItemFn) -> bool {
         ensure!(
             self.progress == Progress::HelloSent
                 && self.offer_packet.is_none()
+                && self.offer_root_data.is_none()
                 && self.offer.is_none(),
             "backup_client_offer_spent"
         );
@@ -768,6 +774,7 @@ fn single_offer_receive(function: &syn::ImplItemFn) -> bool {
         self.original.remaining()?;
         let packet = net::recv_pidfd_packet(socket, &mut [IoSliceMut::new(&mut bytes)])?;
         self.offer_packet = Some(packet);
+        self.offer_root_data = Some(root_data(self.offer_packet.as_ref().expect("retained Offer packet").process.as_fd(), &mut self.original)?);
         self.check_offer_packet()?;
         let count = self
             .offer_packet
@@ -782,10 +789,11 @@ fn single_offer_receive(function: &syn::ImplItemFn) -> bool {
             self.requester_nonce.as_ref() == Some(&offer.data.offer.requester_nonce),
             "backup_client_offer_nonce_changed"
         );
+        self.check_offer_packet()?;
         self.progress = Progress::OfferReceived;
         Ok(())
     });
-    function.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
+    root_tokens(function.block.to_token_stream()) == root_tokens(expected.to_token_stream())
 }
 
 fn packet_resource_only(source: &str) -> bool {
@@ -799,18 +807,22 @@ fn packet_resource_only(source: &str) -> bool {
         );
         let packet = self.offer_packet.as_ref().ok_or_else(|| anyhow::anyhow!("backup_client_offer_packet_missing"))?;
         ensure!(packet.bytes > 0 && packet.bytes <= backup_handoff::MAX_CONTROLLER_OFFER_BYTES, "backup_client_offer_packet_bound");
-        ensure!(rustix::io::fcntl_getfd(&packet.process)?.contains(rustix::io::FdFlags::CLOEXEC), "backup_client_offer_pidfd_not_cloexec");
-        let mut polls = [rustix::event::PollFd::new(&packet.process, PollFlags::IN)];
-        ensure!(
-            rustix::event::poll(&mut polls, Some(&rustix::event::Timespec { tv_sec: 0, tv_nsec: 0 }))? == 0
-                && polls[0].revents().is_empty(),
-            "backup_client_offer_process_signalled"
-        );
+        let actual = root_data(packet.process.as_fd(), &mut self.original)?;
+        ensure!(self.offer_root_data.as_ref() == Some(&actual), "backup_client_offer_root_changed");
+        if let Some(offer) = &self.offer {
+            offer.data.roots.validate_data()?;
+            ensure!(offer.data.roots.controller_self == actual
+                && self.connection_root_data.as_ref() == Some(&offer.data.roots.controller_self)
+                && self.self_root_data.as_ref() == Some(&offer.data.roots.hello_message)
+                && self.self_root_data.as_ref() == Some(&offer.data.roots.hello_connection),
+                "backup_client_offer_roots_changed");
+        }
         Ok(())
     }"#).unwrap();
-    let actual = function.block.to_token_stream().to_string();
-    let expected = expected.to_token_stream().to_string();
-    function.sig.inputs.len() == 1 && actual == expected
+    let actual = root_tokens(function.block.to_token_stream());
+    let expected = root_tokens(expected.to_token_stream());
+    let signature: syn::ImplItemFn = syn::parse_quote!(fn check_offer_packet(&mut self) -> Result<()> { unreachable!() });
+    root_tokens(function.sig.to_token_stream()) == root_tokens(signature.sig.to_token_stream()) && actual == expected
 }
 
 #[test]
@@ -822,10 +834,14 @@ fn actual_received_packet_check_is_zero_time_resource_observation_never_creator_
         .to_token_stream()
         .to_string();
     for (old, new) in [
-        ("tv_sec : 0", "tv_sec : 1"),
+        // Zero-time/CLOEXEC/empty-event mutations remain in the shared actual
+        // inspector controls below; this caller must borrow THIS packet root.
         ("packet . process", "foreign_packet . process"),
-        ("FdFlags :: CLOEXEC", "FdFlags :: empty ()"),
-        ("polls [0] . revents () . is_empty ()", "true"),
+        ("self . offer_root_data . as_ref () == Some (& actual)", "true"),
+        ("offer . data . roots . controller_self == actual", "true"),
+        ("self . connection_root_data . as_ref () == Some (& offer . data . roots . controller_self)", "true"),
+        ("self . self_root_data . as_ref () == Some (& offer . data . roots . hello_message)", "true"),
+        ("self . self_root_data . as_ref () == Some (& offer . data . roots . hello_connection)", "true"),
         (
             "packet . bytes <= backup_handoff :: MAX_CONTROLLER_OFFER_BYTES",
             "true",
@@ -1209,6 +1225,7 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
             connection_root_data: Option<PidfsComparisonData>,
             requester_nonce: Option<Digest>,
             offer_packet: Option<net::ReceivedPidfdPacket>,
+            offer_root_data: Option<PidfsComparisonData>,
             offer: Option<backup_handoff::SignedControllerOfferData>,
             progress: Progress,
             process: u32,
@@ -1345,20 +1362,19 @@ fn same_root_inspection(source: &str) -> bool {
         return false;
     };
     let expected: syn::ItemFn = syn::parse_quote! {
-        pub(super) fn pidfs_data(file: &File, original: &mut NativeAcquisition) -> Result<super::protocol::PidfsComparisonData> {
-            use std::os::unix::fs::MetadataExt;
+        pub(super) fn pidfs_data(file: BorrowedFd<'_>, original: &mut NativeAcquisition) -> Result<super::protocol::PidfsComparisonData> {
             original.remaining()?;
             ensure!(usize::BITS == 64, "backup_client_root_width_unsupported");
             ensure!(rustix::fs::fstatfs(file)?.f_type == 0x50494446, "backup_client_root_filesystem");
             ensure!(rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC),
                 "backup_client_root_cloexec");
-            let metadata = file.metadata()?;
-            ensure!(metadata.ino() != 0, "backup_client_root_inode");
-            let mut polls = [rustix::event::PollFd::new(file, PollFlags::IN)];
+            let metadata = rustix::fs::fstat(file)?;
+            ensure!(metadata.st_ino != 0, "backup_client_root_inode");
+            let mut polls = [rustix::event::PollFd::new(&file, PollFlags::IN)];
             ensure!(rustix::event::poll(&mut polls, Some(&rustix::event::Timespec { tv_sec: 0, tv_nsec: 0 }))? == 0
                 && polls[0].revents().is_empty(), "backup_client_root_signalled");
             let boot = crate::security_epoch::native_enrollment::process::boot(original)?;
-            let data = super::protocol::PidfsComparisonData { device: metadata.dev(), inode: metadata.ino(), boot };
+            let data = super::protocol::PidfsComparisonData { device: metadata.st_dev, inode: metadata.st_ino, boot };
             data.validate_data()?;
             original.remaining()?;
             Ok(data)
@@ -1378,7 +1394,7 @@ fn independent_root_post(source: &str, selected: &str) -> bool {
     let body = format!(
         r#"{{
         if let Some(root) = &self.{selected}_root {{
-            let actual = root_data(root, &mut self.original)?;
+            let actual = root_data(root.as_fd(), &mut self.original)?;
             ensure!(self.{selected}_root_data.as_ref() == Some(&actual), "backup_client_{selected}_root_changed");
         }} else {{
             ensure!(self.{selected}_root_data.is_none()
@@ -1412,8 +1428,8 @@ fn actual_pidfs_inspection_is_full_width_fresh_zero_time_and_bound_to_the_held_f
             "rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC)",
             "true",
         ),
-        ("file.metadata()?", "std::fs::metadata(\"/proc/self\")?"),
-        ("metadata.ino() != 0", "true"),
+        ("rustix::fs::fstat(file)?", "std::fs::metadata(\"/proc/self\")?"),
+        ("metadata.st_ino != 0", "true"),
         ("tv_sec: 0", "tv_sec: 1"),
         ("tv_nsec: 0", "tv_nsec: 1"),
         ("polls[0].revents().is_empty()", "true"),
@@ -1421,8 +1437,8 @@ fn actual_pidfs_inspection_is_full_width_fresh_zero_time_and_bound_to_the_held_f
             "crate::security_epoch::native_enrollment::process::boot(original)?",
             "String::from(\"cached\")",
         ),
-        ("metadata.dev()", "0_u64"),
-        ("metadata.ino()", "0_u64"),
+        ("metadata.st_dev", "0_u64"),
+        ("metadata.st_ino", "0_u64"),
     ] {
         let from = from
             .parse::<proc_macro2::TokenStream>()
@@ -1467,7 +1483,7 @@ fn actual_each_partial_root_is_observed_before_its_saved_data_and_posts_independ
             .block
             .to_token_stream()
             .to_string();
-        let call = expr("root_data(root, &mut self.original)");
+        let call = expr("root_data(root.as_fd(), &mut self.original)");
         assert_eq!(actual.matches(&call).count(), 1);
         let changed = actual.replacen(&call, "Ok((0_u64, 0_u64, String::new()))", 1);
         assert!(!independent_root_post(
