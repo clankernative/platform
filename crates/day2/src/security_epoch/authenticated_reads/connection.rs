@@ -2830,10 +2830,14 @@ mod tests {
 
     fn cold_counter_entry_shape(source: &str) -> bool {
         let body = parsed_completed_body(source, "CounterConnectionSlot", "admit");
-        if body.stmts.len() < 3 { return false; }
+        if body.stmts.len() < 3 {
+            return false;
+        }
         let mut prefix = body.clone();
         prefix.stmts.truncate(3);
-        same_completed_body(&prefix, r#"{
+        same_completed_body(
+            &prefix,
+            r#"{
             if !matches!(&self.state, CounterConnectionState::Vacant) {
                 self.refuse();
                 stage.refuse_serving();
@@ -2841,7 +2845,8 @@ mod tests {
             }
             self.refuse();
             let mut original = stage.narrow_io_acquisition(store.max_lease_seconds)?;
-        }"#)
+        }"#,
+        )
     }
 
     #[test]
@@ -2855,55 +2860,88 @@ mod tests {
     #[test]
     fn cold_counter_admission_guard_rejects_retryable_early_failure_paths() {
         let source = include_str!("connection.rs");
-        let (prefix, body) = source.split_once("pub(in crate::security_epoch) fn admit(").unwrap();
+        let (prefix, body) = source
+            .split_once("pub(in crate::security_epoch) fn admit(")
+            .unwrap();
         for (before, after) in [
             ("self.refuse();", "if false { self.refuse(); }"),
-            ("if !matches!(&self.state, CounterConnectionState::Vacant)", "if false"),
+            (
+                "if !matches!(&self.state, CounterConnectionState::Vacant)",
+                "if false",
+            ),
             ("stage.refuse_serving();", ""),
-            ("anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\");", "let _ = anyhow::anyhow!(\"epoch_counter_connection_admission_already_attempted\");"),
-            ("anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\");", "if false { anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\"); }"),
-            ("stage.refuse_serving();\n            anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\");", ""),
+            (
+                "anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\");",
+                "let _ = anyhow::anyhow!(\"epoch_counter_connection_admission_already_attempted\");",
+            ),
+            (
+                "anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\");",
+                "if false { anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\"); }",
+            ),
+            (
+                "stage.refuse_serving();\n            anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\");",
+                "",
+            ),
         ] {
             let changed = body.replacen(before, after, 1);
             assert_ne!(body, changed);
-            assert!(!cold_counter_entry_shape(&format!("{prefix}pub(in crate::security_epoch) fn admit({changed}")));
+            assert!(!cold_counter_entry_shape(&format!(
+                "{prefix}pub(in crate::security_epoch) fn admit({changed}"
+            )));
         }
         let actual = parsed_completed_body(source, "CounterConnectionSlot", "admit");
         // Reject both moving the nonvacant guard after narrowing and delaying
         // the cold seal past that FIRST fallible stage; every old ordering cut remains.
-        for (a,b) in [(0,2),(1,2)] {
-            let mut changed=actual.clone();changed.stmts.swap(a,b);
+        for (a, b) in [(0, 2), (1, 2)] {
+            let mut changed = actual.clone();
+            changed.stmts.swap(a, b);
             use quote::ToTokens as _;
-            let mut file=syn::parse_file(source).unwrap();
+            let mut file = syn::parse_file(source).unwrap();
             for item in &mut file.items {
-                if let syn::Item::Impl(item)=item && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.is_ident("CounterConnectionSlot")) {
-                    for part in &mut item.items { if let syn::ImplItem::Fn(part)=part && part.sig.ident=="admit" { part.block=changed.clone(); } }
+                if let syn::Item::Impl(item) = item
+                    && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.is_ident("CounterConnectionSlot"))
+                {
+                    for part in &mut item.items {
+                        if let syn::ImplItem::Fn(part) = part
+                            && part.sig.ident == "admit"
+                        {
+                            part.block = changed.clone();
+                        }
+                    }
                 }
             }
-            assert!(!cold_counter_entry_shape(&file.to_token_stream().to_string()));
+            assert!(!cold_counter_entry_shape(
+                &file.to_token_stream().to_string()
+            ));
         }
     }
 
     #[test]
     fn actual_counter_refusal_retains_admitted_transport_and_credential_owners() {
         let body = completed_body("CounterConnectionSlot", "refuse");
-        let expected=r#"{
+        let expected = r#"{
             match &mut self.state {
                 CounterConnectionState::Admitted(connection) => connection.valid.set(false),
                 CounterConnectionState::Vacant | CounterConnectionState::Refused => {self.state=CounterConnectionState::Refused;}
             }
         }"#;
-        assert!(same_completed_body(&body,expected));
+        assert!(same_completed_body(&body, expected));
         use quote::ToTokens as _;
-        let rendered=body.to_token_stream().to_string();
-        for (old,new) in [
-            ("connection . valid . set (false)","drop (connection)"),
-            ("connection . valid . set (false)","connection . valid . set (true)"),
-            ("connection . valid . set (false)","self . state = CounterConnectionState :: Refused"),
+        let rendered = body.to_token_stream().to_string();
+        for (old, new) in [
+            ("connection . valid . set (false)", "drop (connection)"),
+            (
+                "connection . valid . set (false)",
+                "connection . valid . set (true)",
+            ),
+            (
+                "connection . valid . set (false)",
+                "self . state = CounterConnectionState :: Refused",
+            ),
         ] {
-            assert_eq!(rendered.matches(old).count(),1);
-            let changed:syn::Block=syn::parse_str(&rendered.replacen(old,new,1)).unwrap();
-            assert!(!same_completed_body(&changed,expected));
+            assert_eq!(rendered.matches(old).count(), 1);
+            let changed: syn::Block = syn::parse_str(&rendered.replacen(old, new, 1)).unwrap();
+            assert!(!same_completed_body(&changed, expected));
         }
     }
 
