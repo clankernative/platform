@@ -29,6 +29,71 @@ pub(super) struct ProcessData {
     pub namespaces: BTreeMap<String, (u64, u64)>,
 }
 
+/// Strict scalar comparison DATA from a retained PIDFS descriptor. Parsed
+/// values carry no descriptor, native role, requester or receiving authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(super) struct PidfsComparisonData {
+    pub device: u64,
+    pub inode: u64,
+    pub boot: String,
+}
+
+impl<'de> Deserialize<'de> for PidfsComparisonData {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct MapOnly;
+        impl<'de> serde::de::Visitor<'de> for MapOnly {
+            type Value = PidfsComparisonData;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a PIDFS comparison map")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> std::result::Result<Self::Value, M::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Wire {
+                    device: u64,
+                    inode: u64,
+                    boot: String,
+                }
+                let wire = Wire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let data = PidfsComparisonData {
+                    device: wire.device,
+                    inode: wire.inode,
+                    boot: wire.boot,
+                };
+                data.validate_data()
+                    .map_err(|_| serde::de::Error::custom("backup_pidfs_comparison_shape"))?;
+                Ok(data)
+            }
+        }
+        deserializer.deserialize_map(MapOnly)
+    }
+}
+
+impl PidfsComparisonData {
+    pub(super) fn validate_data(&self) -> Result<()> {
+        ensure!(
+            self.inode != 0
+                && self.boot.len() == 36
+                && self.boot.bytes().enumerate().all(|(at, byte)| {
+                    if [8, 13, 18, 23].contains(&at) {
+                        byte == b'-'
+                    } else {
+                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                    }
+                }),
+            "backup_pidfs_comparison_shape"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct IssuerData {
@@ -1357,6 +1422,64 @@ mod backup_pre_observation_tests {
     use super::*;
     use crate::security_epoch::scheduled_backup::requester;
     use serde_json::json;
+
+    #[test]
+    fn pidfs_comparison_is_strict_full_width_scalar_data_not_a_process_owner() {
+        let data = PidfsComparisonData {
+            device: u64::MAX,
+            inode: u64::MAX,
+            boot: "01234567-89ab-cdef-0123-456789abcdef".into(),
+        };
+        data.validate_data().unwrap();
+        let wire = serde_json::to_vec(&data).unwrap();
+        assert_eq!(
+            crate::json::decode::<PidfsComparisonData>(&wire).unwrap(),
+            data
+        );
+        // A zero device number is not a surrogate for a pathname/type check;
+        // only the actual retained-file inspector proves PIDFS and liveness.
+        PidfsComparisonData {
+            device: 0,
+            ..data.clone()
+        }
+        .validate_data()
+        .unwrap();
+        for boot in [
+            "",
+            "01234567-89AB-cdef-0123-456789abcdef",
+            "0123456789ab-cdef-0123-456789abcdef",
+            "01234567-89ab-cdef-0123-456789abcdeg",
+        ] {
+            assert!(
+                PidfsComparisonData {
+                    boot: boot.into(),
+                    ..data.clone()
+                }
+                .validate_data()
+                .is_err()
+            );
+        }
+        assert!(
+            PidfsComparisonData {
+                inode: 0,
+                ..data.clone()
+            }
+            .validate_data()
+            .is_err()
+        );
+        for wire in [
+            br#"{"device":1,"inode":2,"boot":"01234567-89ab-cdef-0123-456789abcdef","owner":true}"#
+                .as_slice(),
+            br#"{"device":1,"device":1,"inode":2,"boot":"01234567-89ab-cdef-0123-456789abcdef"}"#,
+            br#"{"device":1,"inode":2.5,"boot":"01234567-89ab-cdef-0123-456789abcdef"}"#,
+            br#"{"device":1,"inode":2,"boot":null}"#,
+            br#"{"device":1,"inode":0,"boot":"01234567-89ab-cdef-0123-456789abcdef"}"#,
+            br#"{"device":1,"inode":2,"boot":"01234567-89AB-cdef-0123-456789abcdef"}"#,
+            br#"[1,2,"01234567-89ab-cdef-0123-456789abcdef"]"#,
+        ] {
+            assert!(crate::json::decode::<PidfsComparisonData>(wire).is_err());
+        }
+    }
 
     // Synthetic comparison DATA only: no native stage, issuer, Job, CREATE,
     // Source, original or upload owner is constructed by these codec fixtures.

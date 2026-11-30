@@ -10739,6 +10739,7 @@
         "pub (in crate :: security_epoch :: native_enrollment) fn finish_checked (mut self) -> Result < CapturedScheduledBackupSubmit >",
         "fn move_checked (& mut self) -> CapturedScheduledBackupSubmit",
         "pub (in crate :: security_epoch :: native_enrollment) fn post_controller_offer_sender (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "fn post_controller_self (& mut self , original : & mut NativeAcquisition) -> Result < SubmitPostData >",
         "fn post_hello (& mut self , original : & mut NativeAcquisition) -> Result < SubmitPostData >",
         "fn post_original (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "fn post_resources (& mut self) -> Result < () >",
@@ -10766,6 +10767,10 @@
         {
           "owner": "PendingBackupSubmit",
           "signature": "fn move_checked (& mut self) -> CapturedScheduledBackupSubmit"
+        },
+        {
+          "owner": "PendingBackupSubmit",
+          "signature": "fn post_controller_self (& mut self , original : & mut NativeAcquisition) -> Result < SubmitPostData >"
         },
         {
           "owner": "PendingBackupSubmit",
@@ -17051,12 +17056,13 @@
       "consuming_methods": [],
       "methods": [
         "pub (in crate :: security_epoch :: native_enrollment) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn check_same_submit_actor (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn commitment_data (& mut self , original : & mut NativeAcquisition) -> Result < Digest >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn pidfs_comparison_data (& mut self , original : & mut NativeAcquisition) -> Result < [super :: super :: protocol :: PidfsComparisonData ; 2] >",
         "pub (in crate :: security_epoch :: native_enrollment) fn receive (received : rustix :: net :: ReceivedPidfdPacket , socket : Rc < File > , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < Self >",
         "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)",
         "pub (in crate :: security_epoch :: native_enrollment) fn require_process_data (& mut self , expected : & ProcessData , original : & mut NativeAcquisition) -> Result < () >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn send_observation_bind (& mut self , issuer : & File , packet : & crate :: security_epoch :: native_enrollment :: protocol :: Packet , original : & mut NativeAcquisition) -> Result < () >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn check_same_submit_actor (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn commitment_data (& mut self , original : & mut NativeAcquisition) -> Result < Digest >"
+        "pub (in crate :: security_epoch :: native_enrollment) fn send_observation_bind (& mut self , issuer : & File , packet : & crate :: security_epoch :: native_enrollment :: protocol :: Packet , original : & mut NativeAcquisition) -> Result < () >"
       ],
       "factories": [
         {
@@ -17079,6 +17085,18 @@
         },
         {
           "owner": "ScheduledJobSender",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check_same_submit_actor (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "ScheduledJobSender",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn commitment_data (& mut self , original : & mut NativeAcquisition) -> Result < Digest >"
+        },
+        {
+          "owner": "ScheduledJobSender",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn pidfs_comparison_data (& mut self , original : & mut NativeAcquisition) -> Result < [super :: super :: protocol :: PidfsComparisonData ; 2] >"
+        },
+        {
+          "owner": "ScheduledJobSender",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)"
         },
         {
@@ -17088,14 +17106,6 @@
         {
           "owner": "ScheduledJobSender",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn send_observation_bind (& mut self , issuer : & File , packet : & crate :: security_epoch :: native_enrollment :: protocol :: Packet , original : & mut NativeAcquisition) -> Result < () >"
-        },
-        {
-          "owner": "ScheduledJobSender",
-          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check_same_submit_actor (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >"
-        },
-        {
-          "owner": "ScheduledJobSender",
-          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn commitment_data (& mut self , original : & mut NativeAcquisition) -> Result < Digest >"
         }
       ],
       "proof_uses": [],

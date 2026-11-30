@@ -9,7 +9,7 @@ use crate::security_epoch::{
         EnrolledRoleStage, SameEnrolledOwner,
         issuer_peer::IssuerReceipt,
         owner::BackupSubmitOriginal,
-        process::backup_anchor::ScheduledJobSender,
+        process::{backup_anchor::ScheduledJobSender, pidfs_data},
         protocol::{BackupObserverIdentityData, SignedBackupObservation},
         storage_socket_directory::ScheduledBackupSocketDirectory,
     },
@@ -67,6 +67,8 @@ pub(in crate::security_epoch::native_enrollment) struct CapturedScheduledBackupS
     offer_proof_wire: Vec<u8>,
     intent: Vec<u8>,
     original: BackupSubmitOriginal,
+    controller_self: File,
+    controller_self_data: super::super::protocol::PidfsComparisonData,
     refused: bool,
 }
 
@@ -347,6 +349,8 @@ pub(in crate::security_epoch::native_enrollment) struct PendingBackupSubmit {
     sender: Option<ScheduledJobSender>,
     offer: Option<crate::security_epoch::scheduled_backup::requester::SubmitOfferData>,
     selected: Option<crate::security_epoch::scheduled_backup::requester::RequesterPolicy>,
+    controller_self: Option<File>,
+    controller_self_data: Option<super::super::protocol::PidfsComparisonData>,
     offer_signing_attempted: bool,
     submit_attempted: bool,
     posts_attempted: bool,
@@ -379,6 +383,8 @@ impl PendingBackupSubmit {
             sender: None,
             offer: None,
             selected: None,
+            controller_self: None,
+            controller_self_data: None,
             offer_signing_attempted: false,
             submit_attempted: false,
             posts_attempted: false,
@@ -413,6 +419,16 @@ impl PendingBackupSubmit {
         let selected = stage.storage()?.scheduled_backup_root_selection()?;
         stage.check_serving_acquisition(original)?;
         self.post_resources()?;
+        self.controller_self = Some(File::from(rustix::process::pidfd_open(
+            rustix::process::getpid(),
+            rustix::process::PidfdFlags::empty(),
+        )?));
+        self.controller_self_data = Some(pidfs_data(
+            self.controller_self
+                .as_ref()
+                .expect("installed actual Controller self root"),
+            original,
+        )?);
         let mut hello_bytes = [0_u8; requester::MAX_HELLO_BYTES];
         // The receiver may return Io AFTER consumption. Wait first, then one
         // receive: AGAIN/INTR and every other error are terminal, never retried.
@@ -621,6 +637,8 @@ impl PendingBackupSubmit {
         ensure!(
             self.connection.is_some()
                 && self.original.is_some()
+                && self.controller_self.is_some()
+                && self.controller_self_data.is_some()
                 && self.hello_sender.is_some()
                 && self.sender.is_some()
                 && self.offer.is_some()
@@ -638,6 +656,14 @@ impl PendingBackupSubmit {
             .take()
             .expect("prevalidated actual connection");
         let original_guard = self.original.take().expect("prevalidated actual original");
+        let controller_self = self
+            .controller_self
+            .take()
+            .expect("prevalidated actual Controller self root");
+        let controller_self_data = self
+            .controller_self_data
+            .take()
+            .expect("prevalidated actual Controller self data");
         let hello_sender = self
             .hello_sender
             .take()
@@ -665,6 +691,8 @@ impl PendingBackupSubmit {
             offer_proof_wire,
             intent,
             original: original_guard,
+            controller_self,
+            controller_self_data,
             refused: false,
         });
         self.submit
@@ -706,6 +734,9 @@ impl PendingBackupSubmit {
         let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             stage.check_serving_acquisition(original)
         }));
+        let controller_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_controller_self(original).map(|_| ())
+        }));
         let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
             original_post,
             resource_post,
@@ -713,6 +744,7 @@ impl PendingBackupSubmit {
             sender_post,
             whole_post,
             stage_post,
+            controller_post,
         ]);
         if !eligible || !matches!(&posts, Ok(Ok(()))) {
             self.refuse();
@@ -743,6 +775,28 @@ impl PendingBackupSubmit {
         }
         ready?;
         Ok(self.move_checked())
+    }
+
+    fn post_controller_self(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> {
+        let (root, expected) = match &self.submit {
+            Some(submit) => (
+                Some(&submit.controller_self),
+                Some(&submit.controller_self_data),
+            ),
+            None => (
+                self.controller_self.as_ref(),
+                self.controller_self_data.as_ref(),
+            ),
+        };
+        let Some(root) = root else {
+            return Ok(SubmitPostData::NotEntered);
+        };
+        let actual = pidfs_data(root, original)?;
+        ensure!(
+            expected == Some(&actual),
+            "backup_controller_self_root_changed"
+        );
+        Ok(SubmitPostData::ActorChecked)
     }
 
     fn post_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
@@ -874,6 +928,8 @@ impl PendingBackupSubmit {
                 && self.submit.is_some()
                 && self.connection.is_none()
                 && self.original.is_none()
+                && self.controller_self.is_none()
+                && self.controller_self_data.is_none()
                 && self.hello_sender.is_none()
                 && self.sender.is_none()
                 && self.offer.is_none()
@@ -1035,6 +1091,11 @@ impl CapturedScheduledBackupSubmit {
         let requested = (|| {
             ensure!(!self.refused, "backup_submit_refused");
             self.original.check(original)?;
+            let root = pidfs_data(&self.controller_self, original)?;
+            ensure!(
+                root == self.controller_self_data,
+                "backup_controller_self_root_changed"
+            );
             self.connection.check_resources()?;
             self.sender.check(original)?;
             self.hello_sender

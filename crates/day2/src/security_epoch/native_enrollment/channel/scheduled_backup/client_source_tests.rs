@@ -3,6 +3,68 @@ use quote::ToTokens;
 use syn::{parse::Parser, visit::Visit};
 
 const SOURCE: &str = include_str!("client.rs");
+const ROOT_SOURCE: &str = include_str!("../../process.rs");
+
+fn shared_root_binding(source: &str) -> bool {
+    let Ok(file) = syn::parse_file(source) else {
+        return false;
+    };
+    fn collect(tree: &syn::UseTree, mut path: Vec<String>, roots: &mut Vec<Vec<String>>) {
+        match tree {
+            syn::UseTree::Path(item) => {
+                path.push(item.ident.to_string());
+                collect(&item.tree, path, roots);
+            }
+            syn::UseTree::Group(item) => {
+                for child in &item.items {
+                    collect(child, path.clone(), roots);
+                }
+            }
+            syn::UseTree::Rename(item) if item.rename == "root_data" => {
+                path.push(item.ident.to_string());
+                roots.push(path);
+            }
+            syn::UseTree::Name(item) if item.ident == "root_data" => {
+                path.push(item.ident.to_string());
+                roots.push(path);
+            }
+            _ => {}
+        }
+    }
+    let mut roots = Vec::new();
+    for item in &file.items {
+        if let syn::Item::Use(item) = item {
+            collect(&item.tree, Vec::new(), &mut roots);
+        }
+    }
+    roots
+        == [vec![
+            "crate",
+            "security_epoch",
+            "native_enrollment",
+            "process",
+            "pidfs_data",
+        ]]
+        && !file.items.iter().any(|item| {
+            matches!(item, syn::Item::Fn(item)
+            if item.sig.ident == "root_data" || item.sig.ident == "pidfs_data")
+        })
+}
+
+#[test]
+fn actual_client_reuses_the_single_shared_held_file_inspector_without_a_shadow() {
+    assert!(shared_root_binding(SOURCE));
+    let alias = "process::pidfs_data as root_data";
+    assert_eq!(SOURCE.matches(alias).count(), 1);
+    assert!(!shared_root_binding(&SOURCE.replacen(
+        alias,
+        "process::boot as root_data",
+        1
+    )));
+    assert!(!shared_root_binding(&format!(
+        "{SOURCE}\nfn root_data() {{}}"
+    )));
+}
 
 fn method(source: &str, name: &str) -> Option<syn::ImplItemFn> {
     syn::parse_file(source)
@@ -1142,9 +1204,9 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
             socket: Option<File>,
             original: NativeAcquisition,
             self_root: Option<File>,
-            self_root_data: Option<(u64, u64, String)>,
+            self_root_data: Option<PidfsComparisonData>,
             connection_root: Option<File>,
-            connection_root_data: Option<(u64, u64, String)>,
+            connection_root_data: Option<PidfsComparisonData>,
             requester_nonce: Option<Digest>,
             offer_packet: Option<net::ReceivedPidfdPacket>,
             offer: Option<backup_handoff::SignedControllerOfferData>,
@@ -1268,7 +1330,7 @@ fn root_tokens(stream: proc_macro2::TokenStream) -> String {
 fn root_function(source: &str) -> Option<syn::ItemFn> {
     let file = syn::parse_file(source).ok()?;
     let mut found = file.items.into_iter().filter_map(|item| match item {
-        syn::Item::Fn(item) if item.sig.ident == "root_data" => Some(item),
+        syn::Item::Fn(item) if item.sig.ident == "pidfs_data" => Some(item),
         _ => None,
     });
     let actual = found.next()?;
@@ -1283,7 +1345,7 @@ fn same_root_inspection(source: &str) -> bool {
         return false;
     };
     let expected: syn::ItemFn = syn::parse_quote! {
-        fn root_data(file: &File, original: &mut NativeAcquisition) -> Result<(u64, u64, String)> {
+        pub(super) fn pidfs_data(file: &File, original: &mut NativeAcquisition) -> Result<super::protocol::PidfsComparisonData> {
             use std::os::unix::fs::MetadataExt;
             original.remaining()?;
             ensure!(usize::BITS == 64, "backup_client_root_width_unsupported");
@@ -1296,12 +1358,14 @@ fn same_root_inspection(source: &str) -> bool {
             ensure!(rustix::event::poll(&mut polls, Some(&rustix::event::Timespec { tv_sec: 0, tv_nsec: 0 }))? == 0
                 && polls[0].revents().is_empty(), "backup_client_root_signalled");
             let boot = crate::security_epoch::native_enrollment::process::boot(original)?;
+            let data = super::protocol::PidfsComparisonData { device: metadata.dev(), inode: metadata.ino(), boot };
+            data.validate_data()?;
             original.remaining()?;
-            Ok((metadata.dev(), metadata.ino(), boot))
+            Ok(data)
         }
     };
     actual.attrs.is_empty()
-        && matches!(actual.vis, syn::Visibility::Inherited)
+        && root_tokens(actual.vis.to_token_stream()) == root_tokens(expected.vis.to_token_stream())
         && root_tokens(actual.sig.to_token_stream()) == root_tokens(expected.sig.to_token_stream())
         && root_tokens(actual.block.to_token_stream())
             == root_tokens(expected.block.to_token_stream())
@@ -1333,10 +1397,10 @@ fn independent_root_post(source: &str, selected: &str) -> bool {
 
 #[test]
 fn actual_pidfs_inspection_is_full_width_fresh_zero_time_and_bound_to_the_held_file() {
-    assert!(same_root_inspection(SOURCE));
-    let actual = root_function(SOURCE).unwrap();
+    assert!(same_root_inspection(ROOT_SOURCE));
+    let actual = root_function(ROOT_SOURCE).unwrap();
     let body = actual.block.to_token_stream().to_string();
-    let whole = syn::parse_file(SOURCE)
+    let whole = syn::parse_file(ROOT_SOURCE)
         .unwrap()
         .to_token_stream()
         .to_string();
