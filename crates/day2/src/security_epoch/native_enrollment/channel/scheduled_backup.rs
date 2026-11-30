@@ -5,7 +5,6 @@
 use super::{Channel, Direction, configure, idle_open, require_idle_socket_profile, wait};
 use crate::security_epoch::{
     native_clock::NativeAcquisition,
-    scheduled_backup::requester,
     native_enrollment::{
         EnrolledRoleStage, SameEnrolledOwner,
         issuer_peer::IssuerReceipt,
@@ -14,6 +13,7 @@ use crate::security_epoch::{
         protocol::{BackupObserverIdentityData, SignedBackupObservation},
         storage_socket_directory::ScheduledBackupSocketDirectory,
     },
+    scheduled_backup::requester,
 };
 use anyhow::{Result, ensure};
 use rustix::{
@@ -310,7 +310,9 @@ impl ScheduledBackupSocketResource {
 impl ScheduledBackupConnection {
     /// Capture the actual accepted connection before any Hello work. The
     /// saved outer action retains this whole partial owner through every post.
-    pub(in crate::security_epoch::native_enrollment) fn capture_submit(self) -> PendingBackupSubmit {
+    pub(in crate::security_epoch::native_enrollment) fn capture_submit(
+        self,
+    ) -> PendingBackupSubmit {
         PendingBackupSubmit::capture(self)
     }
 
@@ -398,7 +400,9 @@ impl PendingBackupSubmit {
         original: &mut NativeAcquisition,
     ) -> Result<()> {
         if self.attempted || self.refused || self.checked || self.transferred {
-            self.refuse(); stage.refuse_serving(); original.refuse();
+            self.refuse();
+            stage.refuse_serving();
+            original.refuse();
             anyhow::bail!("backup_submit_exchange_spent");
         }
         self.attempted = true;
@@ -490,11 +494,18 @@ impl PendingBackupSubmit {
         original: &mut NativeAcquisition,
     ) -> Result<()> {
         let available = !std::mem::replace(&mut self.submit_attempted, true)
-            && self.attempted && !self.refused && !self.checked && !self.transferred
-            && self.offer_signing_attempted && self.offer_proof.is_some()
-            && self.offer_proof_wire.is_some() && self.selected.is_some();
+            && self.attempted
+            && !self.refused
+            && !self.checked
+            && !self.transferred
+            && self.offer_signing_attempted
+            && self.offer_proof.is_some()
+            && self.offer_proof_wire.is_some()
+            && self.selected.is_some();
         if !available {
-            self.refuse(); stage.refuse_serving(); original.refuse();
+            self.refuse();
+            stage.refuse_serving();
+            original.refuse();
             anyhow::bail!("backup_submit_phase_spent");
         }
         let selected = self.selected.take().expect("retained same Hello policy");
@@ -672,21 +683,41 @@ impl PendingBackupSubmit {
         original: &mut NativeAcquisition,
     ) -> Result<()> {
         if std::mem::replace(&mut self.posts_attempted, true) {
-            self.refuse(); stage.refuse_serving(); original.refuse();
+            self.refuse();
+            stage.refuse_serving();
+            original.refuse();
             anyhow::bail!("backup_submit_posts_spent");
         }
         let eligible = self.require_checked().is_ok();
-        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_original(original) }));
-        let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_resources()));
-        let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_hello(original).map(|_| ()) }));
-        let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_sender(original).map(|_| ()) }));
-        let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_whole(original).map(|_| ()) }));
-        let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));
+        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_original(original)
+        }));
+        let resource_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_resources()));
+        let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_hello(original).map(|_| ())
+        }));
+        let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_sender(original).map(|_| ())
+        }));
+        let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_whole(original).map(|_| ())
+        }));
+        let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage.check_serving_acquisition(original)
+        }));
         let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            original_post, resource_post, hello_post, sender_post, whole_post, stage_post,
+            original_post,
+            resource_post,
+            hello_post,
+            sender_post,
+            whole_post,
+            stage_post,
         ]);
         if !eligible || !matches!(&posts, Ok(Ok(()))) {
-            self.refuse(); stage.refuse_serving(); original.refuse();
+            self.refuse();
+            stage.refuse_serving();
+            original.refuse();
         }
         match posts {
             Err(panic) => std::panic::resume_unwind(panic),
@@ -697,12 +728,19 @@ impl PendingBackupSubmit {
         Ok(())
     }
 
-    pub(in crate::security_epoch::native_enrollment) fn finish_checked(mut self) -> Result<CapturedScheduledBackupSubmit> {
+    pub(in crate::security_epoch::native_enrollment) fn finish_checked(
+        mut self,
+    ) -> Result<CapturedScheduledBackupSubmit> {
         let ready = (|| {
-            ensure!(self.posts_attempted && self.posts_checked, "backup_submit_posts_missing");
+            ensure!(
+                self.posts_attempted && self.posts_checked,
+                "backup_submit_posts_missing"
+            );
             self.require_checked()
         })();
-        if ready.is_err() { self.refuse(); }
+        if ready.is_err() {
+            self.refuse();
+        }
         ready?;
         Ok(self.move_checked())
     }

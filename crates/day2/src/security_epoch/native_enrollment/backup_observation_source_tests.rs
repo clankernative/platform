@@ -774,9 +774,19 @@ fn submit_exchange_source(source: &str) -> String {
     ]
     .into_iter()
     .map(|(owner, name)| selected_method(source, owner, name))
-    .chain(std::iter::once(format!(" __ACTUAL_PARENT__ {}", canonical(outer_selected_method(
-        include_str!("scheduled_backup_action.rs"), "PendingScheduledBackupAction < 'controller >", "receive"
-    ).block.to_token_stream()).to_string())))
+    .chain(std::iter::once(format!(
+        " __ACTUAL_PARENT__ {}",
+        canonical(
+            outer_selected_method(
+                include_str!("scheduled_backup_action.rs"),
+                "PendingScheduledBackupAction < 'controller >",
+                "receive"
+            )
+            .block
+            .to_token_stream()
+        )
+        .to_string()
+    )))
     .collect::<Vec<_>>()
     .join(" ")
 }
@@ -806,12 +816,21 @@ fn parent_submit_contract(parent: &str) -> bool {
         "settle(requested, checked)?",
     ] {
         let required = fragment(required);
-        let Some(at) = tail.find(&required) else { return false; };
+        let Some(at) = tail.find(&required) else {
+            return false;
+        };
         tail = &tail[at + required.len()..];
     }
-    ["connection.capture_submit()", "pending.prepare_hello", "pending.prepare_submit",
-        "sign_backup_controller_offer", "pending.post_submit_all", "pending.finish_checked"]
-        .iter().all(|call| parent.matches(&fragment(call)).count() == 1)
+    [
+        "connection.capture_submit()",
+        "pending.prepare_hello",
+        "pending.prepare_submit",
+        "sign_backup_controller_offer",
+        "pending.post_submit_all",
+        "pending.finish_checked",
+    ]
+    .iter()
+    .all(|call| parent.matches(&fragment(call)).count() == 1)
         && !parent.contains(&fragment("NativeAcquisition::begin"))
 }
 
@@ -822,7 +841,9 @@ fn submit_contract(
     sender_receive: &str,
     sender_check: &str,
 ) -> bool {
-    let Some((receive, parent)) = receive.split_once("__ACTUAL_PARENT__") else { return false; };
+    let Some((receive, parent)) = receive.split_once("__ACTUAL_PARENT__") else {
+        return false;
+    };
     let mut next = 0;
     for required in [
         "let original = connection.original.take();",
@@ -948,7 +969,6 @@ fn submit_contract(
             "if !self.transferred { self.refuse(); }",
         ].iter().all(|required| receive.contains(&fragment(required)))
         && parent_submit_contract(parent)
-
 }
 
 #[test]
@@ -1492,7 +1512,11 @@ fn actual_offer_send_has_one_frozen_proof_binding_and_no_unsigned_or_shadow_payl
     let [method] = methods.as_slice() else {
         panic!("unique actual preparation");
     };
-    let parent = outer_selected_method(include_str!("scheduled_backup_action.rs"), "PendingScheduledBackupAction < 'controller >", "receive");
+    let parent = outer_selected_method(
+        include_str!("scheduled_backup_action.rs"),
+        "PendingScheduledBackupAction < 'controller >",
+        "receive",
+    );
     assert!(guarded(method, &parent));
     let raw = method.to_token_stream().to_string();
     let binding = quote::quote!(let offer_bytes = self.offer_proof_wire.as_ref().expect("retained fixed Controller offer proof");).to_string();
@@ -1512,7 +1536,10 @@ fn actual_offer_send_has_one_frozen_proof_binding_and_no_unsigned_or_shadow_payl
         quote::quote!(stage.storage()?.sign_backup_controller_offer(&mut offer)?;).to_string();
     let parent_raw = parent.to_token_stream().to_string();
     assert_eq!(parent_raw.matches(&signing).count(), 1);
-    assert!(!guarded(method, &syn::parse_str(&parent_raw.replacen(&signing, "", 1)).unwrap()));
+    assert!(!guarded(
+        method,
+        &syn::parse_str(&parent_raw.replacen(&signing, "", 1)).unwrap()
+    ));
 }
 
 fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
@@ -1541,7 +1568,8 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
             local: std::marker::PhantomData<&'offer mut std::rc::Rc<()>>,
         }
     };
-    if canonical(declaration.vis.to_token_stream()).to_string() != canonical(expected.vis.to_token_stream()).to_string()
+    if canonical(declaration.vis.to_token_stream()).to_string()
+        != canonical(expected.vis.to_token_stream()).to_string()
         || declaration.attrs.iter().any(|a| !a.path().is_ident("doc"))
         || canonical(declaration.fields.to_token_stream()).to_string()
             != canonical(expected.fields.to_token_stream()).to_string()
@@ -1570,17 +1598,31 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
         .iter()
         .map(|m| m.sig.ident.to_string())
         .collect::<Vec<_>>()
-        != ["check_storage", "identity_data", "prepare_data", "retain_data", "post_actor", "refuse"]
+        != [
+            "check_storage",
+            "identity_data",
+            "prepare_data",
+            "retain_data",
+            "post_actor",
+            "refuse",
+        ]
         || methods.iter().any(|m| {
-            canonical(m.vis.to_token_stream()).to_string() != canonical(expected.vis.to_token_stream()).to_string()
+            canonical(m.vis.to_token_stream()).to_string()
+                != canonical(expected.vis.to_token_stream()).to_string()
                 || m.attrs.iter().any(|a| !a.path().is_ident("doc"))
         })
     {
         return false;
     }
     for (name, call) in [
-        ("check_storage", "storage.check_storage_acquisition(self.original)"),
-        ("identity_data", "storage.backup_observer_identity_data(self.original)"),
+        (
+            "check_storage",
+            "storage.check_storage_acquisition(self.original)",
+        ),
+        (
+            "identity_data",
+            "storage.backup_observer_identity_data(self.original)",
+        ),
         (
             "prepare_data",
             "self.pending.prepare_controller_offer_data(stage, self.original)",
@@ -1621,15 +1663,18 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
     };
     let mut all = Literals::default();
     all.visit_file(&socket_file);
-    let prepare = outer_selected_method(common, "PendingScheduledBackupAction < 'controller >", "receive");
+    let prepare = outer_selected_method(
+        common,
+        "PendingScheduledBackupAction < 'controller >",
+        "receive",
+    );
     let mut within = Literals::default();
     within.visit_block(&prepare.block);
-    let expected_literal: syn::ExprStruct =
-        syn::parse_quote!(ScheduledBackupOfferLoan {
-            pending: &mut pending,
-            original: &mut self.original,
-            local: std::marker::PhantomData,
-        });
+    let expected_literal: syn::ExprStruct = syn::parse_quote!(ScheduledBackupOfferLoan {
+        pending: &mut pending,
+        original: &mut self.original,
+        local: std::marker::PhantomData,
+    });
     if all.0.len() != 1
         || within.0.len() != 1
         || canonical(within.0[0].to_token_stream()).to_string()
@@ -1666,7 +1711,8 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
     signer.attrs.iter().all(|a| a.path().is_ident("doc"))
         && canonical(signer.sig.inputs.to_token_stream()).to_string()
             == canonical(expected_args.sig.inputs.to_token_stream()).to_string()
-        && canonical(signer.sig.output.to_token_stream()).to_string() == canonical(expected_args.sig.output.to_token_stream()).to_string()
+        && canonical(signer.sig.output.to_token_stream()).to_string()
+            == canonical(expected_args.sig.output.to_token_stream()).to_string()
         && signer.sig.generics.params.is_empty()
         && imports == 1
         && socket.contains("fn post_submit_all(")
@@ -1677,19 +1723,37 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
 fn actual_offer_loan_retains_only_same_pending_and_original_with_no_parts_factory_or_getter() {
     use syn::visit::Visit;
     fn loan_method<'a>(file: &'a mut syn::File, name: &str) -> &'a mut syn::ImplItemFn {
-        let methods = file.items.iter_mut().filter_map(|item| match item {
-            syn::Item::Impl(item) if item.self_ty.to_token_stream().to_string() == "ScheduledBackupOfferLoan < '_ >" => Some(item),
-            _ => None,
-        }).flat_map(|item| &mut item.items).filter_map(|item| match item {
-            syn::ImplItem::Fn(item) if item.sig.ident == name => Some(item), _ => None,
-        }).collect::<Vec<_>>();
+        let methods = file
+            .items
+            .iter_mut()
+            .filter_map(|item| match item {
+                syn::Item::Impl(item)
+                    if item.self_ty.to_token_stream().to_string()
+                        == "ScheduledBackupOfferLoan < '_ >" =>
+                {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .flat_map(|item| &mut item.items)
+            .filter_map(|item| match item {
+                syn::ImplItem::Fn(item) if item.sig.ident == name => Some(item),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         assert_eq!(methods.len(), 1);
         methods.into_iter().next().unwrap()
     }
-    struct Calls { receiver: String, method: &'static str, found: Vec<syn::ExprMethodCall> }
+    struct Calls {
+        receiver: String,
+        method: &'static str,
+        found: Vec<syn::ExprMethodCall>,
+    }
     impl<'ast> Visit<'ast> for Calls {
         fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-            if call.method == self.method && call.receiver.to_token_stream().to_string() == self.receiver {
+            if call.method == self.method
+                && call.receiver.to_token_stream().to_string() == self.receiver
+            {
                 self.found.push(call.clone());
             }
             syn::visit::visit_expr_method_call(self, call);
@@ -1699,7 +1763,14 @@ fn actual_offer_loan_retains_only_same_pending_and_original_with_no_parts_factor
     struct Literals(Vec<syn::ExprStruct>);
     impl<'ast> Visit<'ast> for Literals {
         fn visit_expr_struct(&mut self, value: &'ast syn::ExprStruct) {
-            if value.path.segments.last().is_some_and(|p| p.ident == "ScheduledBackupOfferLoan") { self.0.push(value.clone()); }
+            if value
+                .path
+                .segments
+                .last()
+                .is_some_and(|p| p.ident == "ScheduledBackupOfferLoan")
+            {
+                self.0.push(value.clone());
+            }
             syn::visit::visit_expr_struct(self, value);
         }
     }
@@ -1712,59 +1783,130 @@ fn actual_offer_loan_retains_only_same_pending_and_original_with_no_parts_factor
         let mut owner = syn::parse_file(storage).unwrap();
         match cut {
             0 | 1 => {
-                let fields = action.items.iter_mut().find_map(|item| match item {
-                    syn::Item::Struct(item) if item.ident == "ScheduledBackupOfferLoan" => Some(&mut item.fields), _ => None,
-                }).unwrap();
+                let fields = action
+                    .items
+                    .iter_mut()
+                    .find_map(|item| match item {
+                        syn::Item::Struct(item) if item.ident == "ScheduledBackupOfferLoan" => {
+                            Some(&mut item.fields)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
                 let name = if cut == 0 { "unavailable" } else { "pending" };
-                let field = fields.iter_mut().find(|field| field.ident.as_ref().is_some_and(|id| id == name)).unwrap();
-                if cut == 0 { field.ty = syn::parse_quote!(bool); } else { field.vis = syn::parse_quote!(pub); }
+                let field = fields
+                    .iter_mut()
+                    .find(|field| field.ident.as_ref().is_some_and(|id| id == name))
+                    .unwrap();
+                if cut == 0 {
+                    field.ty = syn::parse_quote!(bool);
+                } else {
+                    field.vis = syn::parse_quote!(pub);
+                }
             }
             2..=7 => {
                 let (method, receiver, target) = [
                     ("check_storage", "storage", "check_storage_acquisition"),
                     ("identity_data", "storage", "backup_observer_identity_data"),
-                    ("prepare_data", "self.pending", "prepare_controller_offer_data"),
-                    ("retain_data", "self.pending", "retain_controller_offer_data"),
+                    (
+                        "prepare_data",
+                        "self.pending",
+                        "prepare_controller_offer_data",
+                    ),
+                    (
+                        "retain_data",
+                        "self.pending",
+                        "retain_controller_offer_data",
+                    ),
                     ("post_actor", "self.pending", "post_controller_offer_sender"),
                     ("refuse", "self.original", "refuse"),
                 ][cut - 2];
                 let receiver: syn::Expr = syn::parse_str(receiver).unwrap();
                 let actual = loan_method(&mut action, method);
-                let mut calls = Calls { receiver: receiver.to_token_stream().to_string(), method: target, found: Vec::new() };
+                let mut calls = Calls {
+                    receiver: receiver.to_token_stream().to_string(),
+                    method: target,
+                    found: Vec::new(),
+                };
                 calls.visit_block(&actual.block);
-                let [call] = calls.found.as_slice() else { panic!("unique actual delegate {method}"); };
+                let [call] = calls.found.as_slice() else {
+                    panic!("unique actual delegate {method}");
+                };
                 let body = actual.block.to_token_stream().to_string();
                 let target = call.to_token_stream().to_string();
                 assert_eq!(body.matches(&target).count(), 1);
                 actual.block = syn::parse_str(&body.replacen(&target, "unrelated()", 1)).unwrap();
             }
             8 | 9 => {
-                let mut found = Literals::default(); found.visit_file(&action);
-                let [literal] = found.0.as_slice() else { panic!("unique actual loan constructor"); };
+                let mut found = Literals::default();
+                found.visit_file(&action);
+                let [literal] = found.0.as_slice() else {
+                    panic!("unique actual loan constructor");
+                };
                 let target = literal.to_token_stream().to_string();
                 let mut changed = literal.clone();
                 let member = if cut == 8 { "pending" } else { "original" };
-                let fields = changed.fields.iter_mut().filter(|f| matches!(&f.member, syn::Member::Named(n) if n == member)).collect::<Vec<_>>();
+                let fields = changed
+                    .fields
+                    .iter_mut()
+                    .filter(|f| matches!(&f.member, syn::Member::Named(n) if n == member))
+                    .collect::<Vec<_>>();
                 assert_eq!(fields.len(), 1);
                 fields.into_iter().next().unwrap().expr = syn::parse_quote!(&mut unrelated_owner);
                 let whole = action.to_token_stream().to_string();
                 assert_eq!(whole.matches(&target).count(), 1);
-                action = syn::parse_str(&whole.replacen(&target, &changed.to_token_stream().to_string(), 1)).unwrap();
+                action = syn::parse_str(&whole.replacen(
+                    &target,
+                    &changed.to_token_stream().to_string(),
+                    1,
+                ))
+                .unwrap();
             }
             10 | 11 => {
-                let signer = owner.items.iter_mut().filter_map(|item| match item {
-                    syn::Item::Impl(item) if item.self_ty.to_token_stream().to_string() == "EnrolledStorageStage < '_ , '_ >" => Some(item), _ => None,
-                }).flat_map(|item| &mut item.items).find_map(|item| match item {
-                    syn::ImplItem::Fn(item) if item.sig.ident == "sign_backup_controller_offer" => Some(item), _ => None,
-                }).unwrap();
-                if cut == 10 { signer.attrs.push(syn::parse_quote!(#[cfg(target_os = "linux")])); }
-                else { signer.sig.output = syn::parse_quote!(-> NativeAcquisition); }
+                let signer = owner
+                    .items
+                    .iter_mut()
+                    .filter_map(|item| match item {
+                        syn::Item::Impl(item)
+                            if item.self_ty.to_token_stream().to_string()
+                                == "EnrolledStorageStage < '_ , '_ >" =>
+                        {
+                            Some(item)
+                        }
+                        _ => None,
+                    })
+                    .flat_map(|item| &mut item.items)
+                    .find_map(|item| match item {
+                        syn::ImplItem::Fn(item)
+                            if item.sig.ident == "sign_backup_controller_offer" =>
+                        {
+                            Some(item)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                if cut == 10 {
+                    signer
+                        .attrs
+                        .push(syn::parse_quote!(#[cfg(target_os = "linux")]));
+                } else {
+                    signer.sig.output = syn::parse_quote!(-> NativeAcquisition);
+                }
             }
             _ => unreachable!(),
         }
-        assert!(!offer_loan_contract(&action.to_token_stream().to_string(), socket, &owner.to_token_stream().to_string()), "loan cut {cut}");
+        assert!(
+            !offer_loan_contract(
+                &action.to_token_stream().to_string(),
+                socket,
+                &owner.to_token_stream().to_string()
+            ),
+            "loan cut {cut}"
+        );
     }
-    let getter = format!("{common}\nimpl ScheduledBackupOfferLoan<'_> {{ fn original(&mut self) -> &mut crate::security_epoch::native_clock::NativeAcquisition {{ self.original }} }}");
+    let getter = format!(
+        "{common}\nimpl ScheduledBackupOfferLoan<'_> {{ fn original(&mut self) -> &mut crate::security_epoch::native_clock::NativeAcquisition {{ self.original }} }}"
+    );
     assert!(!offer_loan_contract(&getter, socket, storage));
 }
 
@@ -2642,14 +2784,23 @@ fn retained_action_contract(source: &str) -> bool {
             syn::visit::visit_expr_method_call(self, call);
         }
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-            if matches!(&*call.func, syn::Expr::Path(path) if path.path.segments.last().is_some_and(|p| p.ident.to_string().starts_with("finish"))) {
+            if matches!(&*call.func, syn::Expr::Path(path) if path.path.segments.last().is_some_and(|p| p.ident.to_string().starts_with("finish")))
+            {
                 self.0.push("forbidden associated finish".into());
             }
             syn::visit::visit_expr_call(self, call);
         }
     }
     let mut finishes = Finishes(Vec::new());
-    syn::visit::Visit::visit_block(&mut finishes, &outer_selected_method(source, "PendingScheduledBackupAction < 'controller >", "receive").block);
+    syn::visit::Visit::visit_block(
+        &mut finishes,
+        &outer_selected_method(
+            source,
+            "PendingScheduledBackupAction < 'controller >",
+            "receive",
+        )
+        .block,
+    );
     ordered(
         &capture,
         &[
@@ -2699,7 +2850,7 @@ fn retained_action_contract(source: &str) -> bool {
         ]
         .iter()
         .any(|name| receive.contains(name))
-        && finishes.0 == [fragment("pending.finish_checked()") ]
+        && finishes.0 == [fragment("pending.finish_checked()")]
 }
 
 #[test]
@@ -3892,11 +4043,16 @@ fn submit_fixed_receive_frontiers(methods: &[syn::ImplItemFn; 2]) -> bool {
         }
     }
     let mut calls = Calls(0);
-    for method in methods { calls.visit_impl_item_fn(method); }
+    for method in methods {
+        calls.visit_impl_item_fn(method);
+    }
     if calls.0 != 2 {
         return false;
     }
-    for (method, field, buffer) in [(&methods[0], "hello_packet", "hello_bytes"), (&methods[1], "submit_packet", "bytes")] {
+    for (method, field, buffer) in [
+        (&methods[0], "hello_packet", "hello_bytes"),
+        (&methods[1], "submit_packet", "bytes"),
+    ] {
         let expected = fragment(&format!(
             "self.{field} = Some(net::recv_pidfd_packet(&self.connection.as_ref().expect(\"captured actual connection\").socket, &mut [IoSliceMut::new(&mut {buffer})])?);"
         ));
@@ -3929,7 +4085,8 @@ fn submit_fixed_receive_frontiers(methods: &[syn::ImplItemFn; 2]) -> bool {
 #[test]
 fn actual_submit_receives_once_after_wait_and_installs_each_packet_before_decode_or_retry() {
     let source = include_str!("channel/scheduled_backup.rs");
-    let methods = ["prepare_hello", "prepare_submit"].map(|name| outer_selected_method(source, "PendingBackupSubmit", name));
+    let methods = ["prepare_hello", "prepare_submit"]
+        .map(|name| outer_selected_method(source, "PendingBackupSubmit", name));
     assert!(submit_fixed_receive_frontiers(&methods));
     for (index, field) in ["hello_packet", "submit_packet"].into_iter().enumerate() {
         let method = &methods[index];

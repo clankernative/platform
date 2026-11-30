@@ -4,7 +4,8 @@
 
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
-    EnrolledCurrentRequest, EnrolledProcessRoleOwner, EnrolledRoleStage, EnrolledStorageStage, NativeRole,
+    EnrolledCurrentRequest, EnrolledProcessRoleOwner, EnrolledRoleStage, EnrolledStorageStage,
+    NativeRole,
 };
 use anyhow::{Result, ensure};
 use day2_capabilities::security_epoch::AuthorityScope;
@@ -80,7 +81,9 @@ impl ScheduledBackupOfferLoan<'_> {
         }
     }
 
-    pub(in crate::security_epoch::native_enrollment) fn post_actor(&mut self) -> anyhow::Result<()> {
+    pub(in crate::security_epoch::native_enrollment) fn post_actor(
+        &mut self,
+    ) -> anyhow::Result<()> {
         #[cfg(target_os = "linux")]
         {
             self.pending.post_controller_offer_sender(self.original)
@@ -357,16 +360,21 @@ impl<'controller> PendingScheduledBackupAction<'controller> {
                     pending.post_submit_all(&mut stage, &mut self.original)
                 }));
                 if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
-                    pending.refuse(); stage.refuse_serving(); self.original.refuse();
+                    pending.refuse();
+                    stage.refuse_serving();
+                    self.original.refuse();
                 }
-                match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts]) {
+                match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+                    requested, posts,
+                ]) {
                     Err(panic) => std::panic::resume_unwind(panic),
                     Ok(result) => result?,
                 }
                 let submitted = match pending.finish_checked() {
                     Ok(submitted) => submitted,
                     Err(error) => {
-                        stage.refuse_serving(); self.original.refuse();
+                        stage.refuse_serving();
+                        self.original.refuse();
                         return Err(error);
                     }
                 };

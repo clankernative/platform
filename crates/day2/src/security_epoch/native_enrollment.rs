@@ -285,7 +285,6 @@ const _: () = {
     assert_not_impl!(Sync);
     assert_not_impl!(serde::Serialize);
     assert_not_impl!(serde::Deserialize<'static>);
-
 };
 
 /// Closed current-peer request DATA, never storage or serving permission.
