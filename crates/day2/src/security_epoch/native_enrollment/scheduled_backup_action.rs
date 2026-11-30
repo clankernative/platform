@@ -559,7 +559,7 @@ impl<'controller> RetainedScheduledBackupAction<'controller> {
                 let mut stage = Some(
                     self.parent
                         .controller
-                        .borrow_current_request(&mut self.parent.request)?,
+                        .borrow_saved_backup_request(&mut self.parent.request)?,
                 );
                 let current = stage
                     .as_mut()
