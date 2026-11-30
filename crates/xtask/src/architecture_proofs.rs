@@ -36,7 +36,7 @@ use syn::{
 const POLICY: &str = "architecture-proofs.json";
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 // Aggregate Source/retention owners stay individually reviewed; candidate requests remain bounded.
-const MAX_POLICY_PROOFS: usize = 430;
+const MAX_POLICY_PROOFS: usize = 431;
 // The retained stage Source operations remain individually pinned within this finite ceiling.
 const MAX_REVIEWED_METHODS: usize = 38;
 const MAX_CANDIDATE_PROOFS: usize = 128;
@@ -2743,64 +2743,70 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_proof_catalog_has_a_finite_430_entry_budget() -> Result<()> {
+    fn reviewed_proof_catalog_has_a_finite_431_entry_budget() -> Result<()> {
         for count in [
             130, 256, 263, 320, 321, 326, 339, 348, 349, 354, 355, 356, 360, 361, 362, 364, 366,
             367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 382, 384, 385,
-            387, 389, 390, 392, 395, 422, 423, 424, 425, 426, 427, 428, 429, 430,
+            387, 389, 390, 392, 395, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431,
         ] {
             validate_policy(&serde_json::from_value(proof_catalog(count))?)?;
         }
-        for count in [0, 431] {
+        for count in [0, 432] {
             let error = validate_policy(&serde_json::from_value(proof_catalog(count))?)
                 .err()
                 .context("out-of-budget proof catalog admitted")?;
             ensure!(error.to_string() == "proof policy entry budget");
         }
-        let mut duplicate = proof_catalog(430);
-        duplicate["proofs"][429] = duplicate["proofs"][0].clone();
-        ensure!(
-            validate_policy(&serde_json::from_value(duplicate)?)
-                .err()
-                .context("duplicate record beyond the former limit admitted")?
-                .to_string()
-                == "duplicate proof policy entry"
-        );
-        let mut reordered = proof_catalog(430);
-        reordered["proofs"].as_array_mut().unwrap().swap(428, 429);
-        ensure!(
-            validate_policy(&serde_json::from_value(reordered)?)
-                .err()
-                .context("unsorted record beyond the former limit admitted")?
-                .to_string()
-                == "proof entries must be sorted by source and type name"
-        );
+        for count in [430, 431] {
+            let mut duplicate = proof_catalog(count);
+            duplicate["proofs"][count - 1] = duplicate["proofs"][0].clone();
+            ensure!(
+                validate_policy(&serde_json::from_value(duplicate)?)
+                    .err()
+                    .context("duplicate record beyond the former limit admitted")?
+                    .to_string()
+                    == "duplicate proof policy entry"
+            );
+            let mut reordered = proof_catalog(count);
+            reordered["proofs"]
+                .as_array_mut()
+                .unwrap()
+                .swap(count - 2, count - 1);
+            ensure!(
+                validate_policy(&serde_json::from_value(reordered)?)
+                    .err()
+                    .context("unsorted record beyond the former limit admitted")?
+                    .to_string()
+                    == "proof entries must be sorted by source and type name"
+            );
+        }
         Ok(())
     }
 
     #[test]
     fn expanded_catalog_enforces_actual_source_after_the_former_limit() -> Result<()> {
-        let fixture = tempfile::tempdir()?;
-        let root = fixture.path().canonicalize()?;
-        let policy = proof_catalog(430);
-        fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
-        let source =
-            "struct Claim; pub struct Permit { claim: Claim } impl Permit { pub fn send(self) {} }";
-        for entry in policy["proofs"].as_array().unwrap() {
-            let path = root.join(entry["source"].as_str().unwrap());
-            fs::create_dir_all(path.parent().unwrap())?;
-            fs::write(&path, source)?;
+        for count in [430, 431] {
+            let fixture = tempfile::tempdir()?;
+            let root = fixture.path().canonicalize()?;
+            let policy = proof_catalog(count);
+            fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
+            let source = "struct Claim; pub struct Permit { claim: Claim } impl Permit { pub fn send(self) {} }";
+            for entry in policy["proofs"].as_array().unwrap() {
+                let path = root.join(entry["source"].as_str().unwrap());
+                fs::create_dir_all(path.parent().unwrap())?;
+                fs::write(&path, source)?;
+            }
+            check(&root)?;
+            let last = root.join(policy["proofs"][count - 1]["source"].as_str().unwrap());
+            fs::write(
+                &last,
+                format!("{source} impl Permit {{ pub fn raw(&self) {{}} }}"),
+            )?;
+            let error = check(&root)
+                .err()
+                .context("unreviewed API at the actual catalog boundary was not enforced")?;
+            ensure!(format!("{error:#}").contains("unreviewed proof method"));
         }
-        check(&root)?;
-        let last = root.join(policy["proofs"][429]["source"].as_str().unwrap());
-        fs::write(
-            &last,
-            format!("{source} impl Permit {{ pub fn raw(&self) {{}} }}"),
-        )?;
-        let error = check(&root)
-            .err()
-            .context("unreviewed API in the 430th source was not enforced")?;
-        ensure!(format!("{error:#}").contains("unreviewed proof method"));
         Ok(())
     }
 
@@ -2813,7 +2819,7 @@ mod tests {
         let policy: Policy = day2::json::decode_evidence(bytes)?;
         validate_policy(&policy)?;
         ensure!(
-            policy.proofs.len() == 430,
+            policy.proofs.len() == 431,
             "reviewed repository proof count"
         );
         let mut changed: serde_json::Value = day2::json::decode_evidence(bytes)?;

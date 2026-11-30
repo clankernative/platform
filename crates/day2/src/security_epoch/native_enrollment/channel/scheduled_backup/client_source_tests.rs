@@ -577,13 +577,14 @@ fn bounded_offer_receive(source: &str) -> bool {
     let assignments = [
         "self.progress=Progress::OfferAttempted",
         "self.offer_packet=Some(packet)",
-        "self.offer=Some(offer)",
+        "self.offer=Some(backup_handoff::decode_controller_offer_data(&bytes[..count],)?)",
         "self.progress=Progress::OfferReceived",
     ]
     .map(expr);
-    let bytes: syn::Stmt = syn::parse_quote!(let mut bytes = [0_u8; requester::MAX_OFFER_BYTES];);
+    let bytes: syn::Stmt =
+        syn::parse_quote!(let mut bytes = [0_u8; backup_handoff::MAX_CONTROLLER_OFFER_BYTES];);
     let bound: syn::Stmt = syn::parse_quote!(ensure!(self.progress == Progress::HelloSent && self.offer_packet.is_none() && self.offer.is_none(), "backup_client_offer_spent"););
-    let nonce: syn::Stmt = syn::parse_quote!(ensure!(self.requester_nonce.as_ref() == Some(&offer.requester_nonce), "backup_client_offer_nonce_changed"););
+    let nonce: syn::Stmt = syn::parse_quote!(ensure!(self.requester_nonce.as_ref() == Some(&offer.data.offer.requester_nonce), "backup_client_offer_nonce_changed"););
     let body = function.block.to_token_stream().to_string();
     let entry: syn::Stmt = syn::parse_quote!(self.check_window()?;);
     function.sig.inputs.len() == 1
@@ -596,7 +597,7 @@ fn bounded_offer_receive(source: &str) -> bool {
                 "Some",
                 "wait",
                 "Err",
-                "requester :: decode_offer_data",
+                "backup_handoff :: decode_controller_offer_data",
                 "Ok",
             ]
             .contains(&name.as_str())
@@ -624,7 +625,7 @@ fn bounded_offer_receive(source: &str) -> bool {
             == 1
         && e.functions
             .iter()
-            .filter(|name| *name == "requester :: decode_offer_data")
+            .filter(|name| *name == "backup_handoff :: decode_controller_offer_data")
             .count()
             == 1
         && body.matches(&bytes.to_token_stream().to_string()).count() == 1
@@ -645,8 +646,7 @@ fn bounded_offer_receive(source: &str) -> bool {
                 "net::recv_pidfd_packet(socket,&mut [IoSliceMut::new(&mut bytes)])",
                 "self.offer_packet=Some(packet)",
                 "self.check_offer_packet()",
-                "requester::decode_offer_data(&bytes[..count])",
-                "self.offer=Some(offer)",
+                "self.offer=Some(backup_handoff::decode_controller_offer_data(&bytes[..count],)?)",
                 "self.progress=Progress::OfferReceived",
             ],
         )
@@ -662,7 +662,7 @@ fn single_offer_receive(function: &syn::ImplItemFn) -> bool {
             "backup_client_offer_spent"
         );
         self.progress = Progress::OfferAttempted;
-        let mut bytes = [0_u8; requester::MAX_OFFER_BYTES];
+        let mut bytes = [0_u8; backup_handoff::MAX_CONTROLLER_OFFER_BYTES];
         let socket = self
             .socket
             .as_ref()
@@ -677,12 +677,14 @@ fn single_offer_receive(function: &syn::ImplItemFn) -> bool {
             .as_ref()
             .expect("retained Offer packet")
             .bytes;
-        let offer = requester::decode_offer_data(&bytes[..count])?;
+        self.offer = Some(backup_handoff::decode_controller_offer_data(
+            &bytes[..count],
+        )?);
+        let offer = self.offer.as_ref().expect("retained whole offer proof");
         ensure!(
-            self.requester_nonce.as_ref() == Some(&offer.requester_nonce),
+            self.requester_nonce.as_ref() == Some(&offer.data.offer.requester_nonce),
             "backup_client_offer_nonce_changed"
         );
-        self.offer = Some(offer);
         self.progress = Progress::OfferReceived;
         Ok(())
     });
@@ -699,7 +701,7 @@ fn packet_resource_only(source: &str) -> bool {
             "backup_client_packet_owner_changed"
         );
         let packet = self.offer_packet.as_ref().ok_or_else(|| anyhow::anyhow!("backup_client_offer_packet_missing"))?;
-        ensure!(packet.bytes > 0 && packet.bytes <= requester::MAX_OFFER_BYTES, "backup_client_offer_packet_bound");
+        ensure!(packet.bytes > 0 && packet.bytes <= backup_handoff::MAX_CONTROLLER_OFFER_BYTES, "backup_client_offer_packet_bound");
         ensure!(rustix::io::fcntl_getfd(&packet.process)?.contains(rustix::io::FdFlags::CLOEXEC), "backup_client_offer_pidfd_not_cloexec");
         let mut polls = [rustix::event::PollFd::new(&packet.process, PollFlags::IN)];
         ensure!(
@@ -727,7 +729,10 @@ fn actual_received_packet_check_is_zero_time_resource_observation_never_creator_
         ("packet . process", "foreign_packet . process"),
         ("FdFlags :: CLOEXEC", "FdFlags :: empty ()"),
         ("polls [0] . revents () . is_empty ()", "true"),
-        ("packet . bytes <= requester :: MAX_OFFER_BYTES", "true"),
+        (
+            "packet . bytes <= backup_handoff :: MAX_CONTROLLER_OFFER_BYTES",
+            "true",
+        ),
         (
             "Ok (())",
             "ensure!(packet.credentials.user==0,\"not_authentication\"); Ok(())",
@@ -826,12 +831,15 @@ fn actual_offer_receive_is_one_bounded_spent_attempt_not_authority_or_an_owner_g
         ),
         ("Progress :: HelloSent", "Progress :: OfferReceived"),
         ("Progress :: OfferAttempted", "Progress :: HelloSent"),
-        ("requester :: MAX_OFFER_BYTES", "65536"),
+        ("backup_handoff :: MAX_CONTROLLER_OFFER_BYTES", "65536"),
         ("self . offer_packet = Some (packet)", "drop(packet)"),
-        ("requester :: decode_offer_data", "unrelated"),
         (
-            "Some (& offer . requester_nonce)",
-            "Some (& offer . controller_nonce)",
+            "backup_handoff :: decode_controller_offer_data",
+            "unrelated",
+        ),
+        (
+            "Some (& offer . data . offer . requester_nonce)",
+            "Some (& offer . data . offer . controller_nonce)",
         ),
     ] {
         assert_eq!(actual.matches(old).count(), 1);

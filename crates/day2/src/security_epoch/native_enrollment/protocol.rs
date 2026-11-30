@@ -1538,7 +1538,7 @@ mod backup_pre_observation_tests {
         }
         assert!(decode(&encoded).is_err());
         assert!(requester::decode_submit_data(&encoded).is_err());
-        assert!(requester::decode_offer_data(&encoded).is_err());
+        assert!(super::backup_handoff::decode_controller_offer_data(&encoded).is_err());
         for bad in [
             json!({"type":"backup_observe_hello", "binding":value["binding"]}),
             json!({"type":"preobserve_backup_requester_v1"}),

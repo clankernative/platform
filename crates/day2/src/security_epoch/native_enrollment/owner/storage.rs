@@ -1,6 +1,7 @@
 //! Purpose-closed statements from the actual retained key and ORIGINAL stage.
 //! Parsed DATA cannot replace a stage clock, process handle or key owner.
 
+use super::super::scheduled_backup_action::ScheduledBackupOfferLoan;
 use super::EnrolledStorageStage;
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
@@ -24,6 +25,76 @@ fn require_ordinary_storage_body(body: &Body) -> Result<()> {
 }
 
 impl EnrolledStorageStage<'_, '_> {
+    /// Fixed public key-lineage producer on the SAME actual Controller stage
+    /// and accepted Job/original. No key, stage, callback or generic signer is
+    /// lent. Its output remains DATA, not Job recipient/source permission.
+    pub(in crate::security_epoch::native_enrollment) fn sign_backup_controller_offer(
+        &mut self,
+        offer_loan: &mut ScheduledBackupOfferLoan<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            offer_loan.check_storage(self)?;
+            self.stage.require_current_role()?;
+            let scope = self.scheduled_backup_root_selection()?.scope;
+            self.stage.check_for(&scope, NativeRole::EpochController)?;
+            let offer = offer_loan.prepare_data(self.stage)?;
+            let identity = offer_loan.identity_data(self)?;
+            #[cfg(target_os = "linux")]
+            {
+                use super::super::protocol::backup_handoff::{
+                    CONTROLLER_OFFER_PURPOSE, ControllerOfferData, SignedControllerOfferData,
+                };
+                let data = ControllerOfferData {
+                    offer,
+                    certificate: self.stage.owner.certificate.clone(),
+                    controller_admission: self.stage.owner.admission.clone(),
+                };
+                ensure!(
+                    data.certificate == identity.certificate
+                        && data.controller_admission.data.public_key == identity.public_key
+                        && data.controller_admission.data.process == identity.controller
+                        && data.offer.issuer == data.certificate.digest()?
+                        && data.offer.controller
+                            == Digest::of(&(
+                                "day2-scheduled-backup-controller-v1",
+                                &identity.public_key,
+                                &identity.controller,
+                            ))?,
+                    "backup_offer_signer_changed"
+                );
+                let signature = self.stage.owner.key.sign(CONTROLLER_OFFER_PURPOSE, &data)?;
+                offer_loan.retain_data(
+                    SignedControllerOfferData { data, signature },
+                    &self.stage.owner.policy,
+                )
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (offer, identity);
+                anyhow::bail!("native_backup_offer_platform_unsupported");
+            }
+        }));
+        // The actual sender post is independent even if signing errors or
+        // unwinds before the value retainer runs. Preserve the first primary.
+        let actor_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| offer_loan.post_actor()));
+        let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            offer_loan.check_storage(self)
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            actor_post,
+            native_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            offer_loan.refuse();
+            self.stage.refuse_serving();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     /// Fixed scheduled-observer comparison DATA only. This returns no actual
     /// owner, stage, original, private key or descriptor. Absence disables it.
     pub(in crate::security_epoch::native_enrollment) fn backup_observer_identity_data(

@@ -126,13 +126,6 @@ impl SubmitOfferData {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "type", deny_unknown_fields)]
-enum OfferData {
-    #[serde(rename = "offer_backup_v1")]
-    Offer { offer: SubmitOfferData },
-}
-
 pub(in crate::security_epoch) fn encode_hello_data(requester_nonce: Digest) -> Result<Vec<u8>> {
     let bytes = serde_json::to_vec(&HelloData::Hello { requester_nonce })?;
     ensure!(bytes.len() <= MAX_HELLO_BYTES, "backup_hello_bound");
@@ -149,34 +142,6 @@ pub(in crate::security_epoch) fn decode_hello_data(bytes: &[u8]) -> Result<Diges
     );
     let HelloData::Hello { requester_nonce } = packet;
     Ok(requester_nonce)
-}
-
-pub(in crate::security_epoch) fn encode_offer_data(offer: &SubmitOfferData) -> Result<Vec<u8>> {
-    ensure!(
-        offer.requester_nonce != offer.controller_nonce,
-        "backup_offer_reflected_nonce"
-    );
-    let bytes = serde_json::to_vec(&OfferData::Offer {
-        offer: offer.clone(),
-    })?;
-    ensure!(bytes.len() <= MAX_OFFER_BYTES, "backup_offer_bound");
-    Ok(bytes)
-}
-
-pub(in crate::security_epoch) fn decode_offer_data(bytes: &[u8]) -> Result<SubmitOfferData> {
-    ensure!(bytes.len() <= MAX_OFFER_BYTES, "backup_offer_bound");
-    let packet: OfferData =
-        crate::json::decode(bytes).map_err(|_| anyhow::anyhow!("backup_offer_encoding"))?;
-    ensure!(
-        serde_json::to_vec(&packet)? == bytes,
-        "backup_offer_noncanonical"
-    );
-    let OfferData::Offer { offer } = packet;
-    ensure!(
-        offer.requester_nonce != offer.controller_nonce,
-        "backup_offer_reflected_nonce"
-    );
-    Ok(offer)
 }
 
 /// Complete only public candidate DATA. Actual native admission independently
