@@ -16398,6 +16398,60 @@
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+      "type_name": "RetiredBackupAppNative",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/protected_restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "protected_restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/request_frame.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "request_frame"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore_receiver.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore_receiver"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/serving.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "serving"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/storage.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "storage"
+          }
+        }
+      ],
+      "methods": [],
+      "factories": [],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
       "type_name": "RetiredRestoredAppNative",
       "owning_children": [
         {
