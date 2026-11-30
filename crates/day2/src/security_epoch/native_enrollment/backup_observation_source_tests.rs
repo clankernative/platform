@@ -2857,22 +2857,39 @@ fn outer_selected_function(source: &str, name: &str) -> syn::ItemFn {
 }
 
 fn actual_backup_capture_attempt_root(source: &str) -> bool {
-    let wrapper = outer_selected_method(source,
-        "RetainedScheduledBackupAction < 'controller >", "capture_and_handoff");
+    let wrapper = outer_selected_method(
+        source,
+        "RetainedScheduledBackupAction < 'controller >",
+        "capture_and_handoff",
+    );
     let expected: syn::Block = syn::parse_quote!({
-        ScheduledBackupCaptureAttempt { action: self, storage, root, metadata, }.capture_fixed()
+        ScheduledBackupCaptureAttempt {
+            action: self,
+            storage,
+            root,
+            metadata,
+        }
+        .capture_fixed()
     });
-    let cleanup = outer_selected_method(source,
-        "ScheduledBackupCaptureAttempt < '_ , '_ >", "drop");
+    let cleanup =
+        outer_selected_method(source, "ScheduledBackupCaptureAttempt < '_ , '_ >", "drop");
     let negative: syn::Block = syn::parse_quote!({
-        self.action.refuse(); self.storage.refuse(); self.root.refuse();
+        self.action.refuse();
+        self.storage.refuse();
+        self.root.refuse();
     });
     let file = syn::parse_file(source).unwrap();
-    let structures = file.items.iter().filter_map(|item| match item {
-        syn::Item::Struct(item) if item.ident == "ScheduledBackupCaptureAttempt" => Some(item),
-        _ => None,
-    }).collect::<Vec<_>>();
-    let [actual] = structures.as_slice() else { return false; };
+    let structures = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Struct(item) if item.ident == "ScheduledBackupCaptureAttempt" => Some(item),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [actual] = structures.as_slice() else {
+        return false;
+    };
     let shape: syn::ItemStruct = syn::parse_quote! {
         struct ScheduledBackupCaptureAttempt<'controller, 'input> {
             action: RetainedScheduledBackupAction<'controller>,
@@ -2885,11 +2902,19 @@ fn actual_backup_capture_attempt_root(source: &str) -> bool {
     struct Constructors(Vec<syn::ExprStruct>);
     impl<'ast> syn::visit::Visit<'ast> for Constructors {
         fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-            if item.attrs.iter().any(|a| a.meta.to_token_stream().to_string() == "cfg (test)") {return;}
+            if item
+                .attrs
+                .iter()
+                .any(|a| a.meta.to_token_stream().to_string() == "cfg (test)")
+            {
+                return;
+            }
             syn::visit::visit_item_mod(self, item);
         }
         fn visit_expr_struct(&mut self, item: &'ast syn::ExprStruct) {
-            if item.path.is_ident("ScheduledBackupCaptureAttempt") { self.0.push(item.clone()); }
+            if item.path.is_ident("ScheduledBackupCaptureAttempt") {
+                self.0.push(item.clone());
+            }
             syn::visit::visit_expr_struct(self, item);
         }
     }
@@ -2898,7 +2923,8 @@ fn actual_backup_capture_attempt_root(source: &str) -> bool {
     wrapper.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
         && actual.fields.to_token_stream().to_string() == shape.fields.to_token_stream().to_string()
         && matches!(actual.vis, syn::Visibility::Inherited)
-        && actual.generics.to_token_stream().to_string() == shape.generics.to_token_stream().to_string()
+        && actual.generics.to_token_stream().to_string()
+            == shape.generics.to_token_stream().to_string()
         && constructors.0.len() == 1
         && cleanup.block.to_token_stream().to_string() == negative.to_token_stream().to_string()
 }
@@ -2913,29 +2939,63 @@ fn actual_whole_backup_attempt_keeps_independent_negative_duty_after_any_child_r
         ("root,", "root: other,"),
         ("metadata,", "metadata: other,"),
     ] {
-        let changed = outer_mutate_method(source,
-            "RetainedScheduledBackupAction < 'controller >", "capture_and_handoff",from,to);
-        assert!(!actual_backup_capture_attempt_root(&changed), "wrapper {from}");
+        let changed = outer_mutate_method(
+            source,
+            "RetainedScheduledBackupAction < 'controller >",
+            "capture_and_handoff",
+            from,
+            to,
+        );
+        assert!(
+            !actual_backup_capture_attempt_root(&changed),
+            "wrapper {from}"
+        );
     }
-    let mut wrapper = outer_selected_method(source,
-        "RetainedScheduledBackupAction < 'controller >", "capture_and_handoff");
+    let mut wrapper = outer_selected_method(
+        source,
+        "RetainedScheduledBackupAction < 'controller >",
+        "capture_and_handoff",
+    );
     let before = wrapper.to_token_stream().to_string();
-    let normalized = syn::parse_file(source).unwrap().to_token_stream().to_string();
-    assert_eq!(normalized.matches(&before).count(),1);
-    wrapper.block.stmts.insert(0, syn::parse_quote!(effect_or_wait()?;));
-    assert!(!actual_backup_capture_attempt_root(&normalized.replacen(&before,&wrapper.to_token_stream().to_string(),1)));
+    let normalized = syn::parse_file(source)
+        .unwrap()
+        .to_token_stream()
+        .to_string();
+    assert_eq!(normalized.matches(&before).count(), 1);
+    wrapper
+        .block
+        .stmts
+        .insert(0, syn::parse_quote!(effect_or_wait()?;));
+    assert!(!actual_backup_capture_attempt_root(&normalized.replacen(
+        &before,
+        &wrapper.to_token_stream().to_string(),
+        1
+    )));
     for (from, to) in [
         ("self.action.refuse();", ""),
         ("self.storage.refuse();", ""),
         ("self.root.refuse();", ""),
-        ("self.action.refuse();", "if !self.action.parent.retired { self.action.refuse(); }"),
-        ("self.action.refuse();", "if self.action.parent.retired { return; } self.action.refuse();"),
+        (
+            "self.action.refuse();",
+            "if !self.action.parent.retired { self.action.refuse(); }",
+        ),
+        (
+            "self.action.refuse();",
+            "if self.action.parent.retired { return; } self.action.refuse();",
+        ),
     ] {
-        let changed = outer_mutate_method(source,
-            "ScheduledBackupCaptureAttempt < '_ , '_ >", "drop",from,to);
+        let changed = outer_mutate_method(
+            source,
+            "ScheduledBackupCaptureAttempt < '_ , '_ >",
+            "drop",
+            from,
+            to,
+        );
         assert!(!actual_backup_capture_attempt_root(&changed), "drop {to}");
     }
-    let extra = format!("{source} fn forged() {{ ScheduledBackupCaptureAttempt {{ action: other, storage: other, root: other, metadata: other }}; }}");
+    let extra = format!(
+        "{source} fn forged() {{ ScheduledBackupCaptureAttempt {{ action: other, storage: other, root: other, metadata: other }}; }}"
+    );
     assert!(!actual_backup_capture_attempt_root(&extra));
 }
 
@@ -2966,7 +3026,8 @@ fn actual_backup_handoff_saved_entry(source: &str) -> bool {
     let expected: syn::Block = syn::parse_quote!({
         self.action.parent.check()?;
         let mut stage = Some(
-            self.action.parent
+            self.action
+                .parent
                 .controller
                 .borrow_saved_backup_request(&mut self.action.parent.request)?,
         );

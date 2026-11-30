@@ -1866,11 +1866,7 @@ mod tests {
         ) {
             return false;
         }
-        let capture_method = owned_method(
-            action,
-            "ScheduledBackupCaptureAttempt",
-            "capture_fixed",
-        );
+        let capture_method = owned_method(action, "ScheduledBackupCaptureAttempt", "capture_fixed");
         let Some(linux) =
             crate::security_epoch::native_enrollment::linux_source_body(&capture_method)
         else {
@@ -1997,13 +1993,9 @@ mod tests {
                 &bootstrap
             ));
         }
-        let actual = owned_method(
-            &action,
-            "ScheduledBackupCaptureAttempt",
-            "capture_fixed",
-        )
-        .to_token_stream()
-        .to_string();
+        let actual = owned_method(&action, "ScheduledBackupCaptureAttempt", "capture_fixed")
+            .to_token_stream()
+            .to_string();
         assert_eq!(action.matches(&actual).count(), 1);
         let before = "let checked";
         assert_eq!(actual.matches(before).count(), 1);
