@@ -2768,7 +2768,10 @@ mod tests {
                     == "duplicate proof policy entry"
             );
             let mut reordered = proof_catalog(count);
-            reordered["proofs"].as_array_mut().unwrap().swap(count - 2, count - 1);
+            reordered["proofs"]
+                .as_array_mut()
+                .unwrap()
+                .swap(count - 2, count - 1);
             ensure!(
                 validate_policy(&serde_json::from_value(reordered)?)
                     .err()
@@ -2787,8 +2790,7 @@ mod tests {
             let root = fixture.path().canonicalize()?;
             let policy = proof_catalog(count);
             fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
-            let source =
-                "struct Claim; pub struct Permit { claim: Claim } impl Permit { pub fn send(self) {} }";
+            let source = "struct Claim; pub struct Permit { claim: Claim } impl Permit { pub fn send(self) {} }";
             for entry in policy["proofs"].as_array().unwrap() {
                 let path = root.join(entry["source"].as_str().unwrap());
                 fs::create_dir_all(path.parent().unwrap())?;
