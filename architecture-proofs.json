@@ -169,6 +169,11 @@
       "registration": null
     },
     {
+      "source": "crates/day2/src/security_epoch/native_enrollment/channel.rs",
+      "scope": "const",
+      "fingerprint": "sha256:b884df1be3c0925f96bcf8937bb6e49ec8fc2f043be81615ea2c04ee2458411e"
+    },
+    {
       "source": "crates/day2/src/security_epoch/native_enrollment/channel/protected_restore.rs",
       "scope": "const",
       "fingerprint": "sha256:9f534c41b9595a429c44f36c5fd5de9d675fb842a8f6f606372e6e7b361a82ed",
@@ -188,7 +193,7 @@
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
       "scope": "const",
-      "fingerprint": "sha256:98f0888c9dfd637a9ff3397d608d8bc36653169d6c52160c9647cfa845711ab5",
+      "fingerprint": "sha256:e47446166ed926fa0fc01a58126934306e2fcf96620b52105a6aa32b14b04b43",
       "registration": null
     },
     {
@@ -251,7 +256,7 @@
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/storage_peer/continuation.rs",
       "scope": "const",
-      "fingerprint": "sha256:4dedb6053fa4e7f5a09583bc8096483b6355ef6b0491407e179e44445e6363c8",
+      "fingerprint": "sha256:4896625c01ac393b3986c3625c97807fdc61cd9e56ba5493645bb7b7e330cd2d",
       "registration": null
     },
     {
@@ -8645,7 +8650,9 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
-        "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn finish_counter (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn refuse (& mut self)"
       ],
       "factories": [
         {
@@ -8657,6 +8664,14 @@
         {
           "owner": "AppBackupSourceObservation < '_ , '_ >",
           "signature": "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupSourceObservation < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn finish_counter (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupSourceObservation < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn refuse (& mut self)"
         }
       ],
       "owning_children": [],
@@ -8669,6 +8684,7 @@
       "consuming_methods": [],
       "methods": [
         "fn await_source_closed (& mut self) -> Result < () >",
+        "fn await_source_stopped (& mut self) -> Result < () >",
         "fn check (& mut self) -> Result < () >",
         "fn refuse (& mut self)"
       ],
@@ -8682,6 +8698,10 @@
         {
           "owner": "AppBackupSourcePhase < '_ , '_ , '_ , '_ , '_ , '_ >",
           "signature": "fn await_source_closed (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupSourcePhase < '_ , '_ , '_ , '_ , '_ , '_ >",
+          "signature": "fn await_source_stopped (& mut self) -> Result < () >"
         },
         {
           "owner": "AppBackupSourcePhase < '_ , '_ , '_ , '_ , '_ , '_ >",
@@ -10586,6 +10606,58 @@
       "consuming_methods": []
     },
     {
+      "source": "crates/day2/src/security_epoch/native_enrollment/channel.rs",
+      "type_name": "FrozenBackupAppDisposedPacket",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/protected_restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel.rs",
+            "module": "protected_restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel.rs",
+            "module": "scheduled_backup"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup/client.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
+            "module": "client"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/serving.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel.rs",
+            "module": "serving"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/storage.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel.rs",
+            "module": "storage"
+          }
+        }
+      ],
+      "methods": [],
+      "factories": [
+        {
+          "owner": "Channel",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn freeze_backup_app_disposed (& mut self , message : & Message , stage : & mut EnrolledRoleStage < '_ > , acquisition : & mut NativeAcquisition) -> Result < FrozenBackupAppDisposedPacket >"
+        }
+      ],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
+    },
+    {
       "source": "crates/day2/src/security_epoch/native_enrollment/channel/protected_restore.rs",
       "type_name": "ProtectedRestoreSocketListener",
       "kind": "private_material",
@@ -12252,7 +12324,7 @@
         "fn require_role_data (& mut self , scope : & AuthorityScope , role : NativeRole) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn require_scheduled_backup_pending_data (& mut self , pending : & super :: ScheduledBackupPendingData , envelope : [u8 ; day2_completion_page :: FRAME_BYTES]) -> Result < () >",
         "fn require_selection_data (& mut self , policy : & day2_capabilities :: security_epoch :: bootstrap :: InitialBootstrapPolicy , store : & day2_capabilities :: security_epoch :: EpochStore , role : NativeRole) -> Result < () >",
-        "pub (in crate :: security_epoch) fn retire_backup_app_native (self) -> Result < RetiredBackupAppNative < 'role > >",
+        "pub (in crate :: security_epoch) fn retire_backup_app_native < 'retired > (& 'retired mut self) -> Result < RetiredBackupAppNative < 'retired , 'role > >",
         "pub (in crate :: security_epoch) fn retire_controller_native (self) -> Result < RetainedControllerNative < 'role > >",
         "pub (in crate :: security_epoch :: native_enrollment) fn serving_peer_code (& mut self) -> Result < Digest >",
         "pub (in crate :: security_epoch :: native_enrollment) fn serving_peer_role (& mut self) -> Result < NativeRole >",
@@ -12496,7 +12568,7 @@
         },
         {
           "owner": "EnrolledRoleStage < 'role >",
-          "signature": "pub (in crate :: security_epoch) fn retire_backup_app_native (self) -> Result < RetiredBackupAppNative < 'role > >"
+          "signature": "pub (in crate :: security_epoch) fn retire_backup_app_native < 'retired > (& 'retired mut self) -> Result < RetiredBackupAppNative < 'retired , 'role > >"
         },
         {
           "owner": "EnrolledRoleStage < 'role >",
@@ -12573,6 +12645,7 @@
         "fn require_storage_peer_purpose (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch) fn scheduled_backup_operation_selection_data (& mut self) -> Result < Option < (day2_capabilities :: security_epoch :: AuthorityScope , String) > >",
         "pub (in crate :: security_epoch) fn scheduled_backup_root_selection (& mut self) -> Result < crate :: security_epoch :: scheduled_backup :: requester :: RequesterPolicy >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn sign_backup_app_disposed (& mut self , signing : & mut super :: super :: storage_peer :: AppDisposedSigningLoan < '_ >) -> Result < Message >",
         "pub (in crate :: security_epoch :: native_enrollment) fn sign_backup_controller_offer (& mut self , offer_loan : & mut ScheduledBackupOfferLoan < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn sign_backup_observer_bind (& mut self , expected : & BackupObserverIdentityData , intent : & [u8] , nonces : (& Digest , & Digest) , original : & mut NativeAcquisition) -> Result < String >",
         "pub (in crate :: security_epoch :: native_enrollment) fn sign_backup_source_closed (& mut self , closing : & mut crate :: security_epoch :: native_backup :: SourceCloseSigningLoan < '_ > , exchange : & Digest) -> Result < Message >",
@@ -12652,6 +12725,10 @@
         {
           "owner": "EnrolledStorageStage < '_ , '_ >",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check_storage_controller_statement (& mut self , statement : & StageStatement , kernel_process : u32 , acquisition : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "EnrolledStorageStage < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn sign_backup_app_disposed (& mut self , signing : & mut super :: super :: storage_peer :: AppDisposedSigningLoan < '_ >) -> Result < Message >"
         },
         {
           "owner": "EnrolledStorageStage < '_ , '_ >",
@@ -16512,14 +16589,14 @@
       "factories": [
         {
           "owner": "EnrolledRoleStage < 'role >",
-          "signature": "pub (in crate :: security_epoch) fn retire_backup_app_native (self) -> Result < RetiredBackupAppNative < 'role > >"
+          "signature": "pub (in crate :: security_epoch) fn retire_backup_app_native < 'retired > (& 'retired mut self) -> Result < RetiredBackupAppNative < 'retired , 'role > >"
         }
       ],
       "material_uses": [],
       "proof_uses": [],
       "kind": "private_material",
       "consuming_methods": [],
-      "destructor": "sha256:d41e4539d814541f32fd360c70538707523599084a45f6ca1e2021e69ef9655a"
+      "destructor": "sha256:aac735654aea0ff406c7f95d648a82684b15bc140c61a0c48bac6642d68124c6"
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
@@ -23059,6 +23136,44 @@
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/storage_peer/continuation.rs",
+      "type_name": "AppDisposedSigningLoan",
+      "owning_children": [],
+      "methods": [
+        "pub (in crate :: security_epoch :: native_enrollment) fn begin_signing (& mut self) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn prepare_data (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < (Digest , Digest , Digest) >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)"
+      ],
+      "factories": [
+        {
+          "owner": "CurrentStoragePeerPhase < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn freeze_backup_app_disposed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < FrozenBackupAppDisposed >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "AppDisposedSigningLoan < '_ >",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn begin_signing (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "AppDisposedSigningLoan < '_ >",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "AppDisposedSigningLoan < '_ >",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn prepare_data (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < (Digest , Digest , Digest) >"
+        },
+        {
+          "owner": "AppDisposedSigningLoan < '_ >",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)"
+        }
+      ],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/storage_peer/continuation.rs",
       "type_name": "AppHolderPeerContinuity",
       "owning_children": [],
       "methods": [
@@ -23251,6 +23366,7 @@
         "pub (crate) fn await_acknowledgement (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn await_admin_result (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < super :: super :: AdminPeerResult >",
         "pub (in crate :: security_epoch) fn await_backup_source_closed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn await_backup_source_stopped (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (crate) fn await_known (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (crate) fn await_release (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn await_restore_fence (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData) -> Result < crate :: security_epoch :: firestore :: ReservationConfirmation >",
@@ -23266,6 +23382,7 @@
         "fn finish_owner (mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < PeerPhaseOwner < 'peer > >",
         "pub (in crate :: security_epoch) fn finish_restore_stopped (mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn finish_restored (mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < RestoredPeerConnection < 'peer > >",
+        "pub (in crate :: security_epoch) fn freeze_backup_app_disposed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < FrozenBackupAppDisposed >",
         "pub (in crate :: security_epoch) fn freeze_restore_issuer (& mut self , stage : & mut EnrolledRoleStage < '_ > , stop : & crate :: security_epoch :: kernel :: restore :: StopSelection) -> Result < super :: super :: FrozenRoleIssuer >",
         "pub (crate) fn refuse (& mut self)",
         "pub (crate) fn release_known (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
@@ -23411,6 +23528,10 @@
         },
         {
           "owner": "CurrentStoragePeerPhase < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn await_backup_source_stopped (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "CurrentStoragePeerPhase < '_ >",
           "signature": "pub (in crate :: security_epoch) fn await_restore_fence (& mut self , stage : & mut EnrolledRoleStage < '_ > , data : & super :: super :: AuthorityStopData) -> Result < crate :: security_epoch :: firestore :: ReservationConfirmation >"
         },
         {
@@ -23432,6 +23553,10 @@
         {
           "owner": "CurrentStoragePeerPhase < '_ >",
           "signature": "pub (in crate :: security_epoch) fn finish_restore_stopped (mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "CurrentStoragePeerPhase < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn freeze_backup_app_disposed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < FrozenBackupAppDisposed >"
         },
         {
           "owner": "CurrentStoragePeerPhase < '_ >",
@@ -23459,6 +23584,22 @@
       "consuming_methods": [
         "finish_checked"
       ]
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/storage_peer/continuation.rs",
+      "type_name": "FrozenBackupAppDisposed",
+      "owning_children": [],
+      "methods": [],
+      "factories": [
+        {
+          "owner": "CurrentStoragePeerPhase < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn freeze_backup_app_disposed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < FrozenBackupAppDisposed >"
+        }
+      ],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/storage_peer/continuation.rs",
@@ -26443,6 +26584,7 @@
       "consuming_methods": [],
       "methods": [
         "pub (in crate :: security_epoch) fn await_source_closed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn await_source_stopped (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn refuse (& mut self)"
       ],
@@ -26456,6 +26598,10 @@
         {
           "owner": "AppBackupPhysical < '_ , '_ >",
           "signature": "pub (in crate :: security_epoch) fn await_source_closed (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
+        },
+        {
+          "owner": "AppBackupPhysical < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn await_source_stopped (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> Result < () >"
         },
         {
           "owner": "AppBackupPhysical < '_ , '_ >",
