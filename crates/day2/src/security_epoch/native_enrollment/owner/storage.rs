@@ -2,6 +2,7 @@
 //! Parsed DATA cannot replace a stage clock, process handle or key owner.
 
 use super::EnrolledStorageStage;
+use super::super::ScheduledBackupOfferLoan;
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
     NativeRole,
@@ -27,22 +28,22 @@ impl EnrolledStorageStage<'_, '_> {
     /// Fixed public key-lineage producer on the SAME actual Controller stage
     /// and accepted Job/original. No key, stage, callback or generic signer is
     /// lent. Its output remains DATA, not Job recipient/source permission.
-    #[cfg(target_os = "linux")]
     pub(in crate::security_epoch::native_enrollment) fn sign_backup_controller_offer(
         &mut self,
-        pending: &mut super::super::channel::PendingBackupSubmit,
-        original: &mut NativeAcquisition,
+        offer_loan: &mut ScheduledBackupOfferLoan<'_>,
     ) -> Result<()> {
-        use super::super::protocol::backup_handoff::{
-            CONTROLLER_OFFER_PURPOSE, ControllerOfferData, SignedControllerOfferData,
-        };
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
-            self.check_storage_acquisition(original)?;
+            self.check_storage_acquisition(offer_loan.original)?;
             self.stage.require_current_role()?;
             let scope = self.scheduled_backup_root_selection()?.scope;
             self.stage.check_for(&scope, NativeRole::EpochController)?;
-            let offer = pending.prepare_controller_offer_data(self.stage, original)?;
-            let identity = self.backup_observer_identity_data(original)?;
+            let offer = offer_loan.prepare_data(self.stage)?;
+            let identity = self.backup_observer_identity_data(offer_loan.original)?;
+            #[cfg(target_os = "linux")]
+            {
+                use super::super::protocol::backup_handoff::{
+                    CONTROLLER_OFFER_PURPOSE, ControllerOfferData, SignedControllerOfferData,
+                };
             let data = ControllerOfferData {
                 offer,
                 certificate: self.stage.owner.certificate.clone(),
@@ -62,27 +63,32 @@ impl EnrolledStorageStage<'_, '_> {
                 "backup_offer_signer_changed"
             );
             let signature = self.stage.owner.key.sign(CONTROLLER_OFFER_PURPOSE, &data)?;
-            pending.retain_controller_offer_data(
+            offer_loan.retain_data(
                 SignedControllerOfferData { data, signature },
                 &self.stage.owner.policy,
             )
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (offer, identity);
+                anyhow::bail!("native_backup_offer_platform_unsupported");
+            }
         }));
         // The actual sender post is independent even if signing errors or
         // unwinds before the value retainer runs. Preserve the first primary.
         let actor_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.post_controller_offer_sender(original)
+            offer_loan.post_actor()
         }));
         let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.check_storage_acquisition(original)
+            self.check_storage_acquisition(offer_loan.original)
         }));
         let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
             actor_post,
             native_post,
         ]);
         if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
-            pending.refuse();
+            offer_loan.refuse();
             self.stage.refuse_serving();
-            original.refuse();
         }
         match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts]) {
             Err(panic) => std::panic::resume_unwind(panic),

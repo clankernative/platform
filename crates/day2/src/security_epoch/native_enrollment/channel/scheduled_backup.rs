@@ -523,9 +523,14 @@ impl PendingBackupSubmit {
             (requester_nonce, controller_nonce),
             domain,
         )?);
-        stage
-            .storage()?
-            .sign_backup_controller_offer(self, original)?;
+        {
+            let mut offer = super::super::ScheduledBackupOfferLoan {
+                pending: &mut *self,
+                original: &mut *original,
+                local: std::marker::PhantomData,
+            };
+            stage.storage()?.sign_backup_controller_offer(&mut offer)?;
+        }
         let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
             self.post_original(original)?;
             self.post_resources()?;
