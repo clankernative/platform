@@ -169,7 +169,7 @@ fn actual_foreign_packet(original: &mut NativeAcquisition) -> (ChildGuard, Recei
     crate::security_epoch::native_enrollment::channel::configure(&receiver).unwrap();
     // Stdio's owned socket handoff needs no raw-FD reconstruction or cleared
     // CLOEXEC interval. No credential or environment is passed to the child.
-    let child=ChildGuard(Command::new(std::env::current_exe().unwrap())
+    let child=ChildGuard(Command::new(std::env::current_exe().unwrap()).env_clear()
         .args(["--exact","security_epoch::native_enrollment::issuer_peer::tests::borrowed_actor_child_sender",
             "--ignored","--nocapture","--test-threads=1"])
         .stdin(Stdio::from(sender)).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
@@ -227,6 +227,7 @@ fn actual_borrowed_actor_refusal_cuts_keep_every_packet_and_cannot_recover() {
         // particular the actual CLOEXEC mutation cannot leak to another test's
         // concurrent process spawn in the outer parallel test harness.
         let output = Command::new(std::env::current_exe().unwrap())
+            .env_clear()
             .env(MARKER, CASE)
             .args(["--exact", CASE, "--nocapture", "--test-threads=1"])
             .stdin(Stdio::null())
