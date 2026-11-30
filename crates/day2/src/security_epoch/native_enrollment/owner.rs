@@ -1,7 +1,10 @@
 //! Stable native executor ownership. Nothing here adopts a parsed certificate as
 //! authority, moves a role between threads, or renews a failed original.
 
-use crate::oauth::native_management::AppBackupExclusion;
+use crate::oauth::native_management::{AppBackupExclusion, AppBackupTerminalSlot};
+use crate::security_epoch::bootstrap::AppBackupSourceObservation;
+use crate::security_epoch::storage_authority::AppBackupPhysicalTail;
+use super::storage_peer::FrozenBackupAppDisposed;
 use crate::deployment::{NativeRestoredHostInputs, RestoredHostInstallation};
 use crate::oauth::native_management::{
     NativeConsumerAffinity, NativeConsumerContext, NativeRequestFinalContext,
@@ -3007,7 +3010,7 @@ impl Drop for AppBackupSourceAttempt<'_, '_> {
 
 pub(crate) struct AppBackupTerminalCommit<'commit, 'ledger, 'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier> {
     terminal: &'commit mut AppBackupTerminal<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>,
-    slot: crate::oauth::native_management::AppBackupTerminalSlot<'ledger>,
+    slot: AppBackupTerminalSlot<'ledger>,
 }
 
 impl<'commit, 'ledger, 'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>
@@ -3016,7 +3019,7 @@ impl<'commit, 'ledger, 'terminal, 'storage, 'counter, 'parents, 'stage, 'role, '
     /// Neither component is a DTO or available through a getter/factory.
     pub(crate) fn capture(
         terminal: &'commit mut AppBackupTerminal<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>,
-        slot: crate::oauth::native_management::AppBackupTerminalSlot<'ledger>,
+        slot: AppBackupTerminalSlot<'ledger>,
     ) -> Self { Self { terminal, slot } }
 
     /// One consuming operation selects ONLY its own retained root and slot.
@@ -3038,12 +3041,12 @@ impl<'commit, 'ledger, 'terminal, 'storage, 'counter, 'parents, 'stage, 'role, '
 /// its infallible disposition are both complete. No caller can supply a Sent
 /// marker, stage, packet or completion bit to the final entry.
 pub(crate) struct AppBackupTerminal<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier> {
-    physical: crate::security_epoch::storage_authority::AppBackupPhysicalTail<'terminal, 'storage>,
-    observation: crate::security_epoch::bootstrap::AppBackupSourceObservation<'counter, 'parents>,
+    physical: AppBackupPhysicalTail<'terminal, 'storage>,
+    observation: AppBackupSourceObservation<'counter, 'parents>,
     stage: Option<&'stage mut EnrolledRoleStage<'role>>,
     retired: Option<RetiredBackupAppNative<'stage, 'role>>,
-    frozen: Option<super::storage_peer::FrozenBackupAppDisposed>,
-    carrier: Option<crate::security_epoch::native_enrollment::AppBackupCarrierTail<'carrier>>,
+    frozen: Option<FrozenBackupAppDisposed>,
+    carrier: Option<AppBackupCarrierTail<'carrier>>,
     source_completed: &'terminal mut bool,
     app_valid: &'terminal mut bool,
     counter_finished: bool,
@@ -3056,10 +3059,10 @@ impl<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>
     /// Called only by the physical owner's fixed consuming operation, with its
     /// own disjoint fields and the same source phase's retained parent loans.
     pub(in crate::security_epoch) fn capture(
-        physical: crate::security_epoch::storage_authority::AppBackupPhysicalTail<'terminal, 'storage>,
-        observation: crate::security_epoch::bootstrap::AppBackupSourceObservation<'counter, 'parents>,
+        physical: AppBackupPhysicalTail<'terminal, 'storage>,
+        observation: AppBackupSourceObservation<'counter, 'parents>,
         stage: &'stage mut EnrolledRoleStage<'role>,
-        carrier: crate::security_epoch::native_enrollment::AppBackupCarrierTail<'carrier>,
+        carrier: AppBackupCarrierTail<'carrier>,
         source_completed: &'terminal mut bool,
         app_valid: &'terminal mut bool,
     ) -> Self {
