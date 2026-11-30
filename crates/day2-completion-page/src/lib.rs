@@ -155,7 +155,7 @@ mod linux;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
 pub use linux::{
     FailedPublication, FreshPage, LocalRefusalData, PendingPublication, Publication, PublishedData,
-    ReadyPublication, ReceivedData, validate_received_data,
+    ReadyPublication, ReceivedData,
 };
 
 // The explicit Bazel kernel target disables libtest. Its fixed main cannot
@@ -277,8 +277,249 @@ mod tests {
                     "PublishedData",
                     "ReadyPublication",
                     "ReceivedData",
-                    "validate_received_data",
                 ]
+    }
+
+    fn received_custody_shape(file: &syn::File) -> bool {
+        fn ident(expr: &syn::Expr, name: &str) -> bool {
+            matches!(expr, syn::Expr::Path(p) if p.qself.is_none() && p.path.is_ident(name))
+        }
+        fn path(expr: &syn::Expr, names: &[&str]) -> bool {
+            matches!(expr, syn::Expr::Path(p) if p.qself.is_none()
+                && p.path.segments.iter().map(|s| s.ident.to_string()).eq(names.iter().map(|s| s.to_string())))
+        }
+        fn field(expr: &syn::Expr, name: &str) -> bool {
+            matches!(expr, syn::Expr::Field(f) if ident(&f.base, "self")
+                && matches!(&f.member, syn::Member::Named(n) if n == name))
+        }
+        fn call<'a>(expr: &'a syn::Expr, names: &[&str]) -> Option<&'a syn::ExprCall> {
+            match expr {
+                syn::Expr::Call(c) if path(&c.func, names) => Some(c),
+                _ => None,
+            }
+        }
+        fn local<'a>(stmt: &'a syn::Stmt, name: &str) -> Option<&'a syn::Expr> {
+            let syn::Stmt::Local(l) = stmt else {
+                return None;
+            };
+            if !matches!(&l.pat, syn::Pat::Ident(p) if p.ident == name) {
+                return None;
+            }
+            let init = l.init.as_ref()?;
+            init.diverge.is_none().then_some(&*init.expr)
+        }
+        fn phase_call(expr: &syn::Expr, method: &str, value: &str) -> bool {
+            matches!(expr, syn::Expr::MethodCall(c) if c.method == method
+                && field(&c.receiver, "phase") && c.args.len() == 1
+                && path(&c.args[0], &["ReceivedPhase", value]))
+        }
+        fn self_call(expr: &syn::Expr, name: &str) -> bool {
+            matches!(expr, syn::Expr::MethodCall(c) if c.method == name
+                && ident(&c.receiver, "self") && c.args.is_empty())
+        }
+        fn tried_self(stmt: &syn::Stmt, name: &str) -> bool {
+            matches!(stmt, syn::Stmt::Expr(syn::Expr::Try(t), Some(_)) if self_call(&t.expr, name))
+        }
+        fn ok(stmt: &syn::Stmt, name: Option<&str>) -> bool {
+            let syn::Stmt::Expr(expr, None) = stmt else {
+                return false;
+            };
+            let Some(c) = call(expr, &["Ok"]) else {
+                return false;
+            };
+            c.args.len() == 1
+                && match name {
+                    Some(name) => ident(&c.args[0], name),
+                    None => matches!(&c.args[0], syn::Expr::Tuple(t) if t.elems.is_empty()),
+                }
+        }
+        fn rejection(stmt: &syn::Stmt, expected: &str) -> bool {
+            let syn::Stmt::Expr(syn::Expr::If(branch), _) = stmt else {
+                return false;
+            };
+            let syn::Expr::Binary(cond) = &*branch.cond else {
+                return false;
+            };
+            if branch.else_branch.is_some()
+                || !matches!(cond.op, syn::BinOp::Ne(_))
+                || !ident(&cond.left, "previous")
+                || !path(&cond.right, &["ReceivedPhase", expected])
+            {
+                return false;
+            }
+            let [syn::Stmt::Expr(syn::Expr::Return(ret), Some(_))] =
+                branch.then_branch.stmts.as_slice()
+            else {
+                return false;
+            };
+            let Some(value) = &ret.expr else {
+                return false;
+            };
+            let Some(err) = call(value, &["Err"]) else {
+                return false;
+            };
+            if err.args.len() != 1 {
+                return false;
+            }
+            let Some(invalid) = call(&err.args[0], &["Error", "invalid"]) else {
+                return false;
+            };
+            invalid.args.len() == 1 && path(&invalid.args[0], &["FailureKind", "State"])
+        }
+        let methods = file.items.iter().filter_map(|item| match item {
+            syn::Item::Impl(item) if item.trait_.is_none()
+                && matches!(&*item.self_ty, syn::Type::Path(p) if p.path.is_ident("ReceivedData")) => Some(item),
+            _ => None,
+        }).flat_map(|item| &item.items).filter_map(|item| match item {
+            syn::ImplItem::Fn(f) => Some((f.sig.ident.to_string(), f)),
+            _ => None,
+        }).collect::<std::collections::BTreeMap<_, _>>();
+        let (Some(capture), Some(begin), Some(validate), Some(state)) = (
+            methods.get("capture_data"),
+            methods.get("begin_validation"),
+            methods.get("validate_data"),
+            methods.get("state_data"),
+        ) else {
+            return false;
+        };
+        let [syn::Stmt::Expr(syn::Expr::Struct(value), None)] = capture.block.stmts.as_slice()
+        else {
+            return false;
+        };
+        if !value.path.is_ident("Self") || value.rest.is_some() || value.fields.len() != 2 {
+            return false;
+        }
+        let fields = value.fields.iter().collect::<Vec<_>>();
+        if !matches!(&fields[0].member, syn::Member::Named(n) if n == "descriptor")
+            || !ident(&fields[0].expr, "descriptor")
+            || !matches!(&fields[1].member, syn::Member::Named(n) if n == "phase")
+        {
+            return false;
+        }
+        let Some(cell) = call(&fields[1].expr, &["std", "cell", "Cell", "new"]) else {
+            return false;
+        };
+        if cell.args.len() != 1 || !path(&cell.args[0], &["ReceivedPhase", "Unvalidated"]) {
+            return false;
+        }
+        let [spend, reject, success] = begin.block.stmts.as_slice() else {
+            return false;
+        };
+        if !local(spend, "previous").is_some_and(|e| phase_call(e, "replace", "Refused"))
+            || !rejection(reject, "Unvalidated")
+            || !ok(success, None)
+        {
+            return false;
+        }
+        let statements = &validate.block.stmts;
+        if statements.len() < 5 || !tried_self(&statements[0], "begin_validation") {
+            return false;
+        }
+        let syn::Stmt::Local(opened) = &statements[1] else {
+            return false;
+        };
+        if !matches!(&opened.pat, syn::Pat::Tuple(t) if t.elems.len() == 2
+            && matches!(&t.elems[0], syn::Pat::Ident(p) if p.ident == "dev")
+            && matches!(&t.elems[1], syn::Pat::Ident(p) if p.ident == "ino"))
+        {
+            return false;
+        }
+        let Some(init) = &opened.init else {
+            return false;
+        };
+        let syn::Expr::Try(tried) = &*init.expr else {
+            return false;
+        };
+        let Some(check) = call(&tried.expr, &["file_check"]) else {
+            return false;
+        };
+        if check.args.len() != 1
+            || !matches!(&check.args[0], syn::Expr::MethodCall(c)
+            if c.method == "as_fd" && field(&c.receiver, "descriptor") && c.args.is_empty())
+        {
+            return false;
+        }
+        let tail = &statements[statements.len() - 3..];
+        if !tried_self(&tail[0], "read_state_data")
+            || !matches!(&tail[1], syn::Stmt::Expr(e, Some(_)) if phase_call(e, "set", "Validated"))
+            || !ok(&tail[2], None)
+        {
+            return false;
+        }
+        let [spend, reject, read, commit, success] = state.block.stmts.as_slice() else {
+            return false;
+        };
+        local(spend, "previous").is_some_and(|e| phase_call(e, "replace", "Refused"))
+            && rejection(reject, "Validated")
+            && local(read, "state").is_some_and(
+                |e| matches!(e, syn::Expr::Try(t) if self_call(&t.expr, "read_state_data")),
+            )
+            && matches!(commit, syn::Stmt::Expr(e, Some(_)) if phase_call(e, "set", "Validated"))
+            && ok(success, Some("state"))
+    }
+
+    #[test]
+    fn received_page_is_installed_before_io_and_commits_only_after_complete_validation() {
+        let file = syn::parse_file(include_str!("linux.rs")).unwrap();
+        assert!(received_custody_shape(&file));
+        for (name, cut) in [
+            ("capture_data", 0),
+            ("validate_data", 1),
+            ("begin_validation", 2),
+            ("validate_data", 3),
+            ("state_data", 4),
+        ] {
+            let mut changed = file.clone();
+            let mut targets = 0;
+            for item in &mut changed.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if item.trait_.is_some()
+                    || !matches!(&*item.self_ty, syn::Type::Path(p) if p.path.is_ident("ReceivedData"))
+                {
+                    continue;
+                }
+                for item in &mut item.items {
+                    let syn::ImplItem::Fn(method) = item else {
+                        continue;
+                    };
+                    if method.sig.ident != name {
+                        continue;
+                    }
+                    match cut {
+                        0 => method.block.stmts.insert(
+                            0,
+                            syn::parse_quote!(file_check(descriptor.as_fd()).unwrap();),
+                        ),
+                        1 => {
+                            method.block.stmts.remove(0);
+                        }
+                        2 => {
+                            method.block.stmts[0] = syn::parse_quote!(let previous = self.phase.replace(ReceivedPhase::Unvalidated);)
+                        }
+                        3 => {
+                            let n = method.block.stmts.len();
+                            method.block.stmts.swap(n - 3, n - 2);
+                        }
+                        _ => {
+                            let syn::Stmt::Expr(syn::Expr::If(branch), _) =
+                                &mut method.block.stmts[1]
+                            else {
+                                panic!("actual state gate missing");
+                            };
+                            *branch.cond = syn::parse_quote!(false);
+                        }
+                    }
+                    targets += 1;
+                }
+            }
+            assert_eq!(targets, 1);
+            assert!(
+                !received_custody_shape(&changed),
+                "received custody mutant {name}"
+            );
+        }
     }
 
     #[test]
@@ -390,8 +631,9 @@ mod tests {
                 "PendingPublication::send_pending",
                 "PublishedData::dispose",
                 "ReadyPublication::publish",
+                "ReceivedData::capture_data",
                 "ReceivedData::state_data",
-                "validate_received_data",
+                "ReceivedData::validate_data",
             ]
     }
 
