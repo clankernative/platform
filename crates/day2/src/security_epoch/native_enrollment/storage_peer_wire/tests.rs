@@ -4842,107 +4842,196 @@ fn actual_generic_current_receiver_keeps_only_generic_ready_and_cannot_adopt_sou
     assert!(!closed(&changed));
 }
 
-
 #[test]
 fn source_terminal_ack_binds_the_exact_stopped_body_and_complete_exchange() -> anyhow::Result<()> {
     let (_, controller, key) = fixture(NativeRole::EpochController);
     let (_, app, app_key) = fixture(NativeRole::AppHost);
     let exchange = CurrentExchange {
-        initial: Digest::new(b"terminal initial DATA"), sequence: 9,
+        initial: Digest::new(b"terminal initial DATA"),
+        sequence: 9,
         request: StoragePeerRequest::ScheduledBackupSource {
             binding: Digest::new(b"terminal binding DATA"),
-            cohort: SqliteCohort::from_identities((7,11),(7,12),(7,13))?,
+            cohort: SqliteCohort::from_identities((7, 11), (7, 12), (7, 13))?,
             action: Digest::new(b"terminal action DATA"),
         },
-        app_stage: app.digest()?, controller_stage: controller.digest()?,
+        app_stage: app.digest()?,
+        controller_stage: controller.digest()?,
         app_nonce: Digest::new(b"terminal app nonce DATA"),
         controller_nonce: Digest::new(b"terminal controller nonce DATA"),
     };
     // This is comparison DATA, never a genuine Pending/recipient/Source owner.
     let stopped = Body::BackupSourceStopped {
-        exchange: exchange.digest()?, transfer: Digest::new(b"complete frozen transfer DATA"),
+        exchange: exchange.digest()?,
+        transfer: Digest::new(b"complete frozen transfer DATA"),
     };
     let stop = signed(&controller, &key, stopped);
     let stop = decode(&serde_json::to_vec(&stop)?)?;
     stop.verify(&controller)?;
     stop.body.require_backup_source_stopped(&exchange)?;
-    let disposed = signed(&app, &app_key, Body::BackupAppDisposed {
-        exchange: exchange.digest()?,
-        stopped: Digest::of(&("day2-backup-app-disposed-stopped-body-v1", &stop.body))?,
-    });
+    let disposed = signed(
+        &app,
+        &app_key,
+        Body::BackupAppDisposed {
+            exchange: exchange.digest()?,
+            stopped: Digest::of(&("day2-backup-app-disposed-stopped-body-v1", &stop.body))?,
+        },
+    );
     let disposed = decode(&serde_json::to_vec(&disposed)?)?;
     disposed.verify(&app)?;
-    disposed.body.require_backup_app_disposed(&exchange, &stop.body)?;
+    disposed
+        .body
+        .require_backup_app_disposed(&exchange, &stop.body)?;
     assert!(stop.verify(&app).is_err());
     assert!(disposed.verify(&controller).is_err());
-    for field in ["initial","app_stage","controller_stage","app_nonce","controller_nonce","sequence","request"] {
+    for field in [
+        "initial",
+        "app_stage",
+        "controller_stage",
+        "app_nonce",
+        "controller_nonce",
+        "sequence",
+        "request",
+    ] {
         let mut changed = serde_json::to_value(&exchange)?;
         changed[field] = match field {
             "sequence" => serde_json::json!(10),
-            "request" => serde_json::to_value(StoragePeerRequest::CurrentServing {binding: exchange.request.binding().clone()})?,
+            "request" => serde_json::to_value(StoragePeerRequest::CurrentServing {
+                binding: exchange.request.binding().clone(),
+            })?,
             _ => serde_json::to_value(Digest::new(b"changed exchange DATA"))?,
         };
         let changed: CurrentExchange = serde_json::from_value(changed)?;
-        assert!(stop.body.require_backup_source_stopped(&changed).is_err(),"{field}");
-        assert!(disposed.body.require_backup_app_disposed(&changed,&stop.body).is_err(),"{field}");
+        assert!(
+            stop.body.require_backup_source_stopped(&changed).is_err(),
+            "{field}"
+        );
+        assert!(
+            disposed
+                .body
+                .require_backup_app_disposed(&changed, &stop.body)
+                .is_err(),
+            "{field}"
+        );
     }
     for other in [
-        Body::BackupSourceStopped {exchange: exchange.digest()?, transfer: Digest::new(b"another frozen transfer DATA")},
-        Body::BackupSourceClosed {exchange: exchange.digest()?},
-        Body::CurrentResult {exchange: exchange.digest()?},
+        Body::BackupSourceStopped {
+            exchange: exchange.digest()?,
+            transfer: Digest::new(b"another frozen transfer DATA"),
+        },
+        Body::BackupSourceClosed {
+            exchange: exchange.digest()?,
+        },
+        Body::CurrentResult {
+            exchange: exchange.digest()?,
+        },
     ] {
-        assert!(disposed.body.require_backup_app_disposed(&exchange,&other).is_err());
+        assert!(
+            disposed
+                .body
+                .require_backup_app_disposed(&exchange, &other)
+                .is_err()
+        );
     }
-    for kind in [CompletionKind::Result,CompletionKind::Consumed,CompletionKind::Released] {
-        assert!(!stop.body.matches_completion(&exchange.digest()?,kind));
-        assert!(!disposed.body.matches_completion(&exchange.digest()?,kind));
+    for kind in [
+        CompletionKind::Result,
+        CompletionKind::Consumed,
+        CompletionKind::Released,
+    ] {
+        assert!(!stop.body.matches_completion(&exchange.digest()?, kind));
+        assert!(!disposed.body.matches_completion(&exchange.digest()?, kind));
     }
-    for (message, expected) in [(&stop,&controller),(&disposed,&app)] {
-        for field in ["exchange",if message.body.sender_role()==NativeRole::AppHost {"stopped"} else {"transfer"}] {
-            let mut altered=serde_json::to_value(message)?;
-            altered["body"][field]=serde_json::to_value(Digest::new(b"tampered signed terminal DATA"))?;
-            let altered=decode(&serde_json::to_vec(&altered)?)?;
+    for (message, expected) in [(&stop, &controller), (&disposed, &app)] {
+        for field in [
+            "exchange",
+            if message.body.sender_role() == NativeRole::AppHost {
+                "stopped"
+            } else {
+                "transfer"
+            },
+        ] {
+            let mut altered = serde_json::to_value(message)?;
+            altered["body"][field] =
+                serde_json::to_value(Digest::new(b"tampered signed terminal DATA"))?;
+            let altered = decode(&serde_json::to_vec(&altered)?)?;
             assert!(altered.verify(expected).is_err());
         }
-        let mut changed_original=expected.clone();
-        changed_original.original.deadline_ns-=1;
+        let mut changed_original = expected.clone();
+        changed_original.original.deadline_ns -= 1;
         assert!(message.verify(&changed_original).is_err());
     }
     Ok(())
 }
 
 #[test]
-fn source_terminal_wire_is_strict_purpose_closed_and_never_ordinary_completion() -> anyhow::Result<()> {
-    use super::super::handshake::{Frame,Protocol,Step};
-    for (role,body,step,field) in [
-        (NativeRole::EpochController,Body::BackupSourceStopped {exchange:Digest::new(b"source terminal exchange DATA"),transfer:Digest::new(b"source transfer DATA")},Step::SourceStopped,"transfer"),
-        (NativeRole::AppHost,Body::BackupAppDisposed {exchange:Digest::new(b"source terminal exchange DATA"),stopped:Digest::new(b"source stopped body DATA")},Step::AppDisposed,"stopped"),
+fn source_terminal_wire_is_strict_purpose_closed_and_never_ordinary_completion()
+-> anyhow::Result<()> {
+    use super::super::handshake::{Frame, Protocol, Step};
+    for (role, body, step, field) in [
+        (
+            NativeRole::EpochController,
+            Body::BackupSourceStopped {
+                exchange: Digest::new(b"source terminal exchange DATA"),
+                transfer: Digest::new(b"source transfer DATA"),
+            },
+            Step::SourceStopped,
+            "transfer",
+        ),
+        (
+            NativeRole::AppHost,
+            Body::BackupAppDisposed {
+                exchange: Digest::new(b"source terminal exchange DATA"),
+                stopped: Digest::new(b"source stopped body DATA"),
+            },
+            Step::AppDisposed,
+            "stopped",
+        ),
     ] {
-        let (_,stage,key)=fixture(role);
-        let message=signed(&stage,&key,body);
-        let bytes=serde_json::to_vec(&message)?;
-        let actual=decode(&bytes)?;
+        let (_, stage, key) = fixture(role);
+        let message = signed(&stage, &key, body);
+        let bytes = serde_json::to_vec(&message)?;
+        let actual = decode(&bytes)?;
         actual.verify(&stage)?;
-        assert_eq!(actual.body.sender_role(),role);
-        assert!(actual.body.frame()==Frame{protocol:Protocol::CurrentStorage,step,sequence:None});
-        actual.body.require_stage_purpose(StagePurpose::CurrentRole)?;
-        for purpose in [StagePurpose::InitialFirstHolder,StagePurpose::StorageBootstrap,StagePurpose::StorageMetadataObservation] {
+        assert_eq!(actual.body.sender_role(), role);
+        assert!(
+            actual.body.frame()
+                == Frame {
+                    protocol: Protocol::CurrentStorage,
+                    step,
+                    sequence: None
+                }
+        );
+        actual
+            .body
+            .require_stage_purpose(StagePurpose::CurrentRole)?;
+        for purpose in [
+            StagePurpose::InitialFirstHolder,
+            StagePurpose::StorageBootstrap,
+            StagePurpose::StorageMetadataObservation,
+        ] {
             assert!(actual.body.require_stage_purpose(purpose).is_err());
         }
-        let value=serde_json::to_value(&message)?;
-        for missing in ["exchange",field] {
-            let mut changed=value.clone();changed["body"].as_object_mut().unwrap().remove(missing);
+        let value = serde_json::to_value(&message)?;
+        for missing in ["exchange", field] {
+            let mut changed = value.clone();
+            changed["body"].as_object_mut().unwrap().remove(missing);
             assert!(decode(&serde_json::to_vec(&changed)?).is_err());
         }
-        let mut unknown=value.clone();unknown["body"]["unknown"]=serde_json::json!(true);
+        let mut unknown = value.clone();
+        unknown["body"]["unknown"] = serde_json::json!(true);
         assert!(decode(&serde_json::to_vec(&unknown)?).is_err());
-        let mut array=value.clone();array["body"]=serde_json::json!(["backup_source_stopped",Digest::new(b"not a record DATA")]);
+        let mut array = value.clone();
+        array["body"] =
+            serde_json::json!(["backup_source_stopped", Digest::new(b"not a record DATA")]);
         assert!(decode(&serde_json::to_vec(&array)?).is_err());
-        let text=String::from_utf8(bytes)?;
-        for field in ["exchange",field] {
-            let from=format!("\"{field}\":");
-            let to=format!("\"{field}\":{},\"{field}\":",serde_json::to_string(&Digest::new(b"duplicate terminal DATA"))?);
-            let duplicate=text.replacen(&from,&to,1);assert_ne!(duplicate,text);
+        let text = String::from_utf8(bytes)?;
+        for field in ["exchange", field] {
+            let from = format!("\"{field}\":");
+            let to = format!(
+                "\"{field}\":{},\"{field}\":",
+                serde_json::to_string(&Digest::new(b"duplicate terminal DATA"))?
+            );
+            let duplicate = text.replacen(&from, &to, 1);
+            assert_ne!(duplicate, text);
             assert!(decode(duplicate.as_bytes()).is_err());
         }
     }

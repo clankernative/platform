@@ -127,29 +127,42 @@ impl Channel {
         stage: &mut EnrolledRoleStage<'_>,
         acquisition: &mut NativeAcquisition,
     ) -> Result<super::FrozenBackupAppDisposedPacket> {
-        let result=(|| {
-            self.check_storage_open(stage,acquisition)?;
+        let result = (|| {
+            self.check_storage_open(stage, acquisition)?;
             stage.require_current_role()?;
-            let local=stage.storage()?.storage_statement()?;
+            let local = stage.storage()?.storage_statement()?;
             ensure!(local.stage.data.role==NativeRole::AppHost
                 && matches!(&message.body,crate::security_epoch::native_enrollment::storage_peer_wire::Body::BackupAppDisposed{..}),
                 "backup_app_disposal_fixed_frame_required");
             message.verify(&local)?;
-            let bytes=serde_json::to_vec(message)?;
-            ensure!(!bytes.is_empty() && bytes.len()<=MAX_PACKET,"storage_peer_packet_bound");
-            let mut delivered=self.transcript.as_ref().ok_or_else(||anyhow::anyhow!("backup_app_disposal_transcript_missing"))?.clone();
-            let frame=message.body.frame();
+            let bytes = serde_json::to_vec(message)?;
+            ensure!(
+                !bytes.is_empty() && bytes.len() <= MAX_PACKET,
+                "storage_peer_packet_bound"
+            );
+            let mut delivered = self
+                .transcript
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_app_disposal_transcript_missing"))?
+                .clone();
+            let frame = message.body.frame();
             delivered.select_frame(frame)?;
-            delivered.begin(Direction::Send,Self::observation(acquisition))?;
-            delivered.delivered(frame,Self::observation(acquisition))?;
-            self.check_storage_open(stage,acquisition)?;
+            delivered.begin(Direction::Send, Self::observation(acquisition))?;
+            delivered.delivered(frame, Self::observation(acquisition))?;
+            self.check_storage_open(stage, acquisition)?;
             // Inert whole moves only; the actual channel cursor has NOT been
             // advanced and no packet has been sent or externally published.
             Ok(super::FrozenBackupAppDisposedPacket {
-                socket:Rc::clone(&self.socket),refused:Rc::clone(&self.refused),bytes,delivered,
+                socket: Rc::clone(&self.socket),
+                refused: Rc::clone(&self.refused),
+                bytes,
+                delivered,
             })
         })();
-        if result.is_err(){self.refuse();acquisition.refuse();}
+        if result.is_err() {
+            self.refuse();
+            acquisition.refuse();
+        }
         result
     }
 

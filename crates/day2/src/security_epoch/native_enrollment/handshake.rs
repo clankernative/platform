@@ -1166,44 +1166,64 @@ mod restore_stop_tests {
     fn backup_disposal_tail_twice_replays_independent_order_direction_and_clock_cuts() {
         // An independent DATA oracle: Source progress, consuming stop, then App
         // receipt. Transcript completion alone never supplies an ACK or Known.
-        let required=[(Actor::Controller,Step::SourceClosed),(Actor::Controller,Step::SourceStopped),(Actor::App,Step::AppDisposed)];
-        for actor in [Actor::App,Actor::Controller] {
+        let required = [
+            (Actor::Controller, Step::SourceClosed),
+            (Actor::Controller, Step::SourceStopped),
+            (Actor::App, Step::AppDisposed),
+        ];
+        for actor in [Actor::App, Actor::Controller] {
             for cut in 0..10 {
-                let mut histories=Vec::new();
+                let mut histories = Vec::new();
                 for _ in 0..2 {
-                    let mut actual=prefix(actor,StagePurpose::CurrentRole);
-                    let original=actual.clock.clone().unwrap();
-                    let mut results=Vec::new();
-                    for (index,&(mut sender,mut step)) in required.iter().enumerate() {
-                        let mut observed=clock(10+index as u64,true);
-                        if index==1 {
+                    let mut actual = prefix(actor, StagePurpose::CurrentRole);
+                    let original = actual.clock.clone().unwrap();
+                    let mut results = Vec::new();
+                    for (index, &(mut sender, mut step)) in required.iter().enumerate() {
+                        let mut observed = clock(10 + index as u64, true);
+                        if index == 1 {
                             match cut {
-                                1=>sender=Actor::App,
-                                2=>step=Step::AppDisposed,
-                                3=>step=Step::SourceClosed,
-                                4=>step=Step::Known,
-                                5=>observed.now=observed.deadline,
-                                6=>observed.now=observed.origin,
-                                7=>observed.domain=Digest::new(b"different original DATA"),
-                                8=>observed.deadline+=Duration::from_nanos(1),
-                                _=>{},
+                                1 => sender = Actor::App,
+                                2 => step = Step::AppDisposed,
+                                3 => step = Step::SourceClosed,
+                                4 => step = Step::Known,
+                                5 => observed.now = observed.deadline,
+                                6 => observed.now = observed.origin,
+                                7 => observed.domain = Digest::new(b"different original DATA"),
+                                8 => observed.deadline += Duration::from_nanos(1),
+                                _ => {}
                             }
                         }
-                        if index==2 && cut==9 {sender=Actor::Controller;}
-                        let result=deliver(&mut actual,actor,sender,Frame{protocol:Protocol::CurrentStorage,step,sequence:None},observed).is_ok();
-                        let expected=index==0 || (cut==0 || cut==9 && index==1);
-                        assert_eq!(result,expected,"actor/cut/index {cut}/{index}");
-                        assert_eq!(actual.complete(),cut==0 && index==2);
+                        if index == 2 && cut == 9 {
+                            sender = Actor::Controller;
+                        }
+                        let result = deliver(
+                            &mut actual,
+                            actor,
+                            sender,
+                            Frame {
+                                protocol: Protocol::CurrentStorage,
+                                step,
+                                sequence: None,
+                            },
+                            observed,
+                        )
+                        .is_ok();
+                        let expected = index == 0 || (cut == 0 || cut == 9 && index == 1);
+                        assert_eq!(result, expected, "actor/cut/index {cut}/{index}");
+                        assert_eq!(actual.complete(), cut == 0 && index == 2);
                         if result {
-                            let current=actual.clock.as_ref().unwrap();
-                            assert_eq!((&current.domain,current.origin,current.deadline),(&original.domain,original.origin,original.deadline));
+                            let current = actual.clock.as_ref().unwrap();
+                            assert_eq!(
+                                (&current.domain, current.origin, current.deadline),
+                                (&original.domain, original.origin, original.deadline)
+                            );
                         }
                         results.push(result);
                     }
-                    assert!(actual.begin_current(2,StagePurpose::CurrentRole).is_err());
+                    assert!(actual.begin_current(2, StagePurpose::CurrentRole).is_err());
                     histories.push(results);
                 }
-                assert_eq!(histories[0],histories[1]);
+                assert_eq!(histories[0], histories[1]);
             }
         }
     }

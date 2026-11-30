@@ -797,7 +797,9 @@ impl Body {
             Self::CurrentReleased { .. } => (Protocol::CurrentStorage, Step::Released, None),
             Self::CurrentStop { .. } => (Protocol::CurrentStorage, Step::Frozen, None),
             Self::BackupSourceClosed { .. } => (Protocol::CurrentStorage, Step::SourceClosed, None),
-            Self::BackupSourceStopped { .. } => (Protocol::CurrentStorage, Step::SourceStopped, None),
+            Self::BackupSourceStopped { .. } => {
+                (Protocol::CurrentStorage, Step::SourceStopped, None)
+            }
             Self::BackupAppDisposed { .. } => (Protocol::CurrentStorage, Step::AppDisposed, None),
             Self::CurrentStopped { .. } => (Protocol::CurrentStorage, Step::Drained, None),
             Self::CurrentFence { .. } => (Protocol::CurrentStorage, Step::Fenced, None),
