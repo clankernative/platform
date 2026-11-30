@@ -14,8 +14,12 @@ use rustix::{
     net::{KernelPidVisibility, ReceivedPidfdPacket},
 };
 use std::{
-    collections::BTreeMap, fs::File, marker::PhantomData,
-    os::fd::{AsFd, BorrowedFd}, rc::Rc, thread::ThreadId,
+    collections::BTreeMap,
+    fs::File,
+    marker::PhantomData,
+    os::fd::{AsFd, BorrowedFd},
+    rc::Rc,
+    thread::ThreadId,
 };
 
 const NAMESPACES: [&str; 6] = ["time", "time_for_children", "pid", "mnt", "user", "cgroup"];

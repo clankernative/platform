@@ -133,7 +133,9 @@ impl IssuerReceipt {
     ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
             self.check_local()?;
-            let held = self.certificate.as_ref()
+            let held = self
+                .certificate
+                .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("native_enrollment_issuer_not_bound"))?;
             acquisition.remaining()?;
             ensure!(
@@ -149,11 +151,14 @@ impl IssuerReceipt {
             );
             let actual = match packet.credentials.process {
                 KernelPidVisibility::Visible(pid) => pid.get(),
-                KernelPidVisibility::NotVisible => anyhow::bail!(
-                    "native_enrollment_issuer_pid_not_visible"
-                ),
+                KernelPidVisibility::NotVisible => {
+                    anyhow::bail!("native_enrollment_issuer_pid_not_visible")
+                }
             };
-            ensure!(actual == self.kernel_process, "native_enrollment_issuer_sender_changed");
+            ensure!(
+                actual == self.kernel_process,
+                "native_enrollment_issuer_sender_changed"
+            );
             process::live_borrowed(packet.process.as_fd(), acquisition)
         }));
         let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
