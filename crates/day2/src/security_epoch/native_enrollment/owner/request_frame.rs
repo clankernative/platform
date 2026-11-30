@@ -916,7 +916,7 @@ mod tests {
             assert!(frame.retire_owned(&mut connection).is_err(), "cut {cut}");
             fixture_observe_at(frame.as_mut(), Duration::from_secs(100));
             assert!(frame.as_mut().remaining().is_err(), "cut {cut}");
-            assert!(connection.bind_captured_current(original()).is_err(), "cut {cut}");
+            assert!(connection.bind_captured_current(self::original()).is_err(), "cut {cut}");
         }
     }
 
