@@ -1596,7 +1596,7 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
     }
     let signer = outer_selected_method(
         storage,
-        "EnrolledStorageStage",
+        "EnrolledStorageStage < '_ , '_ >",
         "sign_backup_controller_offer",
     );
     let expected_args: syn::ImplItemFn = syn::parse_quote!(
