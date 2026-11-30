@@ -1213,7 +1213,9 @@ mod tests {
             _=>None,
         }).unwrap();
         let expected: syn::Block = syn::parse_quote!({
-            if self.completed { return; }
+            if self.completed {
+                return;
+            }
             self.stage.owner.refused = true;
             self.stage.acquisition.refuse();
             if let Some(original) = &self.original {

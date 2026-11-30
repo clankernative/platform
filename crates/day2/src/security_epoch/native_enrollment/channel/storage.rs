@@ -161,7 +161,10 @@ impl Channel {
                 refused: Rc::clone(&self.refused),
                 bytes,
                 delivered,
-                failure: Some(anyhow::Error::new(super::BackupAppDisposedSendFailure { errno: None, short: None })),
+                failure: Some(anyhow::Error::new(super::BackupAppDisposedSendFailure {
+                    errno: None,
+                    short: None,
+                })),
             })
         })();
         if result.is_err() {
@@ -175,9 +178,14 @@ impl Channel {
     /// same-peer prevalidation and actual old-original retirement. Exactly ONE
     /// nonblocking send; no wait/retry/check/clock/signing/allocation follows.
     pub(in crate::security_epoch::native_enrollment) fn send_frozen_backup_app_disposed(
-        &mut self, mut frozen: FrozenBackupAppDisposedPacket,
+        &mut self,
+        mut frozen: FrozenBackupAppDisposedPacket,
     ) -> Result<()> {
-        let sent = net::send(&frozen.socket, &frozen.bytes, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+        let sent = net::send(
+            &frozen.socket,
+            &frozen.bytes,
+            SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+        );
         let (errno, short) = match sent {
             Ok(written) if written == frozen.bytes.len() => {
                 self.transcript = Some(frozen.delivered);
@@ -189,7 +197,8 @@ impl Channel {
         self.refuse();
         frozen.refused.set(true);
         let mut failure = frozen.failure.take().expect("prepared terminal send error");
-        let actual = failure.downcast_mut::<super::BackupAppDisposedSendFailure>()
+        let actual = failure
+            .downcast_mut::<super::BackupAppDisposedSendFailure>()
             .expect("prepared terminal send cause");
         actual.errno = errno;
         actual.short = short;

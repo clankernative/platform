@@ -1,14 +1,13 @@
 //! Stable native executor ownership. Nothing here adopts a parsed certificate as
 //! authority, moves a role between threads, or renews a failed original.
 
-use crate::oauth::native_management::{AppBackupExclusion, AppBackupTerminalSlot};
-use crate::security_epoch::bootstrap::AppBackupSourceObservation;
-use crate::security_epoch::storage_authority::AppBackupPhysicalTail;
 use super::storage_peer::FrozenBackupAppDisposed;
 use crate::deployment::{NativeRestoredHostInputs, RestoredHostInstallation};
+use crate::oauth::native_management::{AppBackupExclusion, AppBackupTerminalSlot};
 use crate::oauth::native_management::{
     NativeConsumerAffinity, NativeConsumerContext, NativeRequestFinalContext,
 };
+use crate::security_epoch::bootstrap::AppBackupSourceObservation;
 use crate::security_epoch::bootstrap::ServingDisposition;
 use crate::security_epoch::native_clock::{NativeAcquisition, NativeOriginalRefusal, boottime};
 #[cfg(target_os = "linux")]
@@ -29,6 +28,7 @@ use crate::security_epoch::native_enrollment::{
     runtime,
 };
 use crate::security_epoch::serving::{NativeProviderUse, NativeSqlUse, RuntimeServingUse};
+use crate::security_epoch::storage_authority::AppBackupPhysicalTail;
 use anyhow::{Context, Result, ensure};
 use day2_capabilities::{Digest, security_epoch::AuthorityScope};
 #[cfg(target_os = "linux")]
@@ -2979,22 +2979,39 @@ pub(crate) struct AppBackupSourceAttempt<'source, 'role> {
 }
 
 impl<'source, 'role> AppBackupSourceAttempt<'source, 'role> {
-    pub(crate) fn capture(storage: &'source mut crate::security_epoch::ServingParticipant,
-        stage: EnrolledRoleStage<'role>, scope: &'source AuthorityScope) -> Self {
-        Self { storage, stage, scope, completed: false }
+    pub(crate) fn capture(
+        storage: &'source mut crate::security_epoch::ServingParticipant,
+        stage: EnrolledRoleStage<'role>,
+        scope: &'source AuthorityScope,
+    ) -> Self {
+        Self {
+            storage,
+            stage,
+            scope,
+            completed: false,
+        }
     }
 
-    pub(crate) fn check_entry(&mut self) -> Result<()> { self.stage.check_for(self.scope, NativeRole::AppHost) }
+    pub(crate) fn check_entry(&mut self) -> Result<()> {
+        self.stage.check_for(self.scope, NativeRole::AppHost)
+    }
 
     pub(crate) fn run(mut self, hold: &mut AppBackupExclusion<'_>) -> Result<()> {
         // This same carrier lends its own completion duty alongside its actual
         // owned stage and storage. No caller-selected tuple or callback exists.
         self.stage.check_for(self.scope, NativeRole::AppHost)?;
-        let Self { storage, stage, completed, .. } = &mut self;
-        let carrier = AppBackupCarrierTail { completed, local: std::marker::PhantomData };
+        let Self {
+            storage,
+            stage,
+            completed,
+            ..
+        } = &mut self;
+        let carrier = AppBackupCarrierTail {
+            completed,
+            local: std::marker::PhantomData,
+        };
         storage.backup_source(stage, hold, carrier)
     }
-
 }
 
 impl Drop for AppBackupSourceAttempt<'_, '_> {
@@ -3008,26 +3025,69 @@ impl Drop for AppBackupSourceAttempt<'_, '_> {
     }
 }
 
-pub(crate) struct AppBackupTerminalCommit<'commit, 'ledger, 'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier> {
-    terminal: &'commit mut AppBackupTerminal<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>,
+pub(crate) struct AppBackupTerminalCommit<
+    'commit,
+    'ledger,
+    'terminal,
+    'storage,
+    'counter,
+    'parents,
+    'stage,
+    'role,
+    'carrier,
+> {
+    terminal: &'commit mut AppBackupTerminal<
+        'terminal,
+        'storage,
+        'counter,
+        'parents,
+        'stage,
+        'role,
+        'carrier,
+    >,
     slot: AppBackupTerminalSlot<'ledger>,
 }
 
 impl<'commit, 'ledger, 'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>
-    AppBackupTerminalCommit<'commit, 'ledger, 'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier> {
+    AppBackupTerminalCommit<
+        'commit,
+        'ledger,
+        'terminal,
+        'storage,
+        'counter,
+        'parents,
+        'stage,
+        'role,
+        'carrier,
+    >
+{
     /// The actual exclusion supplies its still-borrowed, prevalidated slot.
     /// Neither component is a DTO or available through a getter/factory.
     pub(crate) fn capture(
-        terminal: &'commit mut AppBackupTerminal<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>,
+        terminal: &'commit mut AppBackupTerminal<
+            'terminal,
+            'storage,
+            'counter,
+            'parents,
+            'stage,
+            'role,
+            'carrier,
+        >,
         slot: AppBackupTerminalSlot<'ledger>,
-    ) -> Self { Self { terminal, slot } }
+    ) -> Self {
+        Self { terminal, slot }
+    }
 
     /// One consuming operation selects ONLY its own retained root and slot.
     /// No caller supplies a packet, stage, carrier, Sent marker or success bit.
     pub(crate) fn finish(mut self) -> Result<()> {
         self.terminal.retire()?;
         self.slot.remove_for_fixed_commit();
-        let tail = self.terminal.carrier.take().expect("prevalidated terminal carrier");
+        let tail = self
+            .terminal
+            .carrier
+            .take()
+            .expect("prevalidated terminal carrier");
         self.terminal.send_and_dispose()?;
         *tail.completed = true;
         self.terminal.completed = true;
@@ -3040,7 +3100,15 @@ impl<'commit, 'ledger, 'terminal, 'storage, 'counter, 'parents, 'stage, 'role, '
 /// the actual outer carrier's negative duty stay here until the fixed send and
 /// its infallible disposition are both complete. No caller can supply a Sent
 /// marker, stage, packet or completion bit to the final entry.
-pub(crate) struct AppBackupTerminal<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier> {
+pub(crate) struct AppBackupTerminal<
+    'terminal,
+    'storage,
+    'counter,
+    'parents,
+    'stage,
+    'role,
+    'carrier,
+> {
     physical: AppBackupPhysicalTail<'terminal, 'storage>,
     observation: AppBackupSourceObservation<'counter, 'parents>,
     stage: Option<&'stage mut EnrolledRoleStage<'role>>,
@@ -3066,35 +3134,62 @@ impl<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>
         source_completed: &'terminal mut bool,
         app_valid: &'terminal mut bool,
     ) -> Self {
-        Self { physical, observation, stage: Some(stage), retired: None,
-            frozen: None, carrier: Some(carrier), source_completed, app_valid,
-            counter_finished: false, completed: false }
+        Self {
+            physical,
+            observation,
+            stage: Some(stage),
+            retired: None,
+            frozen: None,
+            carrier: Some(carrier),
+            source_completed,
+            app_valid,
+            counter_finished: false,
+            completed: false,
+        }
     }
 
     pub(in crate::security_epoch) fn prepare(&mut self) -> Result<()> {
-        let stage = self.stage.as_deref_mut().ok_or_else(|| anyhow::anyhow!("backup_app_terminal_stage_missing"))?;
+        let stage = self
+            .stage
+            .as_deref_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_app_terminal_stage_missing"))?;
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.physical.check(stage)?;
             self.observation.check(stage)?;
             self.frozen = Some(self.physical.freeze(stage)?);
             Ok(())
         }));
-        let physical = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.physical.check(stage)));
-        let old = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.observation.check(stage)));
+        let physical =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.physical.check(stage)));
+        let old = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.observation.check(stage)
+        }));
         let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check()));
-        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([physical, old, native]);
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            physical, old, native,
+        ]);
         crate::security_epoch::bootstrap::settle_source_result(requested, posts)
     }
 
     /// No OLD or ordinary counter check may follow this attempt. The physical
     /// and native parents post independently even on counter Err or unwind.
     pub(crate) fn finish_counter(&mut self) -> Result<()> {
-        ensure!(!self.counter_finished && self.frozen.is_some(), "backup_app_terminal_counter_not_prepared");
-        let stage = self.stage.as_deref_mut().ok_or_else(|| anyhow::anyhow!("backup_app_terminal_stage_missing"))?;
-        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.observation.finish_counter(stage)));
-        let physical = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.physical.check(stage)));
+        ensure!(
+            !self.counter_finished && self.frozen.is_some(),
+            "backup_app_terminal_counter_not_prepared"
+        );
+        let stage = self
+            .stage
+            .as_deref_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_app_terminal_stage_missing"))?;
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.observation.finish_counter(stage)
+        }));
+        let physical =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.physical.check(stage)));
         let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check()));
-        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([physical, native]);
+        let posts =
+            crate::security_epoch::bootstrap::settle_scheduled_backup_posts([physical, native]);
         crate::security_epoch::bootstrap::settle_source_result(requested, posts)?;
         self.counter_finished = true;
         Ok(())
@@ -3104,9 +3199,17 @@ impl<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>
     /// already armed. This takes the external owned-stage reference, never a
     /// reborrow into this struct, and retains its retired loan before returning.
     fn retire(&mut self) -> Result<()> {
-        ensure!(self.counter_finished && self.frozen.is_some() && self.carrier.is_some() && self.retired.is_none(),
-            "backup_app_terminal_not_prepared");
-        let stage = self.stage.take().ok_or_else(|| anyhow::anyhow!("backup_app_terminal_stage_missing"))?;
+        ensure!(
+            self.counter_finished
+                && self.frozen.is_some()
+                && self.carrier.is_some()
+                && self.retired.is_none(),
+            "backup_app_terminal_not_prepared"
+        );
+        let stage = self
+            .stage
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("backup_app_terminal_stage_missing"))?;
         let retired = stage.retire_backup_app_native()?;
         self.retired = Some(retired);
         Ok(())
@@ -3125,7 +3228,6 @@ impl<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>
         retired.completed = true;
         Ok(())
     }
-
 }
 
 impl Drop for AppBackupTerminal<'_, '_, '_, '_, '_, '_, '_> {
@@ -3134,12 +3236,16 @@ impl Drop for AppBackupTerminal<'_, '_, '_, '_, '_, '_, '_> {
             self.physical.refuse();
             self.observation.refuse();
             *self.app_valid = false;
-            if let Some(stage) = &mut self.stage { stage.refuse(); }
+            if let Some(stage) = &mut self.stage {
+                stage.refuse();
+            }
             // Independent actual native duty stays armed even after a child
             // disposition move, until the WHOLE root reaches its last step.
             if let Some(retired) = &mut self.retired {
                 retired.stage.refuse();
-                if let Some(original) = &retired.original { original.refuse(); }
+                if let Some(original) = &retired.original {
+                    original.refuse();
+                }
             }
         }
     }
@@ -3147,7 +3253,9 @@ impl Drop for AppBackupTerminal<'_, '_, '_, '_, '_, '_, '_> {
 
 impl Drop for RetiredBackupAppNative<'_, '_> {
     fn drop(&mut self) {
-        if self.completed { return; }
+        if self.completed {
+            return;
+        }
         self.stage.owner.refused = true;
         self.stage.acquisition.refuse();
         if let Some(original) = &self.original {
@@ -7494,168 +7602,273 @@ mod backup_app_terminal_commit_controls {
     }
 
     fn final_entry(source: &str) -> bool {
-        let actual=method(source,"AppBackupTerminalCommit","finish");
-        let expected:syn::Block=syn::parse_quote!({
+        let actual = method(source, "AppBackupTerminalCommit", "finish");
+        let expected: syn::Block = syn::parse_quote!({
             self.terminal.retire()?;
             self.slot.remove_for_fixed_commit();
-            let tail=self.terminal.carrier.take().expect("prevalidated terminal carrier");
+            let tail = self
+                .terminal
+                .carrier
+                .take()
+                .expect("prevalidated terminal carrier");
             self.terminal.send_and_dispose()?;
-            *tail.completed=true;
-            self.terminal.completed=true;
+            *tail.completed = true;
+            self.terminal.completed = true;
             self.slot.complete_fixed_commit();
             Ok(())
         });
-        let signature:syn::Signature=syn::parse_quote!(fn finish(mut self)->Result<()>);
-        layout(&actual.sig)==layout(&signature) && layout(&actual.block)==layout(&expected)
+        let signature: syn::Signature = syn::parse_quote!(fn finish(mut self)->Result<()>);
+        layout(&actual.sig) == layout(&signature) && layout(&actual.block) == layout(&expected)
     }
 
     fn disposition(source: &str) -> bool {
-        let actual=method(source,"AppBackupTerminal","send_and_dispose");
-        let expected:syn::Block=syn::parse_quote!({
-            let retired=self.retired.as_mut().expect("retained terminal original");
-            let frozen=self.frozen.take().expect("prevalidated terminal packet");
+        let actual = method(source, "AppBackupTerminal", "send_and_dispose");
+        let expected: syn::Block = syn::parse_quote!({
+            let retired = self.retired.as_mut().expect("retained terminal original");
+            let frozen = self.frozen.take().expect("prevalidated terminal packet");
             self.physical.send_and_publish(frozen)?;
             self.physical.commit_ready();
-            *self.app_valid=true;
-            *self.source_completed=true;
-            retired.completed=true;
+            *self.app_valid = true;
+            *self.source_completed = true;
+            retired.completed = true;
             Ok(())
         });
-        let signature:syn::Signature=syn::parse_quote!(fn send_and_dispose(&mut self)->Result<()>);
-        layout(&actual.sig)==layout(&signature) && layout(&actual.block)==layout(&expected)
+        let signature: syn::Signature =
+            syn::parse_quote!(fn send_and_dispose(&mut self)->Result<()>);
+        layout(&actual.sig) == layout(&signature) && layout(&actual.block) == layout(&expected)
     }
 
-    fn rewrite(source:&str,owner:&str,name:&str,block:syn::Block)->String {
-        let mut file=syn::parse_file(source).unwrap();
-        let mut count=0;
+    fn rewrite(source: &str, owner: &str, name: &str, block: syn::Block) -> String {
+        let mut file = syn::parse_file(source).unwrap();
+        let mut count = 0;
         for item in &mut file.items {
-            if let syn::Item::Impl(item)=item && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident==owner)) {
+            if let syn::Item::Impl(item) = item
+                && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident==owner))
+            {
                 for item in &mut item.items {
-                    if let syn::ImplItem::Fn(item)=item && item.sig.ident==name {item.block=block.clone();count+=1;}
+                    if let syn::ImplItem::Fn(item) = item
+                        && item.sig.ident == name
+                    {
+                        item.block = block.clone();
+                        count += 1;
+                    }
                 }
             }
         }
-        assert_eq!(count,1);
+        assert_eq!(count, 1);
         file.to_token_stream().to_string()
     }
 
     #[test]
     fn actual_terminal_entry_binds_slot_retirement_send_and_all_disposition_to_one_same_root() {
-        let source=include_str!("owner.rs");
+        let source = include_str!("owner.rs");
         assert!(final_entry(source));
-        let actual=method(source,"AppBackupTerminalCommit","finish").block.to_token_stream().to_string();
-        for (target,replacement) in [
-            ("self . terminal . retire () ? ;",""),
-            ("self . slot . remove_for_fixed_commit () ;",""),
-            ("self . terminal . carrier . take ()","other . terminal . carrier . take ()"),
-            ("self . terminal . send_and_dispose () ? ;",""),
-            ("* tail . completed = true ;",""),
-            ("self . terminal . completed = true ;",""),
-            ("self . slot . complete_fixed_commit () ;",""),
+        let actual = method(source, "AppBackupTerminalCommit", "finish")
+            .block
+            .to_token_stream()
+            .to_string();
+        for (target, replacement) in [
+            ("self . terminal . retire () ? ;", ""),
+            ("self . slot . remove_for_fixed_commit () ;", ""),
+            (
+                "self . terminal . carrier . take ()",
+                "other . terminal . carrier . take ()",
+            ),
+            ("self . terminal . send_and_dispose () ? ;", ""),
+            ("* tail . completed = true ;", ""),
+            ("self . terminal . completed = true ;", ""),
+            ("self . slot . complete_fixed_commit () ;", ""),
         ] {
-            assert_eq!(actual.matches(target).count(),1,"{target}");
-            let changed=syn::parse_str(&actual.replacen(target,replacement,1)).unwrap();
-            assert!(!final_entry(&rewrite(source,"AppBackupTerminalCommit","finish",changed)),"{target}");
+            assert_eq!(actual.matches(target).count(), 1, "{target}");
+            let changed = syn::parse_str(&actual.replacen(target, replacement, 1)).unwrap();
+            assert!(
+                !final_entry(&rewrite(
+                    source,
+                    "AppBackupTerminalCommit",
+                    "finish",
+                    changed
+                )),
+                "{target}"
+            );
         }
     }
 
     #[test]
     fn actual_native_disposition_selects_only_its_retained_original_and_packet_after_the_send() {
-        let source=include_str!("owner.rs");
+        let source = include_str!("owner.rs");
         assert!(disposition(source));
-        let actual=method(source,"AppBackupTerminal","send_and_dispose").block.to_token_stream().to_string();
-        for (target,replacement) in [
-                        ("self . retired . as_mut ()", "other . retired . as_mut ()"),
+        let actual = method(source, "AppBackupTerminal", "send_and_dispose")
+            .block
+            .to_token_stream()
+            .to_string();
+        for (target, replacement) in [
+            ("self . retired . as_mut ()", "other . retired . as_mut ()"),
             ("self . frozen . take ()", "other . frozen . take ()"),
             ("self . physical . send_and_publish (frozen) ? ;", ""),
             ("self . physical . commit_ready () ;", ""),
             ("retired . completed = true ;", ""),
         ] {
-            assert_eq!(actual.matches(target).count(),1,"{target}");
-            let replacement:syn::Block=syn::parse_str(&actual.replacen(target,replacement,1)).unwrap();
-            let mut file=syn::parse_file(source).unwrap();
+            assert_eq!(actual.matches(target).count(), 1, "{target}");
+            let replacement: syn::Block =
+                syn::parse_str(&actual.replacen(target, replacement, 1)).unwrap();
+            let mut file = syn::parse_file(source).unwrap();
             for item in &mut file.items {
-                if let syn::Item::Impl(item)=item
-                    && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="AppBackupTerminal")) {
+                if let syn::Item::Impl(item) = item
+                    && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="AppBackupTerminal"))
+                {
                     for item in &mut item.items {
-                        if let syn::ImplItem::Fn(item)=item && item.sig.ident=="send_and_dispose" {item.block=replacement.clone();}
+                        if let syn::ImplItem::Fn(item) = item
+                            && item.sig.ident == "send_and_dispose"
+                        {
+                            item.block = replacement.clone();
+                        }
                     }
                 }
             }
-            assert!(!disposition(&file.to_token_stream().to_string()),"{target}");
+            assert!(
+                !disposition(&file.to_token_stream().to_string()),
+                "{target}"
+            );
         }
     }
 
-    fn physical_preparation_post(source:&str)->bool {
-        let actual=method(source,"AppBackupPhysical","finish_source");
-        let body=layout(&actual.block);
-        let parts=["let mut terminal = crate :: security_epoch :: native_enrollment :: AppBackupTerminal :: capture",
-            "let prepared = std :: panic :: catch_unwind", "terminal . prepare ()",
-            "self . hold . post_source_action (prepared) ? ;", "self . hold . finish_source (& mut terminal)"];
-        let mut from=0;
+    fn physical_preparation_post(source: &str) -> bool {
+        let actual = method(source, "AppBackupPhysical", "finish_source");
+        let body = layout(&actual.block);
+        let parts = [
+            "let mut terminal = crate :: security_epoch :: native_enrollment :: AppBackupTerminal :: capture",
+            "let prepared = std :: panic :: catch_unwind",
+            "terminal . prepare ()",
+            "self . hold . post_source_action (prepared) ? ;",
+            "self . hold . finish_source (& mut terminal)",
+        ];
+        let mut from = 0;
         for part in parts {
-            let Some(at)=body[from..].find(part) else {return false;};
-            from+=at+part.len();
+            let Some(at) = body[from..].find(part) else {
+                return false;
+            };
+            from += at + part.len();
         }
-        actual.block.stmts.len()==5 && body.matches("post_source_action").count()==1 && body.matches("terminal . prepare ()").count()==1
+        actual.block.stmts.len() == 5
+            && body.matches("post_source_action").count() == 1
+            && body.matches("terminal . prepare ()").count() == 1
     }
 
-    fn actual_hold_post(source:&str)->bool {
-        let actual=method(source,"AppBackupExclusion","post_source_action");
-        let expected:syn::Block=syn::parse_quote!({
-            let held=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_drained()));
-            match super::backup_source_posts([requested,held]) {
-                Err(panic)=>std::panic::resume_unwind(panic),
-                Ok(result)=>result,
+    fn actual_hold_post(source: &str) -> bool {
+        let actual = method(source, "AppBackupExclusion", "post_source_action");
+        let expected: syn::Block = syn::parse_quote!({
+            let held =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_drained()));
+            match super::backup_source_posts([requested, held]) {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result,
             }
         });
-        layout(&actual.block)==layout(&expected)
+        layout(&actual.block) == layout(&expected)
     }
 
     #[test]
     fn actual_physical_preparation_always_posts_the_same_exclusion_before_counter_or_slot_work() {
-        let physical=include_str!("../storage_authority/initial/backup_source.rs");
-        let hold=include_str!("../../oauth/native_management/response_tickets.rs");
+        let physical = include_str!("../storage_authority/initial/backup_source.rs");
+        let hold = include_str!("../../oauth/native_management/response_tickets.rs");
         assert!(physical_preparation_post(physical));
         assert!(actual_hold_post(hold));
-        let mut stale=method(physical,"AppBackupPhysical","finish_source").block;
-        stale.stmts.insert(4,syn::parse_quote!(self.hold.check_drained()?;));
-        assert!(!physical_preparation_post(&rewrite(physical,"AppBackupPhysical","finish_source",stale)));
-        for (source,owner,name,target,replacement,guard) in [
-            (physical,"AppBackupPhysical","finish_source","self . hold . post_source_action (prepared) ? ;","",physical_preparation_post as fn(&str)->bool),
-            (physical,"AppBackupPhysical","finish_source","post_source_action (prepared)","post_source_action (Ok (Ok (())))",physical_preparation_post),
-            (hold,"AppBackupExclusion","post_source_action","self . check_drained ()","Ok (())",actual_hold_post),
-            (hold,"AppBackupExclusion","post_source_action","[requested , held]","[held , requested]",actual_hold_post),
-            (hold,"AppBackupExclusion","post_source_action","Err (panic) => std :: panic :: resume_unwind (panic)","Err (_) => Ok (())",actual_hold_post),
+        let mut stale = method(physical, "AppBackupPhysical", "finish_source").block;
+        stale
+            .stmts
+            .insert(4, syn::parse_quote!(self.hold.check_drained()?;));
+        assert!(!physical_preparation_post(&rewrite(
+            physical,
+            "AppBackupPhysical",
+            "finish_source",
+            stale
+        )));
+        for (source, owner, name, target, replacement, guard) in [
+            (
+                physical,
+                "AppBackupPhysical",
+                "finish_source",
+                "self . hold . post_source_action (prepared) ? ;",
+                "",
+                physical_preparation_post as fn(&str) -> bool,
+            ),
+            (
+                physical,
+                "AppBackupPhysical",
+                "finish_source",
+                "post_source_action (prepared)",
+                "post_source_action (Ok (Ok (())))",
+                physical_preparation_post,
+            ),
+            (
+                hold,
+                "AppBackupExclusion",
+                "post_source_action",
+                "self . check_drained ()",
+                "Ok (())",
+                actual_hold_post,
+            ),
+            (
+                hold,
+                "AppBackupExclusion",
+                "post_source_action",
+                "[requested , held]",
+                "[held , requested]",
+                actual_hold_post,
+            ),
+            (
+                hold,
+                "AppBackupExclusion",
+                "post_source_action",
+                "Err (panic) => std :: panic :: resume_unwind (panic)",
+                "Err (_) => Ok (())",
+                actual_hold_post,
+            ),
         ] {
-            let body=method(source,owner,name).block.to_token_stream().to_string();
-            assert_eq!(body.matches(target).count(),1,"{target}");
-            let block=syn::parse_str(&body.replacen(target,replacement,1)).unwrap();
-            assert!(!guard(&rewrite(source,owner,name,block)),"{target}");
+            let body = method(source, owner, name)
+                .block
+                .to_token_stream()
+                .to_string();
+            assert_eq!(body.matches(target).count(), 1, "{target}");
+            let block = syn::parse_str(&body.replacen(target, replacement, 1)).unwrap();
+            assert!(!guard(&rewrite(source, owner, name, block)), "{target}");
         }
     }
 
     #[test]
     fn actual_terminal_root_keeps_independent_negative_parents_until_whole_completion() {
-        let actual=method(include_str!("owner.rs"),"AppBackupTerminal","drop");
-        let expected:syn::Block=syn::parse_quote!({
+        let actual = method(include_str!("owner.rs"), "AppBackupTerminal", "drop");
+        let expected: syn::Block = syn::parse_quote!({
             if !self.completed {
                 self.physical.refuse();
                 self.observation.refuse();
-                *self.app_valid=false;
-                if let Some(stage)=&mut self.stage { stage.refuse(); }
-                if let Some(retired)=&mut self.retired {
+                *self.app_valid = false;
+                if let Some(stage) = &mut self.stage {
+                    stage.refuse();
+                }
+                if let Some(retired) = &mut self.retired {
                     retired.stage.refuse();
-                    if let Some(original)=&retired.original { original.refuse(); }
+                    if let Some(original) = &retired.original {
+                        original.refuse();
+                    }
                 }
             }
         });
-        assert_eq!(layout(&actual.block),layout(&expected));
-        let body=layout(&actual.block);
-        for target in ["self . physical . refuse () ;","self . observation . refuse () ;",
-            "* self . app_valid = false ;", "stage . refuse () ;", "retired . stage . refuse () ;", "original . refuse () ;"] {
-            assert!(body.contains(target),"{target}");
-            assert_ne!(layout(&syn::parse_str::<syn::Block>(&body.replacen(target,"",1)).unwrap()),layout(&expected));
+        assert_eq!(layout(&actual.block), layout(&expected));
+        let body = layout(&actual.block);
+        for target in [
+            "self . physical . refuse () ;",
+            "self . observation . refuse () ;",
+            "* self . app_valid = false ;",
+            "stage . refuse () ;",
+            "retired . stage . refuse () ;",
+            "original . refuse () ;",
+        ] {
+            assert!(body.contains(target), "{target}");
+            assert_ne!(
+                layout(&syn::parse_str::<syn::Block>(&body.replacen(target, "", 1)).unwrap()),
+                layout(&expected)
+            );
         }
     }
 }
@@ -7663,23 +7876,64 @@ mod backup_app_terminal_commit_controls {
 const _: () = {
     macro_rules! assert_not_impl {
         ($owner:ty,$bound:path) => {{
-            trait Ambiguous<T> { fn check() {} }
+            trait Ambiguous<T> {
+                fn check() {}
+            }
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <$owner as Ambiguous<_>>::check;
         }};
     }
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, Clone);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, Copy);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, Default);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, std::fmt::Debug);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, Send);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, Sync);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, std::ops::Deref);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, std::os::fd::AsFd);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, std::os::fd::AsRawFd);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, std::os::fd::IntoRawFd);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, AsRef<std::fs::File>);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, serde::Serialize);
-    assert_not_impl!(AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>, serde::Deserialize<'static>);
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Clone
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Copy
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Default
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::fmt::Debug
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Send
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Sync
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::ops::Deref
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::os::fd::AsFd
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::os::fd::AsRawFd
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::os::fd::IntoRawFd
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        AsRef<std::fs::File>
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        serde::Serialize
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        serde::Deserialize<'static>
+    );
 };

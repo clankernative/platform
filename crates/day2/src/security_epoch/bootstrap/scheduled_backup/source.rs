@@ -1100,7 +1100,8 @@ impl ActiveAppStorageContinuity {
                                 // counter/OLD BEFORE native retirement, so the
                                 // old unconditional outer live posts cannot run
                                 // after it. Its armed root owns all failure duty.
-                                let observed = observed.as_mut().expect("selected initial OLD observation");
+                                let observed =
+                                    observed.as_mut().expect("selected initial OLD observation");
                                 let mut source = AppBackupSourcePhase {
                                     physical: &mut physical,
                                     reads: &mut reads,
@@ -1202,17 +1203,28 @@ impl ActiveAppStorageContinuity {
 }
 
 impl AppBackupSourcePhase<'_, '_, '_, '_, '_, '_> {
-    fn dispose(&mut self, carrier: crate::security_epoch::native_enrollment::AppBackupCarrierTail<'_>) -> Result<()> {
+    fn dispose(
+        &mut self,
+        carrier: crate::security_epoch::native_enrollment::AppBackupCarrierTail<'_>,
+    ) -> Result<()> {
         self.check()?;
         self.await_source_closed()?;
         self.await_source_stopped()?;
         self.check()?;
         let observation = AppBackupSourceObservation {
-            reads: self.reads, observed: self.observed, lineage: self.lineage,
-            selection: self.selection, policy: self.policy,
+            reads: self.reads,
+            observed: self.observed,
+            lineage: self.lineage,
+            selection: self.selection,
+            policy: self.policy,
         };
-        self.physical.finish_source(observation, self.stage, carrier,
-            &mut self.completed, self.continuation)
+        self.physical.finish_source(
+            observation,
+            self.stage,
+            carrier,
+            &mut self.completed,
+            self.continuation,
+        )
     }
 
     fn await_source_closed(&mut self) -> Result<()> {
@@ -1277,7 +1289,9 @@ impl AppBackupSourcePhase<'_, '_, '_, '_, '_, '_> {
 
 impl Drop for AppBackupSourcePhase<'_, '_, '_, '_, '_, '_> {
     fn drop(&mut self) {
-        if !self.completed { self.refuse(); }
+        if !self.completed {
+            self.refuse();
+        }
     }
 }
 

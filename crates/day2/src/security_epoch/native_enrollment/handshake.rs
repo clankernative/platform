@@ -299,9 +299,11 @@ impl Transcript {
     pub(super) fn begin_current(&mut self, sequence: u64, purpose: StagePurpose) -> Result<()> {
         let result = (|| {
             ensure!(
-                self.complete() && !self.waiting
+                self.complete()
+                    && !self.waiting
                     && (self.storage_tail == StorageTail::Ordinary
-                        || (self.protocol == Protocol::CurrentStorage && self.actor == Actor::App
+                        || (self.protocol == Protocol::CurrentStorage
+                            && self.actor == Actor::App
                             && self.purpose == StagePurpose::CurrentRole
                             && purpose == StagePurpose::CurrentRole
                             && self.storage_tail == StorageTail::BackupDisposed)),
@@ -773,7 +775,10 @@ impl Transcript {
                 (Actor::Controller, Step::StopReleased),
             ]
         } else if self.protocol == Protocol::CurrentStorage
-            && matches!(self.storage_tail, StorageTail::BackupSource | StorageTail::BackupDisposed)
+            && matches!(
+                self.storage_tail,
+                StorageTail::BackupSource | StorageTail::BackupDisposed
+            )
         {
             &[
                 (Actor::Controller, Step::BeginReady),
@@ -911,11 +916,15 @@ impl Transcript {
     /// Only the actual consuming root may publish this clone after its one
     /// successful send, every parent post and actual native retirement.
     pub(super) fn prepare_backup_app_disposed_cursor(&self) -> Result<Self> {
-        ensure!(self.complete() && !self.waiting
-            && self.protocol == Protocol::CurrentStorage && self.actor == Actor::App
-            && self.purpose == StagePurpose::CurrentRole
-            && self.storage_tail == StorageTail::BackupSource,
-            "backup_app_disposal_cursor_incomplete");
+        ensure!(
+            self.complete()
+                && !self.waiting
+                && self.protocol == Protocol::CurrentStorage
+                && self.actor == Actor::App
+                && self.purpose == StagePurpose::CurrentRole
+                && self.storage_tail == StorageTail::BackupSource,
+            "backup_app_disposal_cursor_incomplete"
+        );
         let mut prepared = self.clone();
         prepared.storage_tail = StorageTail::BackupDisposed;
         Ok(prepared)
@@ -1252,40 +1261,76 @@ mod restore_stop_tests {
 
     #[test]
     fn prepared_app_disposal_cursor_is_same_history_data_and_original_never_rearms() {
-        let tail = [(Actor::Controller, Step::SourceClosed),
-            (Actor::Controller, Step::SourceStopped), (Actor::App, Step::AppDisposed)];
+        let tail = [
+            (Actor::Controller, Step::SourceClosed),
+            (Actor::Controller, Step::SourceStopped),
+            (Actor::App, Step::AppDisposed),
+        ];
         for replay in 0..2 {
             let mut original = prefix(Actor::App, StagePurpose::CurrentRole);
             for (offset, (actor, step)) in tail.iter().enumerate() {
-                let frame = Frame { protocol: Protocol::CurrentStorage, step: *step, sequence: None };
+                let frame = Frame {
+                    protocol: Protocol::CurrentStorage,
+                    step: *step,
+                    sequence: None,
+                };
                 original.select_frame(frame).unwrap();
-                deliver(&mut original, Actor::App, *actor, frame, clock(20 + offset as u64 + replay, true)).unwrap();
+                deliver(
+                    &mut original,
+                    Actor::App,
+                    *actor,
+                    frame,
+                    clock(20 + offset as u64 + replay, true),
+                )
+                .unwrap();
             }
             let prepared = original.prepare_backup_app_disposed_cursor().unwrap();
             assert_eq!(prepared.sequence, original.sequence);
             assert_eq!(prepared.position, original.position);
             assert_eq!(prepared.clock, original.clock);
             assert!(prepared.messages() == original.messages());
-            assert!(original.clone().begin_current(original.sequence + 1, StagePurpose::CurrentRole).is_err());
+            assert!(
+                original
+                    .clone()
+                    .begin_current(original.sequence + 1, StagePurpose::CurrentRole)
+                    .is_err()
+            );
             let mut next = prepared.clone();
-            next.begin_current(prepared.sequence + 1, StagePurpose::CurrentRole).unwrap();
+            next.begin_current(prepared.sequence + 1, StagePurpose::CurrentRole)
+                .unwrap();
             assert!(next.storage_tail == StorageTail::Ordinary && next.clock.is_none());
             for fault in 0..7 {
                 let mut cut = prepared.clone();
-                match fault { 0 => cut.position -= 1, 1 => cut.busy = true,
-                    2 => cut.waiting = true, 3 => cut.refused = true,
+                match fault {
+                    0 => cut.position -= 1,
+                    1 => cut.busy = true,
+                    2 => cut.waiting = true,
+                    3 => cut.refused = true,
                     4 => cut.actor = Actor::Controller,
                     5 => cut.purpose = StagePurpose::StorageBootstrap,
-                    _ => () }
-                let sequence = if fault == 6 { cut.sequence + 2 } else { cut.sequence + 1 };
-                assert!(cut.begin_current(sequence, StagePurpose::CurrentRole).is_err(), "{fault}");
+                    _ => (),
+                }
+                let sequence = if fault == 6 {
+                    cut.sequence + 2
+                } else {
+                    cut.sequence + 1
+                };
+                assert!(
+                    cut.begin_current(sequence, StagePurpose::CurrentRole)
+                        .is_err(),
+                    "{fault}"
+                );
             }
             for fault in 0..6 {
                 let mut cut = original.clone();
-                match fault { 0 => cut.position -= 1, 1 => cut.busy = true,
-                    2 => cut.waiting = true, 3 => cut.refused = true,
+                match fault {
+                    0 => cut.position -= 1,
+                    1 => cut.busy = true,
+                    2 => cut.waiting = true,
+                    3 => cut.refused = true,
                     4 => cut.actor = Actor::Controller,
-                    _ => cut.storage_tail = StorageTail::Ordinary }
+                    _ => cut.storage_tail = StorageTail::Ordinary,
+                }
                 assert!(cut.prepare_backup_app_disposed_cursor().is_err(), "{fault}");
             }
         }
