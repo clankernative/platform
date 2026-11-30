@@ -865,7 +865,9 @@ pub(super) fn wait(
 const _: () = {
     macro_rules! closed {
         ($bound:path) => {{
-            trait Ambiguous<T> { fn check() {} }
+            trait Ambiguous<T> {
+                fn check() {}
+            }
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <FrozenBackupAppDisposedPacket as Ambiguous<_>>::check;

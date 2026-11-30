@@ -948,9 +948,8 @@ impl AppBackupSourceObservation<'_, '_> {
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
     ) -> Result<()> {
-        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.reads.finish(stage)
-        }));
+        let requested =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.reads.finish(stage)));
         let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             stage.check_current_selection(self.policy, self.selection, NativeRole::AppHost)
         }));

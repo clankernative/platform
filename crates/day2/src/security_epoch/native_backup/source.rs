@@ -4028,7 +4028,13 @@ mod source_close_controls {
             .unwrap();
         let expected: syn::Block = syn::parse_quote!({
             ensure!(
-                !matches!(body, Body::Restore { .. } | Body::BackupSourceClosed { .. } | Body::BackupSourceStopped { .. } | Body::BackupAppDisposed { .. }),
+                !matches!(
+                    body,
+                    Body::Restore { .. }
+                        | Body::BackupSourceClosed { .. }
+                        | Body::BackupSourceStopped { .. }
+                        | Body::BackupAppDisposed { .. }
+                ),
                 "restore_peer_requires_owning_supplier"
             );
             Ok(())
