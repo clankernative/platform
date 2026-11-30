@@ -4695,7 +4695,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_app_s_repository_is_created_and_its_edge_applies_on_the_next_plan() {
+    fn a_new_app_s_repository_is_created_and_its_edge_waits_for_the_next_plan() {
         let scratch = tempfile::tempdir().unwrap();
         let request = ci_request(Mode::Apply);
         let labels = |prefix: &str| -> BTreeMap<String, String> {

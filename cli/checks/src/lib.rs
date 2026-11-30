@@ -2084,13 +2084,17 @@ mod tests {
         let output = scratch.0.join("plan");
         fs::create_dir(&instance).unwrap();
         fs::create_dir(&platform).unwrap();
+        // With forge.oidc the CLI renders app CI's workflow before validating, which
+        // runs gcloud; with no tools on PATH nothing here reaches a project.
+        let tools = scratch.0.join("no-tools");
+        fs::create_dir(&tools).unwrap();
         let (directory, checkout, new) = (
             instance.to_str().unwrap(),
             platform.to_str().unwrap(),
             output.to_str().unwrap(),
         );
         let plan = |args: &[&str], code: i32| {
-            let value = envelope(&run(args, None), code);
+            let value = envelope(&run_with(args, None, &[("PATH", tools.as_path())]), code);
             assert_eq!(value["command"], "instance.plan", "{args:?}");
             assert!(value["result"].is_null(), "{args:?}");
             (
@@ -2189,6 +2193,10 @@ mod tests {
         let output = scratch.0.join("apply");
         fs::create_dir(&instance).unwrap();
         fs::create_dir(&platform).unwrap();
+        // With forge.oidc the CLI renders app CI's workflow before validating, which
+        // runs gcloud; with no tools on PATH nothing here reaches a project.
+        let tools = scratch.0.join("no-tools");
+        fs::create_dir(&tools).unwrap();
         let (directory, checkout, plan, new) = (
             instance.to_str().unwrap(),
             platform.to_str().unwrap(),
@@ -2196,7 +2204,7 @@ mod tests {
             output.to_str().unwrap(),
         );
         let apply = |args: &[&str], code: i32| {
-            let value = envelope(&run(args, None), code);
+            let value = envelope(&run_with(args, None, &[("PATH", tools.as_path())]), code);
             assert_eq!(value["command"], "instance.apply", "{args:?}");
             assert!(value["result"].is_null(), "{args:?}");
             (

@@ -591,6 +591,8 @@ fn the_secret_is_exact_json_for_day2_json_s_forge() {
     for (bytes, code) in [
         (b"not json".to_vec(), "forge_credential_invalid"),
         (payload(json!(BOT_TOKEN)), "forge_credential_invalid"),
+        // The fields as an array are not the object.
+        (payload(json!([SERVER, BOT_TOKEN])), "forge_credential_invalid"),
         (payload(json!({"token": BOT_TOKEN})), "forge_credential_invalid"),
         (payload(json!({"server": SERVER, "token": BOT_TOKEN, "user": BOT})), "forge_credential_invalid"),
         (payload(json!({"server": SERVER, "token": ""})), "forge_credential_invalid"),

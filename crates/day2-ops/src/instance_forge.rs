@@ -272,8 +272,13 @@ struct Credential {
 /// that must name exactly `server`, day2.json's forge: a secret for another
 /// forge is refused before the token goes anywhere. Fails with a fixed code.
 pub fn credential(payload: &[u8], server: &str) -> Result<String, &'static str> {
+    // Only an object: a derived struct decoder would also take a JSON array.
+    let value: Value = day2::json::decode(payload).map_err(|_| "forge_credential_invalid")?;
+    if !value.is_object() {
+        return Err("forge_credential_invalid");
+    }
     let credential: Credential =
-        day2::json::decode(payload).map_err(|_| "forge_credential_invalid")?;
+        serde_json::from_value(value).map_err(|_| "forge_credential_invalid")?;
     if credential.server != server {
         return Err("forge_credential_server_mismatch");
     }
