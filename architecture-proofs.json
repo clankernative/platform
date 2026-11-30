@@ -17642,21 +17642,22 @@
       "consuming_methods": [],
       "owning_children": [],
       "methods": [
-        "fn capture (socket : Rc < File >) -> Self",
+        "pub (in crate :: security_epoch :: native_enrollment) fn capture (socket : Rc < File >) -> Self",
         "fn move_checked (& mut self) -> ScheduledJobSender",
         "fn post_connector (& mut self , original : & mut NativeAcquisition) -> Result < SenderPostData >",
         "fn post_connector_input (& mut self , original : & mut NativeAcquisition) -> Result < SenderPostData >",
         "fn post_proc (& mut self , original : & mut NativeAcquisition) -> Result < SenderPostData >",
         "fn post_process (& mut self , original : & mut NativeAcquisition) -> Result < SenderPostData >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn post_retained (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "fn post_socket (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "fn prepare (& mut self , received : rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >",
-        "fn refuse (& mut self)",
+        "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)",
         "fn require_checked (& self) -> Result < () >"
       ],
       "factories": [
         {
           "owner": "PendingJobSender",
-          "signature": "fn capture (socket : Rc < File >) -> Self"
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn capture (socket : Rc < File >) -> Self"
         }
       ],
       "material_uses": [
@@ -17690,11 +17691,19 @@
         },
         {
           "owner": "PendingJobSender",
-          "signature": "fn refuse (& mut self)"
+          "signature": "fn require_checked (& self) -> Result < () >"
         },
         {
           "owner": "PendingJobSender",
-          "signature": "fn require_checked (& self) -> Result < () >"
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn post_retained (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "PendingJobSender",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)"
+        },
+        {
+          "owner": "ScheduledJobSender",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn receive (received : rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition , pending : & mut PendingJobSender) -> Result < Self >"
         }
       ],
       "proof_uses": [],
@@ -17710,7 +17719,7 @@
         "pub (in crate :: security_epoch :: native_enrollment) fn check_same_submit_actor (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn commitment_data (& mut self , original : & mut NativeAcquisition) -> Result < Digest >",
         "pub (in crate :: security_epoch :: native_enrollment) fn pidfs_comparison_data (& mut self , original : & mut NativeAcquisition) -> Result < [super :: super :: protocol :: PidfsComparisonData ; 2] >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn receive (received : rustix :: net :: ReceivedPidfdPacket , socket : Rc < File > , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < Self >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn receive (received : rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition , pending : & mut PendingJobSender) -> Result < Self >",
         "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)",
         "pub (in crate :: security_epoch :: native_enrollment) fn require_process_data (& mut self , expected : & ProcessData , original : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn send_observation_bind (& mut self , issuer : & File , packet : & crate :: security_epoch :: native_enrollment :: protocol :: Packet , original : & mut NativeAcquisition) -> Result < () >"
@@ -17726,7 +17735,7 @@
         },
         {
           "owner": "ScheduledJobSender",
-          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn receive (received : rustix :: net :: ReceivedPidfdPacket , socket : Rc < File > , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < Self >"
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn receive (received : rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition , pending : & mut PendingJobSender) -> Result < Self >"
         }
       ],
       "material_uses": [
