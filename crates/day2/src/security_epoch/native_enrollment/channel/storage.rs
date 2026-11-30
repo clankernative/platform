@@ -1,7 +1,10 @@
 //! The one fixed initial-holder endpoint and per-message sender handles. No
 //! caller path, descriptor adoption, weaker credentials or renewed clock.
 
-use super::{Actor, Channel, Direction, FrozenBackupAppDisposedPacket, Protocol, Transcript, Transport, configure, wait};
+use super::{
+    Actor, Channel, Direction, FrozenBackupAppDisposedPacket, Protocol, Transcript, Transport,
+    configure, wait,
+};
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
     EnrolledRoleStage, NativeRole,
