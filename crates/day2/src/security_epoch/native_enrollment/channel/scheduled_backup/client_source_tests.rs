@@ -817,7 +817,14 @@ fn actual_public_offer_keeps_packet_and_socket_through_every_error_or_unwind_pos
             &actual.replacen(old, new, 1)
         )));
     }
-    for name in ["requested", "socket_post", "packet_post", "self_post", "connection_post", "clock_post"] {
+    for name in [
+        "requested",
+        "socket_post",
+        "packet_post",
+        "self_post",
+        "connection_post",
+        "clock_post",
+    ] {
         let old = expr(&format!("!matches!(&{name}, Ok(Ok(())))"));
         assert_eq!(actual.matches(&old).count(), 1);
         assert!(!retained_offer_posts(&replace_body(
@@ -1139,7 +1146,10 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
             local: PhantomData<Rc<()>>,
         }
     };
-    assert_eq!(owner.fields.to_token_stream().to_string(), expected.fields.to_token_stream().to_string());
+    assert_eq!(
+        owner.fields.to_token_stream().to_string(),
+        expected.fields.to_token_stream().to_string()
+    );
     assert!(
         owner
             .fields
@@ -1227,18 +1237,22 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
     }
 }
 
-
 // These are actual source/mutation controls, not a kernel or Job fixture.
 fn root_tokens(stream: proc_macro2::TokenStream) -> String {
     fn normalize(stream: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
-        stream.into_iter().filter_map(|token| match token {
-            proc_macro2::TokenTree::Punct(p) if p.as_char() == ',' => None,
-            proc_macro2::TokenTree::Group(group) => Some(proc_macro2::TokenTree::Group(
-                proc_macro2::Group::new(group.delimiter(), normalize(group.stream())))),
-            proc_macro2::TokenTree::Punct(p) => Some(proc_macro2::TokenTree::Punct(
-                proc_macro2::Punct::new(p.as_char(), proc_macro2::Spacing::Alone))),
-            other => Some(other),
-        }).collect()
+        stream
+            .into_iter()
+            .filter_map(|token| match token {
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == ',' => None,
+                proc_macro2::TokenTree::Group(group) => Some(proc_macro2::TokenTree::Group(
+                    proc_macro2::Group::new(group.delimiter(), normalize(group.stream())),
+                )),
+                proc_macro2::TokenTree::Punct(p) => Some(proc_macro2::TokenTree::Punct(
+                    proc_macro2::Punct::new(p.as_char(), proc_macro2::Spacing::Alone),
+                )),
+                other => Some(other),
+            })
+            .collect()
     }
     normalize(stream).to_string()
 }
@@ -1250,12 +1264,16 @@ fn root_function(source: &str) -> Option<syn::ItemFn> {
         _ => None,
     });
     let actual = found.next()?;
-    if found.next().is_some() { return None; }
+    if found.next().is_some() {
+        return None;
+    }
     Some(actual)
 }
 
 fn same_root_inspection(source: &str) -> bool {
-    let Some(actual) = root_function(source) else { return false; };
+    let Some(actual) = root_function(source) else {
+        return false;
+    };
     let expected: syn::ItemFn = syn::parse_quote! {
         fn root_data(file: &File, original: &mut NativeAcquisition) -> Result<(u64, u64, String)> {
             use std::os::unix::fs::MetadataExt;
@@ -1274,14 +1292,19 @@ fn same_root_inspection(source: &str) -> bool {
             Ok((metadata.dev(), metadata.ino(), boot))
         }
     };
-    actual.attrs.is_empty() && matches!(actual.vis, syn::Visibility::Inherited)
+    actual.attrs.is_empty()
+        && matches!(actual.vis, syn::Visibility::Inherited)
         && root_tokens(actual.sig.to_token_stream()) == root_tokens(expected.sig.to_token_stream())
-        && root_tokens(actual.block.to_token_stream()) == root_tokens(expected.block.to_token_stream())
+        && root_tokens(actual.block.to_token_stream())
+            == root_tokens(expected.block.to_token_stream())
 }
 
 fn independent_root_post(source: &str, selected: &str) -> bool {
-    let Some(actual) = method(source, &format!("check_{selected}_root")) else { return false; };
-    let body = format!(r#"{{
+    let Some(actual) = method(source, &format!("check_{selected}_root")) else {
+        return false;
+    };
+    let body = format!(
+        r#"{{
         if let Some(root) = &self.{selected}_root {{
             let actual = root_data(root, &mut self.original)?;
             ensure!(self.{selected}_root_data.as_ref() == Some(&actual), "backup_client_{selected}_root_changed");
@@ -1291,9 +1314,11 @@ fn independent_root_post(source: &str, selected: &str) -> bool {
                 "backup_client_{selected}_root_missing");
         }}
         Ok(())
-    }}"#);
+    }}"#
+    );
     let expected: syn::Block = syn::parse_str(&body).unwrap();
-    actual.sig.inputs.len() == 1 && actual.attrs.is_empty()
+    actual.sig.inputs.len() == 1
+        && actual.attrs.is_empty()
         && matches!(actual.vis, syn::Visibility::Inherited)
         && root_tokens(actual.block.to_token_stream()) == root_tokens(expected.to_token_stream())
 }
@@ -1303,32 +1328,49 @@ fn actual_pidfs_inspection_is_full_width_fresh_zero_time_and_bound_to_the_held_f
     assert!(same_root_inspection(SOURCE));
     let actual = root_function(SOURCE).unwrap();
     let body = actual.block.to_token_stream().to_string();
-    let whole = syn::parse_file(SOURCE).unwrap().to_token_stream().to_string();
+    let whole = syn::parse_file(SOURCE)
+        .unwrap()
+        .to_token_stream()
+        .to_string();
     assert_eq!(whole.matches(&body).count(), 1);
     for (from, to) in [
         ("usize::BITS == 64", "usize::BITS == 32"),
         ("rustix::fs::fstatfs(file)?.f_type == 0x50494446", "true"),
-        ("rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC)", "true"),
+        (
+            "rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC)",
+            "true",
+        ),
         ("file.metadata()?", "std::fs::metadata(\"/proc/self\")?"),
         ("metadata.ino() != 0", "true"),
         ("tv_sec: 0", "tv_sec: 1"),
         ("tv_nsec: 0", "tv_nsec: 1"),
         ("polls[0].revents().is_empty()", "true"),
-        ("crate::security_epoch::native_enrollment::process::boot(original)?", "String::from(\"cached\")"),
+        (
+            "crate::security_epoch::native_enrollment::process::boot(original)?",
+            "String::from(\"cached\")",
+        ),
         ("metadata.dev()", "0_u64"),
         ("metadata.ino()", "0_u64"),
     ] {
-        let from = from.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        let from = from
+            .parse::<proc_macro2::TokenStream>()
+            .unwrap()
+            .to_string();
         let to = to.parse::<proc_macro2::TokenStream>().unwrap().to_string();
         let count = body.matches(&from).count();
         assert!(count > 0);
-        assert!(!same_root_inspection(&whole.replacen(&body, &body.replacen(&from, &to, 1), 1)));
+        assert!(!same_root_inspection(&whole.replacen(
+            &body,
+            &body.replacen(&from, &to, 1),
+            1
+        )));
     }
     let from = "original . remaining () ? ;";
     assert_eq!(body.matches(from).count(), 2);
     for cut in 0..2 {
         let at = body.match_indices(from).nth(cut).unwrap().0;
-        let mut changed = body.clone();changed.replace_range(at..at+from.len(), "");
+        let mut changed = body.clone();
+        changed.replace_range(at..at + from.len(), "");
         assert!(!same_root_inspection(&whole.replacen(&body, &changed, 1)));
     }
 }
@@ -1338,46 +1380,81 @@ fn actual_each_partial_root_is_observed_before_its_saved_data_and_posts_independ
     for selected in ["self", "connection"] {
         assert!(independent_root_post(SOURCE, selected));
         let name = format!("check_{selected}_root");
-        for wrong in ["{ Ok(()) }", "{ self.check_socket() }", "{ self.check_window() }"] {
-            assert!(!independent_root_post(&replace_body(SOURCE, &name, wrong), selected));
+        for wrong in [
+            "{ Ok(()) }",
+            "{ self.check_socket() }",
+            "{ self.check_window() }",
+        ] {
+            assert!(!independent_root_post(
+                &replace_body(SOURCE, &name, wrong),
+                selected
+            ));
         }
-        let actual = method(SOURCE, &name).unwrap().block.to_token_stream().to_string();
+        let actual = method(SOURCE, &name)
+            .unwrap()
+            .block
+            .to_token_stream()
+            .to_string();
         let call = expr("root_data(root, &mut self.original)");
         assert_eq!(actual.matches(&call).count(), 1);
         let changed = actual.replacen(&call, "Ok((0_u64, 0_u64, String::new()))", 1);
-        assert!(!independent_root_post(&replace_body(SOURCE, &name, &changed), selected));
+        assert!(!independent_root_post(
+            &replace_body(SOURCE, &name, &changed),
+            selected
+        ));
     }
     // The real call-site collectors require separate catch closures before
     // settlement; neither a missing root nor its error can skip the other.
     assert!(retained_factory(SOURCE));
     assert!(retained_offer_posts(SOURCE));
     for phase in ["connect_hello", "receive_offer_data"] {
-        let actual = method(SOURCE, phase).unwrap().block.to_token_stream().to_string();
-        let owner = if phase == "connect_hello" { "client" } else { "self" };
+        let actual = method(SOURCE, phase)
+            .unwrap()
+            .block
+            .to_token_stream()
+            .to_string();
+        let owner = if phase == "connect_hello" {
+            "client"
+        } else {
+            "self"
+        };
         let from = expr(&format!("{owner}.check_connection_root()"));
         let changed = actual.replacen(&from, "Ok(())", 1);
         assert_ne!(changed, actual);
         let changed = replace_body(SOURCE, phase, &changed);
-        assert!(!if phase == "connect_hello" { retained_factory(&changed) } else { retained_offer_posts(&changed) });
+        assert!(!if phase == "connect_hello" {
+            retained_factory(&changed)
+        } else {
+            retained_offer_posts(&changed)
+        });
     }
 }
 
 #[test]
 fn actual_new_roots_come_only_from_current_process_and_actual_connected_socket() {
     assert!(fixed_hello(SOURCE));
-    let actual = method(SOURCE, "connect_and_send_hello").unwrap().block.to_token_stream().to_string();
-    let whole = syn::parse_file(SOURCE).unwrap().to_token_stream().to_string();
+    let actual = method(SOURCE, "connect_and_send_hello")
+        .unwrap()
+        .block
+        .to_token_stream()
+        .to_string();
+    let whole = syn::parse_file(SOURCE)
+        .unwrap()
+        .to_token_stream()
+        .to_string();
     assert_eq!(whole.matches(&actual).count(), 1);
-    for (from,to) in [
+    for (from, to) in [
         ("rustix::process::getpid()", "rustix::process::getppid()"),
-        ("nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"),nix::sys::socket::sockopt::PeerPidfd,)?",
-         "rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty())?"),
+        (
+            "nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"),nix::sys::socket::sockopt::PeerPidfd,)?",
+            "rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty())?",
+        ),
     ] {
         let from: syn::Expr = syn::parse_str(from).unwrap();
         let to: syn::Expr = syn::parse_str(to).unwrap();
-        let from=from.to_token_stream().to_string();
-        assert_eq!(actual.matches(&from).count(),1);
-        let changed=actual.replacen(&from,&to.to_token_stream().to_string(),1);
-        assert!(!fixed_hello(&whole.replacen(&actual,&changed,1)));
+        let from = from.to_token_stream().to_string();
+        assert_eq!(actual.matches(&from).count(), 1);
+        let changed = actual.replacen(&from, &to.to_token_stream().to_string(), 1);
+        assert!(!fixed_hello(&whole.replacen(&actual, &changed, 1)));
     }
 }

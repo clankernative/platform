@@ -84,9 +84,8 @@ impl UnadmittedScheduledBackupClient {
         // these real checks; no remembered PID, path or receipt substitutes.
         let socket_post =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| client.check_socket()));
-        let self_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            client.check_self_root()
-        }));
+        let self_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| client.check_self_root()));
         let connection_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.check_connection_root()
         }));
@@ -101,7 +100,13 @@ impl UnadmittedScheduledBackupClient {
         {
             client.refuse();
         }
-        settle(requested, socket_post, self_post, connection_post, clock_post)?;
+        settle(
+            requested,
+            socket_post,
+            self_post,
+            connection_post,
+            clock_post,
+        )?;
         Ok(client)
     }
 
@@ -115,9 +120,8 @@ impl UnadmittedScheduledBackupClient {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_socket()));
         let packet_post =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_offer_packet()));
-        let self_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.check_self_root()
-        }));
+        let self_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_self_root()));
         let connection_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check_connection_root()
         }));
@@ -133,7 +137,14 @@ impl UnadmittedScheduledBackupClient {
         {
             self.refuse();
         }
-        settle_offer(requested, socket_post, packet_post, self_post, connection_post, clock_post)
+        settle_offer(
+            requested,
+            socket_post,
+            packet_post,
+            self_post,
+            connection_post,
+            clock_post,
+        )
     }
 
     fn receive_offer_once(&mut self) -> Result<()> {
@@ -259,12 +270,16 @@ impl UnadmittedScheduledBackupClient {
             nix::sys::socket::sockopt::PeerPidfd,
         )?));
         self.connection_root_data = Some(root_data(
-            self.connection_root.as_ref().expect("installed actual connection root"),
+            self.connection_root
+                .as_ref()
+                .expect("installed actual connection root"),
             &mut self.original,
         )?);
-        ensure!(self.self_root_data.as_ref().map(|data| &data.2)
-            == self.connection_root_data.as_ref().map(|data| &data.2),
-            "backup_client_root_boot_changed");
+        ensure!(
+            self.self_root_data.as_ref().map(|data| &data.2)
+                == self.connection_root_data.as_ref().map(|data| &data.2),
+            "backup_client_root_boot_changed"
+        );
         self.check_self_root()?;
         self.check_connection_root()?;
         // Spend this one Hello before entropy, encoding or the first send.
@@ -309,11 +324,22 @@ impl UnadmittedScheduledBackupClient {
     fn check_self_root(&mut self) -> Result<()> {
         if let Some(root) = &self.self_root {
             let actual = root_data(root, &mut self.original)?;
-            ensure!(self.self_root_data.as_ref() == Some(&actual), "backup_client_self_root_changed");
+            ensure!(
+                self.self_root_data.as_ref() == Some(&actual),
+                "backup_client_self_root_changed"
+            );
         } else {
-            ensure!(self.self_root_data.is_none()
-                && matches!(self.progress, Progress::Captured | Progress::SocketHeld | Progress::Connected | Progress::Refused),
-                "backup_client_self_root_missing");
+            ensure!(
+                self.self_root_data.is_none()
+                    && matches!(
+                        self.progress,
+                        Progress::Captured
+                            | Progress::SocketHeld
+                            | Progress::Connected
+                            | Progress::Refused
+                    ),
+                "backup_client_self_root_missing"
+            );
         }
         Ok(())
     }
@@ -321,11 +347,22 @@ impl UnadmittedScheduledBackupClient {
     fn check_connection_root(&mut self) -> Result<()> {
         if let Some(root) = &self.connection_root {
             let actual = root_data(root, &mut self.original)?;
-            ensure!(self.connection_root_data.as_ref() == Some(&actual), "backup_client_connection_root_changed");
+            ensure!(
+                self.connection_root_data.as_ref() == Some(&actual),
+                "backup_client_connection_root_changed"
+            );
         } else {
-            ensure!(self.connection_root_data.is_none()
-                && matches!(self.progress, Progress::Captured | Progress::SocketHeld | Progress::Connected | Progress::Refused),
-                "backup_client_connection_root_missing");
+            ensure!(
+                self.connection_root_data.is_none()
+                    && matches!(
+                        self.progress,
+                        Progress::Captured
+                            | Progress::SocketHeld
+                            | Progress::Connected
+                            | Progress::Refused
+                    ),
+                "backup_client_connection_root_missing"
+            );
         }
         Ok(())
     }
@@ -382,15 +419,29 @@ fn root_data(file: &File, original: &mut NativeAcquisition) -> Result<(u64, u64,
     original.remaining()?;
     ensure!(usize::BITS == 64, "backup_client_root_width_unsupported");
     // Linux v6.12 include/uapi/linux/magic.h: PID_FS_MAGIC ("PIDF").
-    ensure!(rustix::fs::fstatfs(file)?.f_type == 0x50494446, "backup_client_root_filesystem");
-    ensure!(rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC),
-        "backup_client_root_cloexec");
+    ensure!(
+        rustix::fs::fstatfs(file)?.f_type == 0x50494446,
+        "backup_client_root_filesystem"
+    );
+    ensure!(
+        rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC),
+        "backup_client_root_cloexec"
+    );
     let metadata = file.metadata()?;
     // pidfs masks S_IFMT: no regular-file or anon-inode-path surrogate.
     ensure!(metadata.ino() != 0, "backup_client_root_inode");
     let mut polls = [rustix::event::PollFd::new(file, PollFlags::IN)];
-    ensure!(rustix::event::poll(&mut polls, Some(&rustix::event::Timespec { tv_sec: 0, tv_nsec: 0 }))? == 0
-        && polls[0].revents().is_empty(), "backup_client_root_signalled");
+    ensure!(
+        rustix::event::poll(
+            &mut polls,
+            Some(&rustix::event::Timespec {
+                tv_sec: 0,
+                tv_nsec: 0
+            })
+        )? == 0
+            && polls[0].revents().is_empty(),
+        "backup_client_root_signalled"
+    );
     let boot = crate::security_epoch::native_enrollment::process::boot(original)?;
     original.remaining()?;
     Ok((metadata.dev(), metadata.ino(), boot))
