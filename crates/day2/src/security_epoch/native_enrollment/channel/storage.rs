@@ -1,7 +1,7 @@
 //! The one fixed initial-holder endpoint and per-message sender handles. No
 //! caller path, descriptor adoption, weaker credentials or renewed clock.
 
-use super::{Actor, Channel, Direction, Protocol, Transcript, Transport, configure, wait};
+use super::{Actor, Channel, Direction, FrozenBackupAppDisposedPacket, Protocol, Transcript, Transport, configure, wait};
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
     EnrolledRoleStage, NativeRole,
@@ -126,7 +126,7 @@ impl Channel {
         message: &Message,
         stage: &mut EnrolledRoleStage<'_>,
         acquisition: &mut NativeAcquisition,
-    ) -> Result<super::FrozenBackupAppDisposedPacket> {
+    ) -> Result<FrozenBackupAppDisposedPacket> {
         let result = (|| {
             self.check_storage_open(stage, acquisition)?;
             stage.require_current_role()?;
@@ -152,7 +152,7 @@ impl Channel {
             self.check_storage_open(stage, acquisition)?;
             // Inert whole moves only; the actual channel cursor has NOT been
             // advanced and no packet has been sent or externally published.
-            Ok(super::FrozenBackupAppDisposedPacket {
+            Ok(FrozenBackupAppDisposedPacket {
                 socket: Rc::clone(&self.socket),
                 refused: Rc::clone(&self.refused),
                 bytes,
