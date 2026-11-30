@@ -665,7 +665,32 @@ const _: () = {
     closed!(Terminal);
     closed!(AppAuthorityStop<'static>);
     closed!(AppBackupExclusion<'static>);
-};
+    assert_not_impl!(AppBackupTerminalSlot<'static>, Clone);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, Copy);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, Default);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, std::fmt::Debug);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, Send);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, Sync);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, std::ops::Deref);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, std::os::fd::AsFd);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, std::os::fd::AsRawFd);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, std::os::fd::IntoRawFd);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, AsRef<std::fs::File>);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, serde::Serialize);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, serde::Deserialize<'static>);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, Clone);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, Copy);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, Default);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, std::fmt::Debug);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, Send);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, Sync);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, std::ops::Deref);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, std::os::fd::AsFd);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, std::os::fd::AsRawFd);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, std::os::fd::IntoRawFd);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, AsRef<std::fs::File>);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, serde::Serialize);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, serde::Deserialize<'static>);};
 
 #[cfg(test)]
 mod sql_debt_tests;
@@ -2504,42 +2529,3 @@ mod tests {
         Ok(())
     }
 }
-
-const _: () = {
-    macro_rules! assert_not_impl {
-        ($owner:ty,$bound:path) => {{
-            trait Ambiguous<T> {
-                fn check() {}
-            }
-            impl<T: ?Sized> Ambiguous<()> for T {}
-            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
-            let _ = <$owner as Ambiguous<_>>::check;
-        }};
-    }
-    assert_not_impl!(AppBackupTerminalSlot<'static>, Clone);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, Copy);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, Default);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, std::fmt::Debug);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, Send);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, Sync);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, std::ops::Deref);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, std::os::fd::AsFd);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, std::os::fd::AsRawFd);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, std::os::fd::IntoRawFd);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, AsRef<std::fs::File>);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, serde::Serialize);
-    assert_not_impl!(AppBackupTerminalSlot<'static>, serde::Deserialize<'static>);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, Clone);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, Copy);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, Default);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, std::fmt::Debug);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, Send);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, Sync);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, std::ops::Deref);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, std::os::fd::AsFd);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, std::os::fd::AsRawFd);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, std::os::fd::IntoRawFd);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, AsRef<std::fs::File>);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, serde::Serialize);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, serde::Deserialize<'static>);
-};

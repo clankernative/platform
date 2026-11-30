@@ -4334,7 +4334,58 @@ const _: () = {
     assert_not_impl!(Sync);
     assert_not_impl!(serde::Serialize);
     assert_not_impl!(serde::Deserialize<'static>);
-};
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Clone
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Copy
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Default
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::fmt::Debug
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Send
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Sync
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::ops::Deref
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::os::fd::AsFd
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::os::fd::AsRawFd
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::os::fd::IntoRawFd
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        AsRef<std::fs::File>
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        serde::Serialize
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        serde::Deserialize<'static>
+    );};
 
 impl Drop for EnrolledCurrentRequest {
     fn drop(&mut self) {
@@ -7948,68 +7999,3 @@ mod backup_app_terminal_commit_controls {
         }
     }
 }
-
-const _: () = {
-    macro_rules! assert_not_impl {
-        ($owner:ty,$bound:path) => {{
-            trait Ambiguous<T> {
-                fn check() {}
-            }
-            impl<T: ?Sized> Ambiguous<()> for T {}
-            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
-            let _ = <$owner as Ambiguous<_>>::check;
-        }};
-    }
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        Clone
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        Copy
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        Default
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        std::fmt::Debug
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        Send
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        Sync
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        std::ops::Deref
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        std::os::fd::AsFd
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        std::os::fd::AsRawFd
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        std::os::fd::IntoRawFd
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        AsRef<std::fs::File>
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        serde::Serialize
-    );
-    assert_not_impl!(
-        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
-        serde::Deserialize<'static>
-    );
-};
