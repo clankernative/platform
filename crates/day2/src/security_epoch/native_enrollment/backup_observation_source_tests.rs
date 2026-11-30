@@ -4617,12 +4617,12 @@ fn job_sender_custody_contract(methods: &std::collections::BTreeMap<(&str, &str)
         && ordered(
             post,
             &[
-                "let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_socket(original) }));",
+                "let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_socket(original)));",
                 "let proc_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_proc(original).map(|_| ()) }));",
                 "let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_process(original).map(|_| ()) }));",
                 "let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_connector(original).map(|_| ()) }));",
                 "let raw_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_connector_input(original).map(|_| ()) }));",
-                "let packet_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { match &self.packet { Some(packet) => super::live_borrowed(packet.process.as_fd(), original), None => Ok(()), } }));",
+                "let packet_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &self.packet { Some(packet) => super::live_borrowed(packet.process.as_fd(), original), None => Ok(()), }));",
                 "settle_scheduled_backup_posts([socket_post, proc_post, process_post, connector_post, raw_post, packet_post])",
                 "if !matches!(&posts, Ok(Ok(()))) { self.refuse(); original.refuse(); }",
                 "Err(panic) => std::panic::resume_unwind(panic)",
