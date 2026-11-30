@@ -3467,7 +3467,73 @@ fn actual_outer_backup_action_drop_refuses_real_shared_inputs_and_exposes_no_fin
     assert!(!source.contains(".finish("));
 }
 
+// A constructor control for the reviewed exception: select both actual fields
+// from ONE whole native request, after the SAME owner/request binding check.
+fn saved_backup_borrow_contract(owner: &str, frame: &str) -> bool {
+    let constructor = outer_selected_method(frame, "EnrolledStageFrame < 'a >", "scheduled_backup");
+    let signature: syn::ImplItemFn = syn::parse_quote!(
+        pub(super) fn scheduled_backup(request: &'a mut EnrolledCurrentRequest) -> Result<Self> { unreachable!() }
+    );
+    constructor.vis.to_token_stream().to_string() == signature.vis.to_token_stream().to_string()
+        && constructor.sig.to_token_stream().to_string() == signature.sig.to_token_stream().to_string()
+        && canonical(constructor.block.to_token_stream()).to_string() == fragment(r#"{
+            let valid = !request.finished && request.role == NativeRole::EpochController
+                && request.acquisition.as_ref().is_some_and(|frame| frame.inner.guard.is_none());
+            if !valid {request.refuse(); anyhow::bail!("backup_saved_request_not_available");}
+            let EnrolledCurrentRequest {acquisition, finished, ..} = request;
+            Ok(Self {source: StageSource::ScheduledBackup {
+                frame: acquisition.as_mut().expect("checked saved backup request"), finished,
+            }})
+        }"#)
+        && canonical(outer_selected_method(owner, "EnrolledProcessRoleOwner", "borrow_saved_backup_request").block.to_token_stream()).to_string() == fragment(r#"{
+            if self.role != NativeRole::EpochController {
+                self.refused = true; request.refuse(); anyhow::bail!("backup_saved_request_controller_required");
+            }
+            let deadline = self.check_saved_request(request)?;
+            let acquisition = match EnrolledStageFrame::scheduled_backup(request) {
+                Ok(frame) => frame,
+                Err(error) => {self.refused = true; return Err(error);}
+            };
+            let mut stage = EnrolledRoleStage {owner: self, purpose: StagePurpose::CurrentRole, acquisition, deadline};
+            stage.check()?;
+            Ok(stage)
+        }"#)
+}
+
+#[test]
+fn saved_backup_borrow_cannot_pair_a_foreign_completion_bit_or_skip_native_request_binding() {
+    let owner = include_str!("owner.rs");
+    let frame = include_str!("owner/request_frame.rs");
+    assert!(saved_backup_borrow_contract(owner, frame));
+    for (from, to) in [
+        ("!request.finished", "true"),
+        ("request.role == NativeRole::EpochController", "true"),
+        ("frame.inner.guard.is_none()", "true"),
+        ("let EnrolledCurrentRequest {acquisition, finished, ..} = request;", "let EnrolledCurrentRequest {acquisition, finished, ..} = foreign;"),
+        ("frame: acquisition.as_mut().expect(\"checked saved backup request\"), finished,", "frame: acquisition.as_mut().expect(\"checked saved backup request\"), finished: &mut unrelated,"),
+    ] {
+        let changed = outer_mutate_method(frame, "EnrolledStageFrame < 'a >", "scheduled_backup", from, to);
+        assert!(!saved_backup_borrow_contract(owner, &changed), "whole-request mutant {from}");
+    }
+    for (from, to) in [
+        ("self.role != NativeRole::EpochController", "false"),
+        ("self.check_saved_request(request)?", "unrelated()?"),
+        ("EnrolledStageFrame::scheduled_backup(request)", "EnrolledStageFrame::scheduled_backup(foreign)"),
+        ("StagePurpose::CurrentRole", "StagePurpose::StorageBootstrap"),
+        ("stage.check()?;", ""),
+    ] {
+        let changed = outer_mutate_method(owner, "EnrolledProcessRoleOwner", "borrow_saved_backup_request", from, to);
+        assert!(!saved_backup_borrow_contract(&changed, frame), "native borrow mutant {from}");
+    }
+}
+
 fn saved_backup_retirement_contract(owner: &str, frame: &str, outer: &str) -> bool {
+    let terminal = canonical(
+        outer_selected_method(owner, "EnrolledRoleStage < 'role >", "retire_saved_backup_original").block.to_token_stream(),
+    ).to_string();
+    let saved = canonical(
+        outer_selected_method(frame, "EnrolledStageFrame < 'a >", "retire_saved_backup").block.to_token_stream(),
+    ).to_string();
     let owner = canonical(
         outer_selected_method(owner, "EnrolledCurrentRequest", "retire_scheduled_backup")
             .block
@@ -3496,29 +3562,39 @@ fn saved_backup_retirement_contract(owner: &str, frame: &str, outer: &str) -> bo
         == fragment(
             "{self.check()?; self.parent.request.retire_scheduled_backup(self.parent.controller, &mut self.parent.original)?; self.parent.retired=true; Ok(RetiredScheduledBackupAction {_action:self})}",
         )
-        && owner
-            == fragment(
-                r#"{
+        && owner == fragment(r#"{
             let requested = (|| {
-                {
-                    let mut stage = owner.borrow_current_request(self)?;
-                    stage.require_current_role()?;
-                    ensure!(stage.owner.role == NativeRole::EpochController, "backup_retirement_controller_required");
-                    stage.check_serving_acquisition(original)?;
-                }
-                #[cfg(not(target_os = "linux"))]
-                anyhow::bail!("backup_retirement_platform_unsupported");
-                #[cfg(target_os = "linux")]
-                {
-                    self.frame_mut()?.retire_scheduled_backup(&mut owner.clock, original)?;
-                    self.finished = true;
-                    Ok(())
-                }
+                let mut stage = owner.borrow_saved_backup_request(self)?;
+                stage.retire_saved_backup_original(original)
             })();
             if requested.is_err() {self.refuse(); original.refuse(); owner.refused = true;}
             requested
-        }"#,
-            )
+        }"#)
+        && terminal == fragment(r#"{
+            let requested = (|| {
+                self.require_current_role()?;
+                ensure!(self.owner.role == NativeRole::EpochController, "backup_retirement_controller_required");
+                self.check_serving_acquisition(original)?;
+                #[cfg(not(target_os = "linux"))]
+                anyhow::bail!("backup_retirement_platform_unsupported");
+                #[cfg(target_os = "linux")]
+                {self.acquisition.retire_saved_backup(&mut self.owner.clock, original)}
+            })();
+            if requested.is_err() {self.refuse(); original.refuse(); self.owner.refused = true;}
+            requested
+        }"#)
+        && saved == fragment(r#"{
+            let requested = match &mut self.source {
+                StageSource::ScheduledBackup {frame, finished} if !**finished => {
+                    let retired = frame.retire_scheduled_backup(clock, original);
+                    if retired.is_ok() {**finished = true;}
+                    retired
+                }
+                _ => Err(anyhow::anyhow!("backup_saved_request_retirement_required")),
+            };
+            if requested.is_err() {self.refuse(); original.refuse(); clock.refuse();}
+            requested
+        }"#)
         && frame
             == fragment(
                 r#"{
@@ -3544,32 +3620,38 @@ fn actual_saved_backup_retirement_keeps_the_whole_parent_and_final_narrowed_samp
     let frame = include_str!("owner/request_frame.rs");
     let outer = include_str!("scheduled_backup_action.rs");
     assert!(saved_backup_retirement_contract(owner, frame, outer));
+    // Preserve each old semantic cut at its ACTUAL new boundary: the whole
+    // saved owner, same-stage role/original checks, then the exact final clock.
     for (from, to) in [
-        (
-            "owner.borrow_current_request(self)?",
-            "owner.begin_current_role_stage()?",
-        ),
-        ("stage.require_current_role()?;", ""),
-        ("stage.owner.role == NativeRole::EpochController", "true"),
-        ("stage.check_serving_acquisition(original)?;", ""),
-        (
-            ".retire_scheduled_backup(&mut owner.clock, original)?",
-            ".retire_scheduled_backup(&mut owner.clock, foreign)?",
-        ),
-        ("self.finished = true;", ""),
+        ("owner.borrow_saved_backup_request(self)?", "owner.begin_current_role_stage()?"),
+        ("stage.retire_saved_backup_original(original)", "stage.retire_saved_backup_original(foreign)"),
         ("original.refuse();", ""),
     ] {
-        let changed = outer_mutate_method(
-            owner,
-            "EnrolledCurrentRequest",
-            "retire_scheduled_backup",
-            from,
-            to,
-        );
-        assert!(
-            !saved_backup_retirement_contract(&changed, frame, outer),
-            "owner mutant {from}"
-        );
+        let changed = outer_mutate_method(owner, "EnrolledCurrentRequest", "retire_scheduled_backup", from, to);
+        assert!(!saved_backup_retirement_contract(&changed, frame, outer), "owner mutant {from}");
+    }
+    for (from, to) in [
+        ("self.require_current_role()?;", ""),
+        ("self.owner.role == NativeRole::EpochController", "true"),
+        ("self.check_serving_acquisition(original)?;", ""),
+        ("self.acquisition.retire_saved_backup(&mut self.owner.clock, original)", "self.acquisition.retire_saved_backup(&mut self.owner.clock, foreign)"),
+        ("original.refuse();", ""),
+    ] {
+        let changed = outer_mutate_method(owner, "EnrolledRoleStage < 'role >", "retire_saved_backup_original", from, to);
+        assert!(!saved_backup_retirement_contract(&changed, frame, outer), "stage mutant {from}");
+    }
+    for (from, to) in [
+        ("if !**finished", "if true"),
+        ("**finished = true;", ""),
+        ("retired.is_ok()", "true"),
+        ("let retired = frame.retire_scheduled_backup(clock, original);", "**finished = true; let retired = frame.retire_scheduled_backup(clock, original);"),
+        ("frame.retire_scheduled_backup(clock, original)", "Ok(())"),
+        ("self.refuse();", ""),
+        ("original.refuse();", ""),
+        ("clock.refuse();", ""),
+    ] {
+        let changed = outer_mutate_method(frame, "EnrolledStageFrame < 'a >", "retire_saved_backup", from, to);
+        assert!(!saved_backup_retirement_contract(owner, &changed, outer), "saved-mode mutant {from}");
     }
     for (from, to) in [
         ("self.inner.guard.is_none()", "true"),
