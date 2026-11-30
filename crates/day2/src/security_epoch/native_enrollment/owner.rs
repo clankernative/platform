@@ -3025,7 +3025,7 @@ impl<'role> EnrolledRoleStage<'role> {
         &'retired mut self,
     ) -> Result<RetiredBackupAppNative<'retired, 'role>> {
         // Install whole-owner negative cleanup BEFORE any fallible check.
-        let mut retired = RetiredBackupAppNative {
+        let retired = RetiredBackupAppNative {
             stage: self,
             original: None,
         };
@@ -3044,6 +3044,7 @@ impl<'role> EnrolledRoleStage<'role> {
             stage.acquisition.check_guard(stage.owner, stage.purpose)?;
             let original = stage.acquisition.retire_owned(&mut stage.owner.clock)?;
             // Only infallible owning moves follow the real final sample.
+            let mut retired = retired;
             retired.original = Some(original);
             Ok(retired)
         }

@@ -1125,7 +1125,7 @@ mod tests {
             &'retired mut self
         ) -> Result<RetiredBackupAppNative<'retired, 'role>>);
         let expected: syn::Block = syn::parse_quote!({
-            let mut retired = RetiredBackupAppNative {
+            let retired = RetiredBackupAppNative {
                 stage: self,
                 original: None,
             };
@@ -1143,6 +1143,7 @@ mod tests {
             {
                 stage.acquisition.check_guard(stage.owner, stage.purpose)?;
                 let original = stage.acquisition.retire_owned(&mut stage.owner.clock)?;
+                let mut retired = retired;
                 retired.original = Some(original);
                 Ok(retired)
             }
