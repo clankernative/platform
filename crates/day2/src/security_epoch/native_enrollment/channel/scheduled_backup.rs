@@ -9,7 +9,10 @@ use crate::security_epoch::{
         EnrolledRoleStage, SameEnrolledOwner,
         issuer_peer::IssuerReceipt,
         owner::BackupSubmitOriginal,
-        process::{backup_anchor::{PendingJobSender, ScheduledJobSender}, pidfs_data},
+        process::{
+            backup_anchor::{PendingJobSender, ScheduledJobSender},
+            pidfs_data,
+        },
         protocol::{
             BackupObserverIdentityData, SignedBackupObservation,
             backup_handoff::{ControllerRootData, PreparedControllerOfferData},
@@ -448,7 +451,11 @@ impl PendingBackupSubmit {
         )?);
         let mut hello_bytes = [0_u8; requester::MAX_HELLO_BYTES];
         self.hello_receive = Some(PendingJobSender::capture(Rc::clone(
-            &self.connection.as_ref().expect("captured actual connection").socket,
+            &self
+                .connection
+                .as_ref()
+                .expect("captured actual connection")
+                .socket,
         )));
         // The receiver may return Io AFTER consumption. Wait first, then one
         // receive: AGAIN/INTR and every other error are terminal, never retried.
@@ -481,7 +488,9 @@ impl PendingBackupSubmit {
                 .expect("installed actual Hello packet"),
             &selected.executable,
             original,
-            self.hello_receive.as_mut().expect("installed actual Hello receive"),
+            self.hello_receive
+                .as_mut()
+                .expect("installed actual Hello receive"),
         )?);
         let requester_nonce = requester::decode_hello_data(&hello_bytes[..hello_count])?;
         let identity = stage.storage()?.backup_observer_identity_data(original)?;
@@ -598,7 +607,11 @@ impl PendingBackupSubmit {
         }
         let mut bytes = [0_u8; MAX_SUBMIT];
         self.submit_receive = Some(PendingJobSender::capture(Rc::clone(
-            &self.connection.as_ref().expect("captured actual connection").socket,
+            &self
+                .connection
+                .as_ref()
+                .expect("captured actual connection")
+                .socket,
         )));
         wait(
             &self
@@ -629,7 +642,9 @@ impl PendingBackupSubmit {
                 .expect("installed actual Submit packet"),
             &selected.executable,
             original,
-            self.submit_receive.as_mut().expect("installed actual Submit receive"),
+            self.submit_receive
+                .as_mut()
+                .expect("installed actual Submit receive"),
         )?);
         self.hello_sender
             .as_mut()

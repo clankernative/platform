@@ -4614,17 +4614,20 @@ fn job_sender_custody_contract(methods: &std::collections::BTreeMap<(&str, &str)
         .matches(&fragment("std::panic::catch_unwind"))
         .count()
         == 2
-        && ordered(post, &[
-            "let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_socket(original) }));",
-            "let proc_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_proc(original).map(|_| ()) }));",
-            "let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_process(original).map(|_| ()) }));",
-            "let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_connector(original).map(|_| ()) }));",
-            "let raw_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_connector_input(original).map(|_| ()) }));",
-            "let packet_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { match &self.packet { Some(packet) => super::live_borrowed(packet.process.as_fd(), original), None => Ok(()), } }));",
-            "settle_scheduled_backup_posts([socket_post, proc_post, process_post, connector_post, raw_post, packet_post])",
-            "if !matches!(&posts, Ok(Ok(()))) { self.refuse(); original.refuse(); }",
-            "Err(panic) => std::panic::resume_unwind(panic)",
-        ])
+        && ordered(
+            post,
+            &[
+                "let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_socket(original) }));",
+                "let proc_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_proc(original).map(|_| ()) }));",
+                "let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_process(original).map(|_| ()) }));",
+                "let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_connector(original).map(|_| ()) }));",
+                "let raw_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_connector_input(original).map(|_| ()) }));",
+                "let packet_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { match &self.packet { Some(packet) => super::live_borrowed(packet.process.as_fd(), original), None => Ok(()), } }));",
+                "settle_scheduled_backup_posts([socket_post, proc_post, process_post, connector_post, raw_post, packet_post])",
+                "if !matches!(&posts, Ok(Ok(()))) { self.refuse(); original.refuse(); }",
+                "Err(panic) => std::panic::resume_unwind(panic)",
+            ],
+        )
         && post.matches(&fragment("std::panic::catch_unwind")).count() == 6
         && ordered(
             prepare,
@@ -4805,7 +4808,11 @@ fn retained_sender_attempt_contract(channel: &str, process: &str) -> bool {
     };
     if canonical(receive.sig.to_token_stream()).to_string()
         != canonical(expected.to_token_stream()).to_string()
-        || receive.block.to_token_stream().to_string().contains("capture")
+        || receive
+            .block
+            .to_token_stream()
+            .to_string()
+            .contains("capture")
     {
         return false;
     }
@@ -4817,11 +4824,17 @@ fn retained_sender_attempt_contract(channel: &str, process: &str) -> bool {
         let installed = fragment(&format!(
             "self.{field}_receive = Some(PendingJobSender::capture(Rc::clone(&self.connection.as_ref().expect(\"captured actual connection\").socket)));"
         ));
-        let Some((_, after_install)) = actual.split_once(&installed) else { return false; };
+        let Some((_, after_install)) = actual.split_once(&installed) else {
+            return false;
+        };
         let Some((_, after_wait)) = after_install.split_once(&fragment(
             "wait(&self.connection.as_ref().expect(\"captured actual connection\").socket, PollFlags::IN, original)?;"
         )) else { return false; };
-        let bytes = if field == "hello" { "hello_bytes" } else { "bytes" };
+        let bytes = if field == "hello" {
+            "hello_bytes"
+        } else {
+            "bytes"
+        };
         let Some((_, after_packet)) = after_wait.split_once(&fragment(&format!(
             "self.{field}_packet = Some(net::recv_pidfd_packet(&self.connection.as_ref().expect(\"captured actual connection\").socket, &mut [IoSliceMut::new(&mut {bytes})])?);"
         ))) else { return false; };
@@ -4829,7 +4842,9 @@ fn retained_sender_attempt_contract(channel: &str, process: &str) -> bool {
         let received = fragment(&format!(
             "self.{sender} = Some(ScheduledJobSender::receive(self.{field}_packet.take().expect(\"installed actual {word} packet\"), &selected.executable, original, self.{field}_receive.as_mut().expect(\"installed actual {word} receive\"))?);"
         ));
-        if !after_packet.contains(&received) || actual.matches(&installed).count() != 1 { return false; }
+        if !after_packet.contains(&received) || actual.matches(&installed).count() != 1 {
+            return false;
+        }
     }
     let post = selected_method(channel, "PendingBackupSubmit", "post_submit_all");
     let refusal = selected_method(channel, "PendingBackupSubmit", "refuse");
@@ -4840,7 +4855,10 @@ fn retained_sender_attempt_contract(channel: &str, process: &str) -> bool {
         if post.matches(&actual).count() != 1
             || !refusal.contains(&fragment(&format!(
                 "if let Some(pending) = &mut self.{field}_receive {{ pending.refuse(); }}"
-            ))) { return false; }
+            )))
+        {
+            return false;
+        }
     }
     post.contains(&fragment("settle_scheduled_backup_posts([original_post, resource_post, hello_post, sender_post, whole_post, stage_post, controller_post, hello_receive_post, submit_receive_post])"))
         && selected_method(process, "PendingJobSender", "prepare").contains(&fragment("self.packet = Some(received);"))
@@ -4853,23 +4871,44 @@ fn actual_sender_attempt_is_owned_by_the_enclosing_submit_through_every_partial_
     let process = include_str!("process/backup_anchor.rs");
     assert!(retained_sender_attempt_contract(channel, process));
     for field in ["hello", "submit"] {
-        let phase = if field == "hello" { "prepare_hello" } else { "prepare_submit" };
+        let phase = if field == "hello" {
+            "prepare_hello"
+        } else {
+            "prepare_submit"
+        };
         let actual = outer_selected_method(channel, "PendingBackupSubmit", phase);
         let mut constructors = actual.block.stmts.iter().filter(|statement| {
-            canonical(statement.to_token_stream()).to_string().starts_with(&fragment(
-                &format!("self.{field}_receive =")
-            ))
+            canonical(statement.to_token_stream())
+                .to_string()
+                .starts_with(&fragment(&format!("self.{field}_receive =")))
         });
         let constructor = constructors.next().unwrap().to_token_stream().to_string();
         assert!(constructors.next().is_none());
         for (method, from, to) in [
             (phase.to_owned(), constructor, "".to_owned()),
-            (phase.to_owned(), format!("self.{field}_receive.as_mut()"), "foreign_receive.as_mut()".to_owned()),
-            ("post_submit_all".to_owned(), format!("match &mut self.{field}_receive {{ Some(pending) => pending.post_retained(original), None => Ok(()), }}"), "Ok(())".to_owned()),
-            ("refuse".to_owned(), format!("if let Some(pending) = &mut self.{field}_receive {{ pending.refuse(); }}"), "".to_owned()),
+            (
+                phase.to_owned(),
+                format!("self.{field}_receive.as_mut()"),
+                "foreign_receive.as_mut()".to_owned(),
+            ),
+            (
+                "post_submit_all".to_owned(),
+                format!(
+                    "match &mut self.{field}_receive {{ Some(pending) => pending.post_retained(original), None => Ok(()), }}"
+                ),
+                "Ok(())".to_owned(),
+            ),
+            (
+                "refuse".to_owned(),
+                format!("if let Some(pending) = &mut self.{field}_receive {{ pending.refuse(); }}"),
+                "".to_owned(),
+            ),
         ] {
             let changed = outer_mutate_method(channel, "PendingBackupSubmit", &method, &from, &to);
-            assert!(!retained_sender_attempt_contract(&changed, process), "{field}/{method}");
+            assert!(
+                !retained_sender_attempt_contract(&changed, process),
+                "{field}/{method}"
+            );
         }
     }
     for (method, from, to) in [
@@ -4886,14 +4925,23 @@ fn partial_sender_outer_post_histories_keep_custody_and_the_first_error_until_al
     // MODEL ONLY, joined to the actual fields/posts by the source controls.
     // No PIDFD, native role, stage, request or source owner is constructed.
     use crate::security_epoch::bootstrap::settle_scheduled_backup_posts;
-    use std::{cell::{Cell, RefCell}, rc::Rc, sync::Arc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+        sync::Arc,
+    };
     #[derive(Debug)]
     struct Cause(Arc<()>);
     impl std::fmt::Display for Cause {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("model sender refusal") }
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("model sender refusal")
+        }
     }
     impl std::error::Error for Cause {}
-    struct Held { outer_closed: Rc<Cell<bool>>, dropped: Rc<Cell<usize>> }
+    struct Held {
+        outer_closed: Rc<Cell<bool>>,
+        dropped: Rc<Cell<usize>>,
+    }
     impl Drop for Held {
         fn drop(&mut self) {
             assert!(self.outer_closed.get());
@@ -4904,32 +4952,47 @@ fn partial_sender_outer_post_histories_keep_custody_and_the_first_error_until_al
         for unwind in [false, true] {
             let closed = Rc::new(Cell::new(false));
             let dropped = Rc::new(Cell::new(0));
-            let held = (0..installed).map(|_| Held { outer_closed: Rc::clone(&closed), dropped: Rc::clone(&dropped) }).collect::<Vec<_>>();
+            let held = (0..installed)
+                .map(|_| Held {
+                    outer_closed: Rc::clone(&closed),
+                    dropped: Rc::clone(&dropped),
+                })
+                .collect::<Vec<_>>();
             let events = RefCell::new(Vec::new());
             let primary = Arc::new(());
-            let received = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
-                events.borrow_mut().push(0);
-                if unwind { std::panic::panic_any(191_u32); }
-                Err(anyhow::Error::new(Cause(Arc::clone(&primary))))
-            }));
+            let received =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
+                    events.borrow_mut().push(0);
+                    if unwind {
+                        std::panic::panic_any(191_u32);
+                    }
+                    Err(anyhow::Error::new(Cause(Arc::clone(&primary))))
+                }));
             let posts: [_; 9] = std::array::from_fn(|index| {
                 let step = index + 1;
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
                     assert_eq!(dropped.get(), 0);
                     events.borrow_mut().push(step);
-                    if step == 7 { anyhow::bail!("later_outer_post_refused"); }
+                    if step == 7 {
+                        anyhow::bail!("later_outer_post_refused");
+                    }
                     Ok(())
                 }))
             });
-            let posts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
-                settle_scheduled_backup_posts(posts).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            }));
+            let posts =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
+                    settle_scheduled_backup_posts(posts)
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                }));
             let result = settle_scheduled_backup_posts([received, posts]);
             if unwind {
                 assert_eq!(*result.unwrap_err().downcast::<u32>().unwrap(), 191);
             } else {
                 let error = result.unwrap().unwrap_err();
-                assert!(Arc::ptr_eq(&error.downcast_ref::<Cause>().unwrap().0, &primary));
+                assert!(Arc::ptr_eq(
+                    &error.downcast_ref::<Cause>().unwrap().0,
+                    &primary
+                ));
             }
             assert_eq!(*events.borrow(), (0..=9).collect::<Vec<_>>());
             closed.set(true);
