@@ -7,7 +7,8 @@ use super::{PATH, configure, idle_open, require_idle_socket_profile, wait};
 use crate::security_epoch::{
     native_clock::NativeAcquisition,
     native_enrollment::{
-        protocol::{self, backup_handoff},
+        protocol::{self, backup_handoff, PidfsComparisonData},
+        process::pidfs_data as root_data,
         scheduled_backup_client_result::{settle, settle_offer},
     },
     scheduled_backup::requester,
@@ -42,9 +43,9 @@ pub(super) struct UnadmittedScheduledBackupClient {
     original: NativeAcquisition,
     // Actual kernel resources, not receiving or requester authority.
     self_root: Option<File>,
-    self_root_data: Option<(u64, u64, String)>,
+    self_root_data: Option<PidfsComparisonData>,
     connection_root: Option<File>,
-    connection_root_data: Option<(u64, u64, String)>,
+    connection_root_data: Option<PidfsComparisonData>,
     requester_nonce: Option<Digest>,
     offer_packet: Option<net::ReceivedPidfdPacket>,
     offer: Option<backup_handoff::SignedControllerOfferData>,
@@ -276,8 +277,8 @@ impl UnadmittedScheduledBackupClient {
             &mut self.original,
         )?);
         ensure!(
-            self.self_root_data.as_ref().map(|data| &data.2)
-                == self.connection_root_data.as_ref().map(|data| &data.2),
+            self.self_root_data.as_ref().map(|data| &data.boot)
+                == self.connection_root_data.as_ref().map(|data| &data.boot),
             "backup_client_root_boot_changed"
         );
         self.check_self_root()?;
@@ -411,40 +412,6 @@ impl UnadmittedScheduledBackupClient {
         self.progress = Progress::Refused;
         self.original.refuse();
     }
-}
-
-// Comparison facts only; no native owner, getter or authorization is returned.
-fn root_data(file: &File, original: &mut NativeAcquisition) -> Result<(u64, u64, String)> {
-    use std::os::unix::fs::MetadataExt;
-    original.remaining()?;
-    ensure!(usize::BITS == 64, "backup_client_root_width_unsupported");
-    // Linux v6.12 include/uapi/linux/magic.h: PID_FS_MAGIC ("PIDF").
-    ensure!(
-        rustix::fs::fstatfs(file)?.f_type == 0x50494446,
-        "backup_client_root_filesystem"
-    );
-    ensure!(
-        rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC),
-        "backup_client_root_cloexec"
-    );
-    let metadata = file.metadata()?;
-    // pidfs masks S_IFMT: no regular-file or anon-inode-path surrogate.
-    ensure!(metadata.ino() != 0, "backup_client_root_inode");
-    let mut polls = [rustix::event::PollFd::new(file, PollFlags::IN)];
-    ensure!(
-        rustix::event::poll(
-            &mut polls,
-            Some(&rustix::event::Timespec {
-                tv_sec: 0,
-                tv_nsec: 0
-            })
-        )? == 0
-            && polls[0].revents().is_empty(),
-        "backup_client_root_signalled"
-    );
-    let boot = crate::security_epoch::native_enrollment::process::boot(original)?;
-    original.remaining()?;
-    Ok((metadata.dev(), metadata.ino(), boot))
 }
 
 impl Drop for UnadmittedScheduledBackupClient {

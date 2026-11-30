@@ -38,6 +38,45 @@ pub(in crate::security_epoch::native_enrollment) struct ScheduledJobSender {
 }
 
 impl ScheduledJobSender {
+    /// Comparison DATA from the two ALREADY retained roots. This does not
+    /// reopen/replace either descriptor or weaken full-role visible-PID checks.
+    pub(in crate::security_epoch::native_enrollment) fn pidfs_comparison_data(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
+            self.check(original)?;
+            let message = super::pidfs_data(&self.process.pidfd, original)?;
+            let connection = super::pidfs_data(&self.connector.pidfd, original)?;
+            ensure!(message == connection, "backup_hello_pidfs_roots_differ");
+            Ok([message, connection])
+        }));
+        // Neither a failed projection/native check nor the first root failure
+        // can suppress the other actual retained root post.
+        let message_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::pidfs_data(&self.process.pidfd, original).map(|_| ())
+        }));
+        let connection_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::pidfs_data(&self.connector.pidfd, original).map(|_| ())
+        }));
+        let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(original)));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            message_post, connection_post, native_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(_))) || !matches!(&posts, Ok(Ok(()))) {
+            self.refused = true;
+            original.refuse();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(data)) => match posts {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => { result?; Ok(data) }
+            },
+        }
+    }
+
     /// Fixed observer Bind only. Forward the ORIGINAL message PIDFD and SAME
     /// accepted socket as exactly two rights; never expose either descriptor.
     /// The issuer validates this pair and does not read the Submit stream.

@@ -160,7 +160,7 @@ fn socket_resource_contract(socket: &str, directory: &str, birth: &str) -> bool 
         && socket.matches(&fragment("stage.refuse_serving(); original.refuse();")).count() == 7
         && socket.matches(&fragment("let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) })); ")).count() == 2
         && socket.contains(&fragment("let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));"))
-        && socket.contains(&fragment("let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([ original_post, resource_post, hello_post, sender_post, whole_post, stage_post, ]);"))
+        && socket.contains(&fragment("let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([ original_post, resource_post, hello_post, sender_post, whole_post, stage_post, controller_post, ]);"))
         && socket.contains(&fragment("if ready.is_err() { self.refuse(); }"))
         && !["remove_file", "unlink", "receive_issuer", "ProtectedRestoreAdmission", "SignedStage"].iter().any(|forbidden| socket.contains(forbidden))
         && !socket.contains(&fragment("NativeAcquisition::begin"))
@@ -720,6 +720,171 @@ fn submit_accept_contract(accept: &str) -> bool {
     true
 }
 
+fn controller_self_root_contract(source: &str) -> bool {
+    let prepare = selected_method(source, "PendingBackupSubmit", "prepare_hello");
+    let transfer = selected_method(source, "PendingBackupSubmit", "prepare_submit");
+    let check = selected_method(source, "CapturedScheduledBackupSubmit", "check");
+    let posts = selected_method(source, "PendingBackupSubmit", "post_submit_all");
+    let ordered = |body: &str, expected: &[&str]| {
+        let mut rest = body;
+        for required in expected {
+            let required = fragment(required);
+            let Some((_, next)) = rest.split_once(&required) else { return false; };
+            rest = next;
+        }
+        true
+    };
+    ordered(&prepare, &[
+        "self.original.as_mut().ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?.check(original)?;",
+        "self.controller_self = Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(), rustix::process::PidfdFlags::empty())?));",
+        "self.controller_self_data = Some(super::super::process::pidfs_data(self.controller_self.as_ref().expect(\"installed actual Controller self root\"), original)?);",
+        "wait(&self.connection.as_ref().expect(\"captured actual connection\").socket, PollFlags::IN, original)?;",
+    ]) && prepare.matches(&fragment("rustix::process::pidfd_open")).count() == 1
+        && ordered(&transfer, &[
+            "self.connection.is_some() && self.original.is_some() && self.controller_self.is_some() && self.controller_self_data.is_some()",
+            "let controller_self = self.controller_self.take().expect(\"prevalidated actual Controller self root\");",
+            "let controller_self_data = self.controller_self_data.take().expect(\"prevalidated actual Controller self data\");",
+            "self.submit = Some(CapturedScheduledBackupSubmit { connection, sender, hello_sender, offer, offer_proof, offer_proof_wire, intent, original: original_guard, controller_self, controller_self_data, refused: false });",
+        ]) && ordered(&check, &[
+            "self.original.check(original)?;",
+            "let root = super::super::process::pidfs_data(&self.controller_self, original)?;",
+            "ensure!(root == self.controller_self_data, \"backup_controller_self_root_changed\");",
+            "self.connection.check_resources()?;",
+        ]) && ordered(&posts, &[
+            "let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));",
+            "let controller_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_controller_self(original).map(|_| ()) }));",
+            "settle_scheduled_backup_posts([original_post, resource_post, hello_post, sender_post, whole_post, stage_post, controller_post])",
+            "ensure!(eligible, \"backup_submit_not_prepared\"); self.posts_checked = true;",
+        ]) && submit_post_contract("post_controller_self", &selected_method(source, "PendingBackupSubmit", "post_controller_self"))
+}
+
+#[test]
+fn actual_controller_self_root_survives_hello_partial_failure_whole_move_and_all_posts() {
+    let source = include_str!("channel/scheduled_backup.rs");
+    assert!(controller_self_root_contract(source));
+    for (owner, method, from, to) in [
+        ("PendingBackupSubmit", "prepare_hello", "rustix::process::getpid()", "foreign_pid()"),
+        ("PendingBackupSubmit", "prepare_hello", "self.controller_self = Some", "let discarded = Some"),
+        ("PendingBackupSubmit", "prepare_submit", "self.controller_self.is_some() && self.controller_self_data.is_some()", "true"),
+        ("PendingBackupSubmit", "prepare_submit", "self.controller_self.take()", "unrelated_root()"),
+        ("PendingBackupSubmit", "post_submit_all", "self.post_controller_self(original).map(|_| ())", "Ok(())"),
+        ("PendingBackupSubmit", "post_submit_all", "stage_post, controller_post", "stage_post"),
+        ("PendingBackupSubmit", "post_controller_self", "super::super::process::pidfs_data(root, original)?", "unrelated_root_data()"),
+        ("PendingBackupSubmit", "post_controller_self", "Some(submit) => (Some(&submit.controller_self), Some(&submit.controller_self_data))", "Some(submit) => (self.controller_self.as_ref(), self.controller_self_data.as_ref())"),
+        ("CapturedScheduledBackupSubmit", "check", "root == self.controller_self_data", "true"),
+    ] {
+        let mutant = outer_mutate_method(source, owner, method, from, to);
+        assert!(!controller_self_root_contract(&mutant), "{owner}::{method}");
+    }
+}
+
+fn retained_pidfs_pair_contract(source: &str) -> bool {
+    let actual = outer_selected_method(source, "ScheduledJobSender", "pidfs_comparison_data");
+    let expected: syn::ImplItemFn = syn::parse_quote! {
+        pub(in crate::security_epoch::native_enrollment) fn pidfs_comparison_data(
+            &mut self, original: &mut NativeAcquisition,
+        ) -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
+            let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
+                self.check(original)?;
+                let message = super::pidfs_data(&self.process.pidfd, original)?;
+                let connection = super::pidfs_data(&self.connector.pidfd, original)?;
+                ensure!(message == connection, "backup_hello_pidfs_roots_differ");
+                Ok([message, connection])
+            }));
+            let message_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::pidfs_data(&self.process.pidfd, original).map(|_| ())
+            }));
+            let connection_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::pidfs_data(&self.connector.pidfd, original).map(|_| ())
+            }));
+            let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(original)));
+            let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([message_post, connection_post, native_post]);
+            if !matches!(&requested, Ok(Ok(_))) || !matches!(&posts, Ok(Ok(()))) {
+                self.refused = true;
+                original.refuse();
+            }
+            match requested {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(Err(error)) => Err(error),
+                Ok(Ok(data)) => match posts {
+                    Err(panic) => std::panic::resume_unwind(panic),
+                    Ok(result) => { result?; Ok(data) }
+                },
+            }
+        }
+    };
+    canonical(actual.sig.to_token_stream()).to_string() == canonical(expected.sig.to_token_stream()).to_string()
+        && canonical(actual.block.to_token_stream()).to_string() == canonical(expected.block.to_token_stream()).to_string()
+        && canonical(actual.vis.to_token_stream()).to_string() == canonical(expected.vis.to_token_stream()).to_string()
+}
+
+#[test]
+fn actual_hello_comparison_projects_both_held_roots_with_separate_posts_and_first_primary() {
+    let source = include_str!("process/backup_anchor.rs");
+    assert!(retained_pidfs_pair_contract(source));
+    for (from, to) in [
+        ("self.check(original)?;", ""),
+        ("message == connection", "true"),
+        ("let message = super::pidfs_data(&self.process.pidfd, original)?;", "let message = super::pidfs_data(&self.connector.pidfd, original)?;"),
+        ("let message_post = std::panic::catch_unwind", "let message_post = skipped"),
+        ("let connection_post = std::panic::catch_unwind", "let connection_post = skipped"),
+        ("message_post, connection_post, native_post", "message_post, native_post"),
+        ("self.refused = true;", ""),
+        ("original.refuse();", ""),
+        ("Ok(Err(error)) => Err(error)", "Ok(Err(error)) => Ok([])"),
+    ] {
+        let mutant = outer_mutate_method(source, "ScheduledJobSender", "pidfs_comparison_data", from, to);
+        assert!(!retained_pidfs_pair_contract(&mutant));
+    }
+}
+
+#[test]
+fn controller_root_custody_schedule_posts_all_seven_before_disposal_and_keeps_primary() {
+    // DATA-only lifetime schedule using the real result settler. Held markers
+    // are not descriptors, native stages, signed actors or accepting owners.
+    use std::{cell::RefCell, rc::Rc};
+    struct Held(Rc<RefCell<Vec<usize>>>, usize);
+    impl Drop for Held {
+        fn drop(&mut self) { self.0.borrow_mut().push(self.1); }
+    }
+    for replay in 0..2 {
+        for entered in 0..=3 {
+            for failure in 0..=7 {
+                for panic in [false, true] {
+                    let events = Rc::new(RefCell::new(Vec::new()));
+                    let partial = (0..entered).map(|id| Held(Rc::clone(&events), 100 + id)).collect::<Vec<_>>();
+                    // Whole transfer moves every held marker; no replacement,
+                    // duplication or early disposal can be hidden by DATA.
+                    let (partial, whole) = if entered == 3 { (Vec::new(), Some(partial)) } else { (partial, None) };
+                    let step = |id: usize| {
+                        events.borrow_mut().push(id);
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
+                            if failure == id {
+                                if panic { std::panic::panic_any(id); }
+                                return Err(anyhow::Error::new(std::io::Error::from_raw_os_error(id as i32 + 1)));
+                            }
+                            Ok(())
+                        }))
+                    };
+                    let requested = step(0);
+                    let posts = std::array::from_fn::<_, 7, _>(|at| step(at + 1));
+                    let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts(posts);
+                    let result = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts]);
+                    if panic {
+                        assert_eq!(*result.unwrap_err().downcast::<usize>().unwrap(), failure, "replay {replay}");
+                    } else {
+                        assert_eq!(result.unwrap().unwrap_err().downcast_ref::<std::io::Error>().unwrap().raw_os_error(), Some(failure as i32 + 1), "replay {replay}");
+                    }
+                    assert_eq!(*events.borrow(), [0, 1, 2, 3, 4, 5, 6, 7]);
+                    drop(whole);
+                    drop(partial);
+                    assert_eq!(&events.borrow()[8..], &(100..100 + entered).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
+}
+
 fn submit_post_contract(name: &str, body: &str) -> bool {
     let expected = match name {
         "post_original" => {
@@ -737,6 +902,9 @@ fn submit_post_contract(name: &str, body: &str) -> bool {
         "post_whole" => {
             "fn post_whole(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let Some(submit) = &mut self.submit else { return Ok(SubmitPostData::NotEntered); }; submit.check(original)?; Ok(SubmitPostData::WholeChecked) }"
         }
+        "post_controller_self" => {
+            "fn post_controller_self(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let (root, expected) = match &self.submit { Some(submit) => (Some(&submit.controller_self), Some(&submit.controller_self_data)), None => (self.controller_self.as_ref(), self.controller_self_data.as_ref()) }; let Some(root) = root else { return Ok(SubmitPostData::NotEntered); }; let actual = super::super::process::pidfs_data(root, original)?; ensure!(expected == Some(&actual), \"backup_controller_self_root_changed\"); Ok(SubmitPostData::ActorChecked) }"
+        }
         _ => return false,
     };
     body == fragment(expected)
@@ -749,6 +917,7 @@ fn submit_exchange_source(source: &str) -> String {
         "post_hello",
         "post_sender",
         "post_whole",
+        "post_controller_self",
     ]
     .iter()
     .all(|name| submit_post_contract(name, &selected_method(source, "PendingBackupSubmit", name)))
@@ -767,6 +936,7 @@ fn submit_exchange_source(source: &str) -> String {
         ("PendingBackupSubmit", "post_hello"),
         ("PendingBackupSubmit", "post_sender"),
         ("PendingBackupSubmit", "post_whole"),
+        ("PendingBackupSubmit", "post_controller_self"),
         ("PendingBackupSubmit", "require_checked"),
         ("PendingBackupSubmit", "move_checked"),
         ("PendingBackupSubmit", "refuse"),
@@ -846,13 +1016,15 @@ fn submit_contract(
     let mut next = 0;
     for required in [
         "let original = connection.original.take();",
-        "Self { connection: Some(connection), original, hello_packet: None, hello_sender: None, submit_packet: None, sender: None, offer: None, selected: None, offer_signing_attempted: false, submit_attempted: false, posts_attempted: false, posts_checked: false, offer_proof: None, offer_proof_wire: None, intent: None, submit: None, attempted: false, checked: false, transferred: false, refused: false }",
+        "Self { connection: Some(connection), original, hello_packet: None, hello_sender: None, submit_packet: None, sender: None, offer: None, selected: None, controller_self: None, controller_self_data: None, offer_signing_attempted: false, submit_attempted: false, posts_attempted: false, posts_checked: false, offer_proof: None, offer_proof_wire: None, intent: None, submit: None, attempted: false, checked: false, transferred: false, refused: false }",
         "self.attempted || self.refused || self.checked || self.transferred",
         "self.attempted = true;",
         "self.original.as_mut().ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?.check(original)?;",
         "let selected = stage.storage()?.scheduled_backup_root_selection()?;",
         "stage.check_serving_acquisition(original)?;",
         "self.post_resources()?;",
+        "self.controller_self = Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(), rustix::process::PidfdFlags::empty())?));",
+        "self.controller_self_data = Some(super::super::process::pidfs_data(self.controller_self.as_ref().expect(\"installed actual Controller self root\"), original)?);",
         "wait(&self.connection.as_ref().expect(\"captured actual connection\").socket, PollFlags::IN, original)?;",
         "original.remaining()?;",
         "self.hello_packet = Some(net::recv_pidfd_packet(&self.connection.as_ref().expect(\"captured actual connection\").socket, &mut [IoSliceMut::new(&mut hello_bytes)])?);",
@@ -887,7 +1059,7 @@ fn submit_contract(
         "self.hello_sender.as_mut().expect(\"installed actual Hello sender\").check_same_submit_actor(self.sender.as_mut().expect(\"installed actual Submit sender\"), original)?;",
         "self.intent = Some(requester::decode_submit_data(&bytes[..count])?);",
         "requester::require_submit_offer_data(self.intent.as_ref().expect(\"installed actual intent\"), self.offer.as_ref().expect(\"installed actual offer\"))?;",
-        "self.submit = Some(CapturedScheduledBackupSubmit { connection, sender, hello_sender, offer, offer_proof, offer_proof_wire, intent, original: original_guard, refused: false });",
+        "self.submit = Some(CapturedScheduledBackupSubmit { connection, sender, hello_sender, offer, offer_proof, offer_proof_wire, intent, original: original_guard, controller_self, controller_self_data, refused: false });",
         "self.submit.as_mut().expect(\"installed actual whole Submit\").check(original)?;",
         "self.checked = true;",
         "std::mem::replace(&mut self.posts_attempted, true)",
@@ -898,7 +1070,8 @@ fn submit_contract(
         "let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_sender(original).map(|_| ()) }));",
         "let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_whole(original).map(|_| ()) }));",
         "let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));",
-        "settle_scheduled_backup_posts([original_post, resource_post, hello_post, sender_post, whole_post, stage_post])",
+        "let controller_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_controller_self(original).map(|_| ()) }));",
+        "settle_scheduled_backup_posts([original_post, resource_post, hello_post, sender_post, whole_post, stage_post, controller_post])",
         "if !eligible || !matches!(&posts, Ok(Ok(()))) { self.refuse(); stage.refuse_serving(); original.refuse(); }",
         "match posts { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result?, }",
         "ensure!(eligible, \"backup_submit_not_prepared\");",
@@ -916,6 +1089,8 @@ fn submit_contract(
     }
     [
         "self.original.check(original)?;",
+        "let root = super::super::process::pidfs_data(&self.controller_self, original)?;",
+        "ensure!(root == self.controller_self_data, \"backup_controller_self_root_changed\");",
         "self.connection.check_resources()?; self.sender.check(original)?;",
         "self.hello_sender.check_same_submit_actor(&mut self.sender, original)?;",
         "self.offer.require_connection_data(net::sockopt::socket_cookie(&self.connection.socket)?)?;",
@@ -963,7 +1138,7 @@ fn submit_contract(
             "Ok(SubmitPostData::ActorChecked)",
             "return Ok(SubmitPostData::NotEntered)",
             "self.attempted && self.submit_attempted && self.selected.is_none() && self.checked && !self.refused && !self.transferred && self.submit.is_some()",
-            "self.connection.is_none() && self.original.is_none() && self.hello_sender.is_none() && self.sender.is_none() && self.offer.is_none() && self.offer_proof.is_none() && self.offer_proof_wire.is_none() && self.offer_signing_attempted && self.intent.is_none() && self.hello_packet.is_none() && self.submit_packet.is_none()",
+            "self.connection.is_none() && self.original.is_none() && self.controller_self.is_none() && self.controller_self_data.is_none() && self.hello_sender.is_none() && self.sender.is_none() && self.offer.is_none() && self.offer_proof.is_none() && self.offer_proof_wire.is_none() && self.offer_signing_attempted && self.intent.is_none() && self.hello_packet.is_none() && self.submit_packet.is_none()",
             "self.transferred = true; self.submit.take().expect(\"prevalidated actual whole Submit\")",
             "if !self.transferred { self.refuse(); }",
         ].iter().all(|required| receive.contains(&fragment(required)))
@@ -1141,6 +1316,10 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
         (
             "let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));",
             "let stage_post = Ok(Ok(()));",
+        ),
+        (
+            "let controller_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_controller_self(original).map(|_| ()) }));",
+            "let controller_post = Ok(Ok(()));",
         ),
         (
             "ensure!(self.posts_attempted && self.posts_checked, \"backup_submit_posts_missing\");",
