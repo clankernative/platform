@@ -1607,11 +1607,19 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
         }
     );
     let storage_file = syn::parse_file(storage).unwrap();
-    let expected_import: syn::ItemUse = syn::parse_quote!(use super::super::ScheduledBackupOfferLoan;);
-    let imports = storage_file.items.iter().filter(|item| matches!(item,
-        syn::Item::Use(item) if canonical(item.to_token_stream()).to_string()
-            == canonical(expected_import.to_token_stream()).to_string()
-    )).count();
+    let expected_import: syn::ItemUse = syn::parse_quote!(
+        use super::super::ScheduledBackupOfferLoan;
+    );
+    let imports = storage_file
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(item,
+                syn::Item::Use(item) if canonical(item.to_token_stream()).to_string()
+                    == canonical(expected_import.to_token_stream()).to_string()
+            )
+        })
+        .count();
     signer.attrs.iter().all(|a| a.path().is_ident("doc"))
         && canonical(signer.sig.inputs.to_token_stream()).to_string()
             == canonical(expected_args.sig.inputs.to_token_stream()).to_string()
@@ -1665,16 +1673,31 @@ fn actual_offer_loan_retains_only_same_pending_and_original_with_no_parts_factor
             "offer_loan: &mut PublicData",
         ),
     ] {
-        let mut sources = [common, socket, storage]
-            .map(|source| syn::parse_file(source).unwrap().to_token_stream().to_string());
-        let field = part == 0 && (before.starts_with("pending:") || before.starts_with("unavailable:"));
+        let mut sources = [common, socket, storage].map(|source| {
+            syn::parse_file(source)
+                .unwrap()
+                .to_token_stream()
+                .to_string()
+        });
+        let field =
+            part == 0 && (before.starts_with("pending:") || before.starts_with("unavailable:"));
         let render = |source: &str| {
             if field {
-                syn::Field::parse_named.parse_str(source).unwrap().to_token_stream().to_string()
+                syn::Field::parse_named
+                    .parse_str(source)
+                    .unwrap()
+                    .to_token_stream()
+                    .to_string()
             } else if part == 2 {
-                syn::parse_str::<syn::FnArg>(source).unwrap().to_token_stream().to_string()
+                syn::parse_str::<syn::FnArg>(source)
+                    .unwrap()
+                    .to_token_stream()
+                    .to_string()
             } else {
-                source.parse::<proc_macro2::TokenStream>().unwrap().to_string()
+                source
+                    .parse::<proc_macro2::TokenStream>()
+                    .unwrap()
+                    .to_string()
             }
         };
         let before = render(before);
