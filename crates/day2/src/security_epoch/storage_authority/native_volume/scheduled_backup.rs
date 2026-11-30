@@ -2010,9 +2010,17 @@ mod operation_exclusion_kernel_tests {
                     assert_eq!(std::fs::metadata(&path)?.len(), 1);
                 }
                 _ => {
-                    let other = crate::security_epoch::native_clock::NativeAcquisition::begin(5)?;
+                    let mut other = crate::security_epoch::native_clock::NativeAcquisition::begin(5)?;
                     assert!(held.require_selection(&scope(), &other).is_err());
-                    held.require_selection(&scope(), &original)?;
+                    // A mismatched original permanently refuses both actual
+                    // roots; restoring the earlier input must not repair it.
+                    assert!(held.require_selection(&scope(), &original).is_err());
+                    assert!(original.remaining().is_err());
+                    assert!(other.remaining().is_err());
+                    // Negative authority disposition must not release the
+                    // mechanical exclusion before its retained owner drops.
+                    let competitor = File::options().read(true).write(true).open(&path)?;
+                    assert!(competitor.try_lock().is_err());
                 }
             }
             held.refuse();
