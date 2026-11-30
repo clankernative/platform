@@ -13,7 +13,14 @@ use rustix::{
     fs::{Mode, OFlags},
     net::{KernelPidVisibility, ReceivedPidfdPacket},
 };
-use std::{collections::BTreeMap, fs::File, marker::PhantomData, rc::Rc, thread::ThreadId};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    marker::PhantomData,
+    os::fd::{AsFd, BorrowedFd},
+    rc::Rc,
+    thread::ThreadId,
+};
 
 const NAMESPACES: [&str; 6] = ["time", "time_for_children", "pid", "mnt", "user", "cgroup"];
 
@@ -509,8 +516,14 @@ impl MessageProcess {
 }
 
 pub(super) fn live(fd: &File, acquisition: &mut NativeAcquisition) -> Result<()> {
+    live_borrowed(fd.as_fd(), acquisition)
+}
+
+/// Same kernel fact check while the outer packet retains its original owned
+/// descriptor. This cannot adopt, clone, extract or construct a native owner.
+pub(super) fn live_borrowed(fd: BorrowedFd<'_>, acquisition: &mut NativeAcquisition) -> Result<()> {
     acquisition.remaining()?;
-    let mut fds = [PollFd::new(fd, PollFlags::IN)];
+    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
     let zero = rustix::event::Timespec {
         tv_sec: 0,
         tv_nsec: 0,
