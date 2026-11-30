@@ -7639,10 +7639,7 @@ mod backup_source_carrier_tests {
         });
         assert_eq!(normalized(&actual), normalized(&expected));
         let body = normalized(&actual);
-        for target in [
-            "self . stage . refuse () ;",
-            "self . storage . refuse () ;",
-        ] {
+        for target in ["self . stage . refuse () ;", "self . storage . refuse () ;"] {
             assert_eq!(body.matches(target).count(), 1);
             let changed: syn::Block = syn::parse_str(&body.replacen(target, "", 1)).unwrap();
             assert_ne!(normalized(&changed), normalized(&expected));
