@@ -33,7 +33,9 @@ impl EnrolledStorageStage<'_, '_> {
         pending: &mut super::super::channel::PendingBackupSubmit,
         original: &mut NativeAcquisition,
     ) -> Result<()> {
-        use super::super::protocol::backup_handoff::{CONTROLLER_OFFER_PURPOSE, ControllerOfferData, SignedControllerOfferData};
+        use super::super::protocol::backup_handoff::{
+            CONTROLLER_OFFER_PURPOSE, ControllerOfferData, SignedControllerOfferData,
+        };
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
             self.check_storage_acquisition(original)?;
             self.stage.require_current_role()?;
@@ -51,15 +53,19 @@ impl EnrolledStorageStage<'_, '_> {
                     && data.controller_admission.data.public_key == identity.public_key
                     && data.controller_admission.data.process == identity.controller
                     && data.offer.issuer == data.certificate.digest()?
-                    && data.offer.controller == Digest::of(&(
-                        "day2-scheduled-backup-controller-v1",
-                        &identity.public_key,
-                        &identity.controller,
-                    ))?,
+                    && data.offer.controller
+                        == Digest::of(&(
+                            "day2-scheduled-backup-controller-v1",
+                            &identity.public_key,
+                            &identity.controller,
+                        ))?,
                 "backup_offer_signer_changed"
             );
             let signature = self.stage.owner.key.sign(CONTROLLER_OFFER_PURPOSE, &data)?;
-            pending.retain_controller_offer_data(SignedControllerOfferData { data, signature }, &self.stage.owner.policy)
+            pending.retain_controller_offer_data(
+                SignedControllerOfferData { data, signature },
+                &self.stage.owner.policy,
+            )
         }));
         // The actual sender post is independent even if signing errors or
         // unwinds before the value retainer runs. Preserve the first primary.
@@ -69,7 +75,10 @@ impl EnrolledStorageStage<'_, '_> {
         let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check_storage_acquisition(original)
         }));
-        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([actor_post, native_post]);
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            actor_post,
+            native_post,
+        ]);
         if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
             pending.refuse();
             self.stage.refuse_serving();

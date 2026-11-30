@@ -76,7 +76,10 @@ impl SignedControllerOfferData {
     pub(in crate::security_epoch::native_enrollment) fn encode_data(&self) -> Result<Vec<u8>> {
         ensure!(self.signature.len() == 86, "backup_offer_signature_data");
         let bytes = serde_json::to_vec(self)?;
-        ensure!(bytes.len() <= MAX_CONTROLLER_OFFER_BYTES, "backup_offer_proof_bound");
+        ensure!(
+            bytes.len() <= MAX_CONTROLLER_OFFER_BYTES,
+            "backup_offer_proof_bound"
+        );
         Ok(bytes)
     }
 
@@ -92,8 +95,14 @@ impl SignedControllerOfferData {
         self.data.certificate.verify(policy)?;
         let admission = &self.data.controller_admission;
         let issuer = self.data.certificate.digest()?;
-        admission.data.purpose.require_role(super::NativeRole::EpochController)?;
-        let historical_span = admission.data.deadline_ns.checked_sub(admission.data.origin_ns)
+        admission
+            .data
+            .purpose
+            .require_role(super::NativeRole::EpochController)?;
+        let historical_span = admission
+            .data
+            .deadline_ns
+            .checked_sub(admission.data.origin_ns)
             .ok_or_else(|| anyhow::anyhow!("backup_offer_key_lineage_changed"))?;
         ensure!(
             policy.scheduled_backup.is_some()
@@ -106,11 +115,12 @@ impl SignedControllerOfferData {
                 && self.data.offer.issuer == issuer
                 && &self.data.offer.requester_nonce == expected_nonce
                 && self.data.offer.requester_nonce != self.data.offer.controller_nonce
-                && self.data.offer.controller == Digest::of(&(
-                    "day2-scheduled-backup-controller-v1",
-                    &admission.data.public_key,
-                    &admission.data.process,
-                ))?,
+                && self.data.offer.controller
+                    == Digest::of(&(
+                        "day2-scheduled-backup-controller-v1",
+                        &admission.data.public_key,
+                        &admission.data.process,
+                    ))?,
             "backup_offer_key_lineage_changed"
         );
         verify(
@@ -149,11 +159,19 @@ pub(in crate::security_epoch::native_enrollment) fn decode_controller_offer_data
         &["data", "controller_admission", "data"][..],
         &["data", "controller_admission", "data", "process"][..],
         &["data", "controller_admission", "data", "runtime"][..],
-        &["data", "controller_admission", "data", "runtime", "container"][..],
+        &[
+            "data",
+            "controller_admission",
+            "data",
+            "runtime",
+            "container",
+        ][..],
     ] {
         let mut selected = &value;
         for part in path {
-            selected = selected.get(*part).ok_or_else(|| anyhow::anyhow!("backup_offer_proof_map"))?;
+            selected = selected
+                .get(*part)
+                .ok_or_else(|| anyhow::anyhow!("backup_offer_proof_map"))?;
         }
         ensure!(selected.is_object(), "backup_offer_proof_map");
     }

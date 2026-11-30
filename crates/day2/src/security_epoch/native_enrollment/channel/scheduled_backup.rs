@@ -523,7 +523,9 @@ impl PendingBackupSubmit {
             (requester_nonce, controller_nonce),
             domain,
         )?);
-        stage.storage()?.sign_backup_controller_offer(self, original)?;
+        stage
+            .storage()?
+            .sign_backup_controller_offer(self, original)?;
         let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
             self.post_original(original)?;
             self.post_resources()?;
@@ -662,8 +664,14 @@ impl PendingBackupSubmit {
             .take()
             .expect("prevalidated actual Submit sender");
         let offer = self.offer.take().expect("prevalidated actual offer");
-        let offer_proof = self.offer_proof.take().expect("prevalidated actual offer proof");
-        let offer_proof_wire = self.offer_proof_wire.take().expect("prevalidated exact offer proof wire");
+        let offer_proof = self
+            .offer_proof
+            .take()
+            .expect("prevalidated actual offer proof");
+        let offer_proof_wire = self
+            .offer_proof_wire
+            .take()
+            .expect("prevalidated exact offer proof wire");
         let intent = self.intent.take().expect("prevalidated actual intent");
         self.submit = Some(CapturedScheduledBackupSubmit {
             connection,
@@ -703,16 +711,25 @@ impl PendingBackupSubmit {
     ) -> Result<crate::security_epoch::scheduled_backup::requester::SubmitOfferData> {
         ensure!(
             !std::mem::replace(&mut self.offer_signing_attempted, true)
-                && self.attempted && !self.refused && !self.checked && !self.transferred
-                && self.offer_proof.is_none() && self.offer_proof_wire.is_none()
-                && self.hello_sender.is_some() && self.submit.is_none(),
+                && self.attempted
+                && !self.refused
+                && !self.checked
+                && !self.transferred
+                && self.offer_proof.is_none()
+                && self.offer_proof_wire.is_none()
+                && self.hello_sender.is_some()
+                && self.submit.is_none(),
             "backup_offer_signing_spent"
         );
         self.post_original(original)?;
         self.post_resources()?;
         self.post_hello(original)?;
         stage.check_serving_acquisition(original)?;
-        Ok(self.offer.as_ref().ok_or_else(|| anyhow::anyhow!("backup_offer_missing"))?.clone())
+        Ok(self
+            .offer
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("backup_offer_missing"))?
+            .clone())
     }
 
     /// The signer prevalidates this empty one-shot slot before crypto. The
@@ -723,11 +740,21 @@ impl PendingBackupSubmit {
         policy: &super::super::policy::EnrollmentPolicy,
     ) -> Result<()> {
         self.offer_proof = Some(signed);
-        let proof = self.offer_proof.as_ref().expect("installed whole Controller offer proof");
-        ensure!(self.offer.as_ref() == Some(&proof.data.offer), "backup_offer_proof_changed");
+        let proof = self
+            .offer_proof
+            .as_ref()
+            .expect("installed whole Controller offer proof");
+        ensure!(
+            self.offer.as_ref() == Some(&proof.data.offer),
+            "backup_offer_proof_changed"
+        );
         proof.verify_key_lineage_data(
             policy,
-            &self.offer.as_ref().expect("same actual offer").requester_nonce,
+            &self
+                .offer
+                .as_ref()
+                .expect("same actual offer")
+                .requester_nonce,
         )?;
         self.offer_proof_wire = Some(proof.encode_data()?);
         Ok(())
@@ -961,7 +988,9 @@ impl CapturedScheduledBackupSubmit {
                 .require_connection_data(net::sockopt::socket_cookie(&self.connection.socket)?)?;
             ensure!(
                 self.offer_proof.data.offer == self.offer
-                    && super::super::protocol::backup_handoff::decode_controller_offer_data(&self.offer_proof_wire)? == self.offer_proof,
+                    && super::super::protocol::backup_handoff::decode_controller_offer_data(
+                        &self.offer_proof_wire
+                    )? == self.offer_proof,
                 "backup_offer_proof_changed"
             );
             crate::security_epoch::scheduled_backup::requester::require_submit_offer_data(

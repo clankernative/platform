@@ -5,7 +5,10 @@ use crate::security_epoch::native_enrollment::protocol::{IssuerData, KeyOwner, P
 use serde_json::{Value, json};
 
 fn controller_offer(f: &Fixture) -> Result<SignedControllerOfferData> {
-    use crate::security_epoch::native_enrollment::{NativeRole, protocol::{RuntimeBinding, SignedStage, StageData, StagePurpose}};
+    use crate::security_epoch::native_enrollment::{
+        NativeRole,
+        protocol::{RuntimeBinding, SignedStage, StageData, StagePurpose},
+    };
     let mut process = f.certificate.data.process.clone();
     process.process = 93;
     process.start_ticks = 771;
@@ -51,10 +54,17 @@ fn controller_offer(f: &Fixture) -> Result<SignedControllerOfferData> {
         f.certificate.digest()?,
         Digest::new(b"synthetic real Job comparison"),
         7,
-        (Digest::new(b"synthetic Job request nonce"), Digest::new(b"synthetic Controller nonce")),
+        (
+            Digest::new(b"synthetic Job request nonce"),
+            Digest::new(b"synthetic Controller nonce"),
+        ),
         Digest::new(b"synthetic retained Controller original"),
     )?;
-    let data = ControllerOfferData { offer, certificate: f.certificate.clone(), controller_admission: admission };
+    let data = ControllerOfferData {
+        offer,
+        certificate: f.certificate.clone(),
+        controller_admission: admission,
+    };
     Ok(SignedControllerOfferData {
         signature: f.controller.sign(CONTROLLER_OFFER_PURPOSE, &data)?,
         data,
@@ -62,7 +72,8 @@ fn controller_offer(f: &Fixture) -> Result<SignedControllerOfferData> {
 }
 
 #[test]
-fn controller_offer_lineage_is_bounded_signed_data_and_never_a_current_or_recipient() -> Result<()> {
+fn controller_offer_lineage_is_bounded_signed_data_and_never_a_current_or_recipient() -> Result<()>
+{
     let f = fixture()?;
     let signed = controller_offer(&f)?;
     let expected = signed.data.offer.requester_nonce.clone();
@@ -73,21 +84,44 @@ fn controller_offer_lineage_is_bounded_signed_data_and_never_a_current_or_recipi
     // The old admission's tiny historical interval is neither renewed nor
     // checked as an actual Current by this pure key-lineage comparison.
     assert_eq!(signed.data.controller_admission.data.deadline_ns, 200);
-    assert!(signed.verify_key_lineage_data(&f.policy, &Digest::new(b"another request")).is_err());
+    assert!(
+        signed
+            .verify_key_lineage_data(&f.policy, &Digest::new(b"another request"))
+            .is_err()
+    );
     for purpose in [PENDING_PURPOSE, CONTROLLER_RESPONSE_PURPOSE, "role-stage"] {
         let mut changed = signed.clone();
         changed.signature = f.controller.sign(purpose, &changed.data)?;
-        assert!(changed.verify_key_lineage_data(&f.policy, &expected).is_err());
+        assert!(
+            changed
+                .verify_key_lineage_data(&f.policy, &expected)
+                .is_err()
+        );
     }
     let mut wrong_signer = signed.clone();
-    wrong_signer.signature = f.issuer.sign(CONTROLLER_OFFER_PURPOSE, &wrong_signer.data)?;
-    assert!(wrong_signer.verify_key_lineage_data(&f.policy, &expected).is_err());
-    for role in [super::super::NativeRole::AppHost, super::super::NativeRole::SecurityShell] {
+    wrong_signer.signature = f
+        .issuer
+        .sign(CONTROLLER_OFFER_PURPOSE, &wrong_signer.data)?;
+    assert!(
+        wrong_signer
+            .verify_key_lineage_data(&f.policy, &expected)
+            .is_err()
+    );
+    for role in [
+        super::super::NativeRole::AppHost,
+        super::super::NativeRole::SecurityShell,
+    ] {
         let mut changed = signed.clone();
         changed.data.controller_admission.data.role = role;
-        changed.data.controller_admission.signature = f.issuer.sign("role-stage", &changed.data.controller_admission.data)?;
+        changed.data.controller_admission.signature = f
+            .issuer
+            .sign("role-stage", &changed.data.controller_admission.data)?;
         changed.signature = f.controller.sign(CONTROLLER_OFFER_PURPOSE, &changed.data)?;
-        assert!(changed.verify_key_lineage_data(&f.policy, &expected).is_err());
+        assert!(
+            changed
+                .verify_key_lineage_data(&f.policy, &expected)
+                .is_err()
+        );
     }
     for cut in 0..7 {
         let mut changed = signed.clone();
@@ -97,22 +131,48 @@ fn controller_offer_lineage_is_bounded_signed_data_and_never_a_current_or_recipi
             2 => changed.data.offer.issuer = Digest::new(b"another issuer"),
             3 => changed.data.offer.controller = Digest::new(b"another Controller"),
             4 => changed.data.controller_admission.data.policy = Digest::new(b"another policy"),
-            5 => changed.data.controller_admission.data.process.code = f.policy.code(super::super::NativeRole::AppHost).clone(),
-            _ => changed.data.controller_admission.data.deadline_ns = changed.data.controller_admission.data.origin_ns,
+            5 => {
+                changed.data.controller_admission.data.process.code =
+                    f.policy.code(super::super::NativeRole::AppHost).clone()
+            }
+            _ => {
+                changed.data.controller_admission.data.deadline_ns =
+                    changed.data.controller_admission.data.origin_ns
+            }
         }
-        changed.data.controller_admission.signature = f.issuer.sign("role-stage", &changed.data.controller_admission.data)?;
+        changed.data.controller_admission.signature = f
+            .issuer
+            .sign("role-stage", &changed.data.controller_admission.data)?;
         changed.signature = f.controller.sign(CONTROLLER_OFFER_PURPOSE, &changed.data)?;
-        assert!(changed.verify_key_lineage_data(&f.policy, &expected).is_err(), "cut {cut}");
+        assert!(
+            changed
+                .verify_key_lineage_data(&f.policy, &expected)
+                .is_err(),
+            "cut {cut}"
+        );
     }
     // A reply cannot replace independently selected root policy, even when it
     // carries a self-consistent different certificate and both signatures.
     let other = fixture()?;
-    assert!(signed.verify_key_lineage_data(&other.policy, &expected).is_err());
-    for purpose in [super::super::StagePurpose::CurrentRole, super::super::StagePurpose::InitialFirstHolder, super::super::StagePurpose::StorageBootstrap, super::super::StagePurpose::StorageMetadataObservation] {
+    assert!(
+        signed
+            .verify_key_lineage_data(&other.policy, &expected)
+            .is_err()
+    );
+    for purpose in [
+        super::super::StagePurpose::CurrentRole,
+        super::super::StagePurpose::InitialFirstHolder,
+        super::super::StagePurpose::StorageBootstrap,
+        super::super::StagePurpose::StorageMetadataObservation,
+    ] {
         let mut historical = signed.clone();
         historical.data.controller_admission.data.purpose = purpose;
-        historical.data.controller_admission.signature = f.issuer.sign("role-stage", &historical.data.controller_admission.data)?;
-        historical.signature = f.controller.sign(CONTROLLER_OFFER_PURPOSE, &historical.data)?;
+        historical.data.controller_admission.signature = f
+            .issuer
+            .sign("role-stage", &historical.data.controller_admission.data)?;
+        historical.signature = f
+            .controller
+            .sign(CONTROLLER_OFFER_PURPOSE, &historical.data)?;
         historical.verify_key_lineage_data(&f.policy, &expected)?;
     }
     Ok(())
@@ -135,58 +195,155 @@ fn controller_offer_codec_requires_its_exact_closed_map_and_complete_lineage() -
         removed["data"].as_object_mut().unwrap().remove(field);
         assert!(decode_controller_offer_data(&serde_json::to_vec(&removed)?).is_err());
     }
-    for path in [vec![], vec!["data"], vec!["data", "offer"], vec!["data", "certificate"], vec!["data", "controller_admission"]] {
+    for path in [
+        vec![],
+        vec!["data"],
+        vec!["data", "offer"],
+        vec!["data", "certificate"],
+        vec!["data", "controller_admission"],
+    ] {
         let mut added = value.clone();
         let mut object = &mut added;
-        for part in path { object = &mut object[part]; }
-        object.as_object_mut().unwrap().insert("unknown".into(), Value::Bool(true));
+        for part in path {
+            object = &mut object[part];
+        }
+        object
+            .as_object_mut()
+            .unwrap()
+            .insert("unknown".into(), Value::Bool(true));
         assert!(decode_controller_offer_data(&serde_json::to_vec(&added)?).is_err());
     }
-    for invalid in [json!([]), json!([value.clone()]), json!(null), json!("text")] {
+    for invalid in [
+        json!([]),
+        json!([value.clone()]),
+        json!(null),
+        json!("text"),
+    ] {
         assert!(decode_controller_offer_data(&serde_json::to_vec(&invalid)?).is_err());
     }
     for raw in [
         wire[..wire.len() - 1].to_vec(),
-        format!("{{\"kind\":\"signed_backup_controller_offer_v1\",{}", std::str::from_utf8(&wire)? .trim_start_matches('{')).into_bytes(),
+        format!(
+            "{{\"kind\":\"signed_backup_controller_offer_v1\",{}",
+            std::str::from_utf8(&wire)?.trim_start_matches('{')
+        )
+        .into_bytes(),
         [wire.clone(), b"{}".to_vec()].concat(),
         vec![b' '; MAX_CONTROLLER_OFFER_BYTES + 1],
-    ] { assert!(decode_controller_offer_data(&raw).is_err()); }
+    ] {
+        assert!(decode_controller_offer_data(&raw).is_err());
+    }
     // A former unsigned comparison is not a compatibility input to this frame.
-    let old = crate::security_epoch::scheduled_backup::requester::encode_offer_data(&signed.data.offer)?;
+    let old =
+        crate::security_epoch::scheduled_backup::requester::encode_offer_data(&signed.data.offer)?;
     assert!(decode_controller_offer_data(&old).is_err());
     Ok(())
 }
 
 #[test]
-fn controller_offer_rejects_every_nested_struct_sequence_alias_of_the_same_signed_data() -> Result<()> {
+fn controller_offer_rejects_every_nested_struct_sequence_alias_of_the_same_signed_data()
+-> Result<()> {
     let f = fixture()?;
     let signed = controller_offer(&f)?;
     let original = serde_json::to_value(&signed)?;
     let process = &["process", "start_ticks", "code", "boot", "namespaces"][..];
     for (path, fields) in [
-        (&["data"][..], &["offer", "certificate", "controller_admission"][..]),
-        (&["data", "offer"][..], &["controller", "issuer", "job", "connection", "requester_nonce", "controller_nonce", "original"][..]),
+        (
+            &["data"][..],
+            &["offer", "certificate", "controller_admission"][..],
+        ),
+        (
+            &["data", "offer"][..],
+            &[
+                "controller",
+                "issuer",
+                "job",
+                "connection",
+                "requester_nonce",
+                "controller_nonce",
+                "original",
+            ][..],
+        ),
         (&["data", "certificate"][..], &["data", "signature"][..]),
-        (&["data", "certificate", "data"][..], &["policy", "root_version", "nonce", "public_key", "process", "provisioner"][..]),
+        (
+            &["data", "certificate", "data"][..],
+            &[
+                "policy",
+                "root_version",
+                "nonce",
+                "public_key",
+                "process",
+                "provisioner",
+            ][..],
+        ),
         (&["data", "certificate", "data", "process"][..], process),
         (&["data", "certificate", "data", "provisioner"][..], process),
-        (&["data", "controller_admission"][..], &["data", "signature"][..]),
-        (&["data", "controller_admission", "data"][..], &["issuer", "policy", "role", "purpose", "public_key", "challenge", "request", "process", "runtime", "origin_ns", "deadline_ns"][..]),
-        (&["data", "controller_admission", "data", "process"][..], process),
-        (&["data", "controller_admission", "data", "runtime"][..], &["container", "node_uid", "boot"][..]),
-        (&["data", "controller_admission", "data", "runtime", "container"][..], &["pod_name", "pod_uid", "node_name", "container_name", "container_id", "image", "restart_count"][..]),
+        (
+            &["data", "controller_admission"][..],
+            &["data", "signature"][..],
+        ),
+        (
+            &["data", "controller_admission", "data"][..],
+            &[
+                "issuer",
+                "policy",
+                "role",
+                "purpose",
+                "public_key",
+                "challenge",
+                "request",
+                "process",
+                "runtime",
+                "origin_ns",
+                "deadline_ns",
+            ][..],
+        ),
+        (
+            &["data", "controller_admission", "data", "process"][..],
+            process,
+        ),
+        (
+            &["data", "controller_admission", "data", "runtime"][..],
+            &["container", "node_uid", "boot"][..],
+        ),
+        (
+            &[
+                "data",
+                "controller_admission",
+                "data",
+                "runtime",
+                "container",
+            ][..],
+            &[
+                "pod_name",
+                "pod_uid",
+                "node_name",
+                "container_name",
+                "container_id",
+                "image",
+                "restart_count",
+            ][..],
+        ),
     ] {
         let mut alias = original.clone();
         let mut selected = &mut alias;
-        for part in path { selected = &mut selected[part]; }
-        let values = fields.iter().map(|field| selected[*field].clone()).collect();
+        for part in path {
+            selected = &mut selected[part];
+        }
+        let values = fields
+            .iter()
+            .map(|field| selected[*field].clone())
+            .collect();
         *selected = Value::Array(values);
         // Demonstrate the actual Serde struct-sequence alias is otherwise the
         // SAME logical value and signatures, not merely malformed test JSON.
         let typed: SignedControllerOfferData = serde_json::from_value(alias.clone())?;
         assert!(typed == signed, "sequence fixture {path:?}");
         typed.verify_key_lineage_data(&f.policy, &signed.data.offer.requester_nonce)?;
-        assert!(decode_controller_offer_data(&serde_json::to_vec(&alias)?).is_err(), "sequence alias {path:?}");
+        assert!(
+            decode_controller_offer_data(&serde_json::to_vec(&alias)?).is_err(),
+            "sequence alias {path:?}"
+        );
     }
     Ok(())
 }

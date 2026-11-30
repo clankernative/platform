@@ -581,7 +581,8 @@ fn bounded_offer_receive(source: &str) -> bool {
         "self.progress=Progress::OfferReceived",
     ]
     .map(expr);
-    let bytes: syn::Stmt = syn::parse_quote!(let mut bytes = [0_u8; backup_handoff::MAX_CONTROLLER_OFFER_BYTES];);
+    let bytes: syn::Stmt =
+        syn::parse_quote!(let mut bytes = [0_u8; backup_handoff::MAX_CONTROLLER_OFFER_BYTES];);
     let bound: syn::Stmt = syn::parse_quote!(ensure!(self.progress == Progress::HelloSent && self.offer_packet.is_none() && self.offer.is_none(), "backup_client_offer_spent"););
     let nonce: syn::Stmt = syn::parse_quote!(ensure!(self.requester_nonce.as_ref() == Some(&offer.data.offer.requester_nonce), "backup_client_offer_nonce_changed"););
     let body = function.block.to_token_stream().to_string();
@@ -677,7 +678,9 @@ fn single_offer_receive(function: &syn::ImplItemFn) -> bool {
             .as_ref()
             .expect("retained Offer packet")
             .bytes;
-        self.offer = Some(backup_handoff::decode_controller_offer_data(&bytes[..count])?);
+        self.offer = Some(backup_handoff::decode_controller_offer_data(
+            &bytes[..count],
+        )?);
         let offer = self.offer.as_ref().expect("retained whole offer proof");
         ensure!(
             self.requester_nonce.as_ref() == Some(&offer.data.offer.requester_nonce),
@@ -727,7 +730,10 @@ fn actual_received_packet_check_is_zero_time_resource_observation_never_creator_
         ("packet . process", "foreign_packet . process"),
         ("FdFlags :: CLOEXEC", "FdFlags :: empty ()"),
         ("polls [0] . revents () . is_empty ()", "true"),
-        ("packet . bytes <= backup_handoff :: MAX_CONTROLLER_OFFER_BYTES", "true"),
+        (
+            "packet . bytes <= backup_handoff :: MAX_CONTROLLER_OFFER_BYTES",
+            "true",
+        ),
         (
             "Ok (())",
             "ensure!(packet.credentials.user==0,\"not_authentication\"); Ok(())",
@@ -828,7 +834,10 @@ fn actual_offer_receive_is_one_bounded_spent_attempt_not_authority_or_an_owner_g
         ("Progress :: OfferAttempted", "Progress :: HelloSent"),
         ("backup_handoff :: MAX_CONTROLLER_OFFER_BYTES", "65536"),
         ("self . offer_packet = Some (packet)", "drop(packet)"),
-        ("backup_handoff :: decode_controller_offer_data", "unrelated"),
+        (
+            "backup_handoff :: decode_controller_offer_data",
+            "unrelated",
+        ),
         (
             "Some (& offer . data . offer . requester_nonce)",
             "Some (& offer . data . offer . controller_nonce)",

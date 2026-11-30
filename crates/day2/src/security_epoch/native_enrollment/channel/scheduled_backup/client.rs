@@ -141,7 +141,9 @@ impl UnadmittedScheduledBackupClient {
             .as_ref()
             .expect("retained Offer packet")
             .bytes;
-        self.offer = Some(backup_handoff::decode_controller_offer_data(&bytes[..count])?);
+        self.offer = Some(backup_handoff::decode_controller_offer_data(
+            &bytes[..count],
+        )?);
         let offer = self.offer.as_ref().expect("retained whole offer proof");
         ensure!(
             self.requester_nonce.as_ref() == Some(&offer.data.offer.requester_nonce),

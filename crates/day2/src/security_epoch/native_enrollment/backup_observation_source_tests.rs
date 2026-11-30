@@ -924,8 +924,14 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
         &sender_check
     ));
     for (before, after) in [
-        ("stage.storage()?.sign_backup_controller_offer(self, original)?;", ""),
-        ("self.offer_proof_wire.as_ref().expect(\"retained fixed Controller offer proof\")", "unrelated_wire"),
+        (
+            "stage.storage()?.sign_backup_controller_offer(self, original)?;",
+            "",
+        ),
+        (
+            "self.offer_proof_wire.as_ref().expect(\"retained fixed Controller offer proof\")",
+            "unrelated_wire",
+        ),
         (
             "let captured = BackupSubmitOriginal::capture(original)?;",
             "let captured = untrusted_original();",
@@ -1219,86 +1225,173 @@ fn fragment(source: &str) -> String {
     canonical(source.parse::<proc_macro2::TokenStream>().unwrap()).to_string()
 }
 
-fn controller_offer_producer_contract(signer: &str, prepare: &str, retain: &str, sender_post: &str) -> bool {
+fn controller_offer_producer_contract(
+    signer: &str,
+    prepare: &str,
+    retain: &str,
+    sender_post: &str,
+) -> bool {
     let ordered = |text: &str, required: &[&str]| {
         let mut tail = text;
         for value in required {
             let value = fragment(value);
-            let Some(at) = tail.find(&value) else { return false; };
+            let Some(at) = tail.find(&value) else {
+                return false;
+            };
             tail = &tail[at + value.len()..];
         }
         true
     };
-    ordered(signer, &[
-        "self.check_storage_acquisition(original)?;",
-        "self.stage.require_current_role()?;",
-        "let scope = self.scheduled_backup_root_selection()?.scope;",
-        "self.stage.check_for(&scope, NativeRole::EpochController)?;",
-        "pending.prepare_controller_offer_data(self.stage, original)?",
-        "self.backup_observer_identity_data(original)?",
-        "certificate: self.stage.owner.certificate.clone()",
-        "controller_admission: self.stage.owner.admission.clone()",
-        "data.certificate == identity.certificate",
-        "data.controller_admission.data.public_key == identity.public_key",
-        "data.controller_admission.data.process == identity.controller",
-        "self.stage.owner.key.sign(CONTROLLER_OFFER_PURPOSE, &data)?",
-        "pending.retain_controller_offer_data(SignedControllerOfferData { data, signature }, &self.stage.owner.policy)",
-        "let actor_post = std::panic::catch_unwind",
-        "pending.post_controller_offer_sender(original)",
-        "let native_post = std::panic::catch_unwind",
-        "self.check_storage_acquisition(original)",
-        "[actor_post, native_post]",
-        "pending.refuse(); self.stage.refuse_serving(); original.refuse();",
-        "[requested, posts]",
-    ]) && signer.matches(&fragment("self.stage.owner.key.sign")).count() == 1
-    && ordered(prepare, &[
-        "!std::mem::replace(&mut self.offer_signing_attempted, true)",
-        "self.offer_proof.is_none() && self.offer_proof_wire.is_none()",
-        "self.post_original(original)?;",
-        "self.post_resources()?;",
-        "self.post_hello(original)?;",
-        "stage.check_serving_acquisition(original)?;",
-        "self.offer.as_ref().ok_or_else(|| anyhow::anyhow!(\"backup_offer_missing\"))?.clone()",
-    ]) && ordered(retain, &[
-        "self.offer_proof = Some(signed);",
-        "self.offer.as_ref() == Some(&proof.data.offer)",
-        "proof.verify_key_lineage_data(policy, &self.offer.as_ref().expect(\"same actual offer\").requester_nonce)?;",
-        "self.offer_proof_wire = Some(proof.encode_data()?);",
-    ]) && sender_post.contains(&fragment("self.post_hello(original).map(|_| ())"))
-    && ![signer, prepare, retain, sender_post].iter().any(|body| body.contains(&fragment("NativeAcquisition::begin")))
+    ordered(
+        signer,
+        &[
+            "self.check_storage_acquisition(original)?;",
+            "self.stage.require_current_role()?;",
+            "let scope = self.scheduled_backup_root_selection()?.scope;",
+            "self.stage.check_for(&scope, NativeRole::EpochController)?;",
+            "pending.prepare_controller_offer_data(self.stage, original)?",
+            "self.backup_observer_identity_data(original)?",
+            "certificate: self.stage.owner.certificate.clone()",
+            "controller_admission: self.stage.owner.admission.clone()",
+            "data.certificate == identity.certificate",
+            "data.controller_admission.data.public_key == identity.public_key",
+            "data.controller_admission.data.process == identity.controller",
+            "self.stage.owner.key.sign(CONTROLLER_OFFER_PURPOSE, &data)?",
+            "pending.retain_controller_offer_data(SignedControllerOfferData { data, signature }, &self.stage.owner.policy)",
+            "let actor_post = std::panic::catch_unwind",
+            "pending.post_controller_offer_sender(original)",
+            "let native_post = std::panic::catch_unwind",
+            "self.check_storage_acquisition(original)",
+            "[actor_post, native_post]",
+            "pending.refuse(); self.stage.refuse_serving(); original.refuse();",
+            "[requested, posts]",
+        ],
+    ) && signer
+        .matches(&fragment("self.stage.owner.key.sign"))
+        .count()
+        == 1
+        && ordered(
+            prepare,
+            &[
+                "!std::mem::replace(&mut self.offer_signing_attempted, true)",
+                "self.offer_proof.is_none() && self.offer_proof_wire.is_none()",
+                "self.post_original(original)?;",
+                "self.post_resources()?;",
+                "self.post_hello(original)?;",
+                "stage.check_serving_acquisition(original)?;",
+                "self.offer.as_ref().ok_or_else(|| anyhow::anyhow!(\"backup_offer_missing\"))?.clone()",
+            ],
+        )
+        && ordered(
+            retain,
+            &[
+                "self.offer_proof = Some(signed);",
+                "self.offer.as_ref() == Some(&proof.data.offer)",
+                "proof.verify_key_lineage_data(policy, &self.offer.as_ref().expect(\"same actual offer\").requester_nonce)?;",
+                "self.offer_proof_wire = Some(proof.encode_data()?);",
+            ],
+        )
+        && sender_post.contains(&fragment("self.post_hello(original).map(|_| ())"))
+        && ![signer, prepare, retain, sender_post]
+            .iter()
+            .any(|body| body.contains(&fragment("NativeAcquisition::begin")))
 }
 
 #[test]
 fn actual_controller_offer_producer_uses_same_native_stage_sender_original_and_fixed_key() {
     let socket = include_str!("channel/scheduled_backup.rs");
-    let signer = selected_method(include_str!("owner/storage.rs"), "EnrolledStorageStage < '_ , '_ >", "sign_backup_controller_offer");
-    let prepare = selected_method(socket, "PendingBackupSubmit", "prepare_controller_offer_data");
-    let retain = selected_method(socket, "PendingBackupSubmit", "retain_controller_offer_data");
-    let sender_post = selected_method(socket, "PendingBackupSubmit", "post_controller_offer_sender");
-    assert!(controller_offer_producer_contract(&signer, &prepare, &retain, &sender_post));
+    let signer = selected_method(
+        include_str!("owner/storage.rs"),
+        "EnrolledStorageStage < '_ , '_ >",
+        "sign_backup_controller_offer",
+    );
+    let prepare = selected_method(
+        socket,
+        "PendingBackupSubmit",
+        "prepare_controller_offer_data",
+    );
+    let retain = selected_method(
+        socket,
+        "PendingBackupSubmit",
+        "retain_controller_offer_data",
+    );
+    let sender_post = selected_method(
+        socket,
+        "PendingBackupSubmit",
+        "post_controller_offer_sender",
+    );
+    assert!(controller_offer_producer_contract(
+        &signer,
+        &prepare,
+        &retain,
+        &sender_post
+    ));
     for (part, before, after) in [
         (0, "self.stage.require_current_role()?;", ""),
-        (0, "self.stage.check_for(&scope, NativeRole::EpochController)?;", ""),
-        (0, "pending.prepare_controller_offer_data(self.stage, original)?", "unrelated_data()?"),
-        (0, "self.stage.owner.certificate.clone()", "reply_certificate.clone()"),
-        (0, "self.stage.owner.admission.clone()", "reply_admission.clone()"),
-        (0, "self.stage.owner.key.sign(CONTROLLER_OFFER_PURPOSE, &data)?", "unrelated_key.sign(CONTROLLER_OFFER_PURPOSE, &data)?"),
-        (0, "pending.post_controller_offer_sender(original)", "Ok(())"),
+        (
+            0,
+            "self.stage.check_for(&scope, NativeRole::EpochController)?;",
+            "",
+        ),
+        (
+            0,
+            "pending.prepare_controller_offer_data(self.stage, original)?",
+            "unrelated_data()?",
+        ),
+        (
+            0,
+            "self.stage.owner.certificate.clone()",
+            "reply_certificate.clone()",
+        ),
+        (
+            0,
+            "self.stage.owner.admission.clone()",
+            "reply_admission.clone()",
+        ),
+        (
+            0,
+            "self.stage.owner.key.sign(CONTROLLER_OFFER_PURPOSE, &data)?",
+            "unrelated_key.sign(CONTROLLER_OFFER_PURPOSE, &data)?",
+        ),
+        (
+            0,
+            "pending.post_controller_offer_sender(original)",
+            "Ok(())",
+        ),
         (0, "[requested, posts]", "[posts, requested]"),
-        (0, "pending.refuse(); self.stage.refuse_serving(); original.refuse();", ""),
-        (1, "!std::mem::replace(&mut self.offer_signing_attempted, true)", "true"),
+        (
+            0,
+            "pending.refuse(); self.stage.refuse_serving(); original.refuse();",
+            "",
+        ),
+        (
+            1,
+            "!std::mem::replace(&mut self.offer_signing_attempted, true)",
+            "true",
+        ),
         (1, "self.post_original(original)?;", ""),
         (1, "self.post_hello(original)?;", ""),
         (2, "self.offer_proof = Some(signed);", "let proof = signed;"),
-        (2, "&self.offer.as_ref().expect(\"same actual offer\").requester_nonce", "&proof.data.offer.requester_nonce"),
+        (
+            2,
+            "&self.offer.as_ref().expect(\"same actual offer\").requester_nonce",
+            "&proof.data.offer.requester_nonce",
+        ),
         (2, "self.offer_proof_wire = Some(proof.encode_data()?);", ""),
         (3, "self.post_hello(original).map(|_| ())", "Ok(())"),
     ] {
-        let mut fields = [signer.clone(), prepare.clone(), retain.clone(), sender_post.clone()];
+        let mut fields = [
+            signer.clone(),
+            prepare.clone(),
+            retain.clone(),
+            sender_post.clone(),
+        ];
         let before = fragment(before);
         assert_eq!(fields[part].matches(&before).count(), 1);
         fields[part] = fields[part].replacen(&before, &fragment(after), 1);
-        assert!(!controller_offer_producer_contract(&fields[0], &fields[1], &fields[2], &fields[3]));
+        assert!(!controller_offer_producer_contract(
+            &fields[0], &fields[1], &fields[2], &fields[3]
+        ));
     }
 }
 
@@ -1330,33 +1423,62 @@ fn actual_offer_send_has_one_frozen_proof_binding_and_no_unsigned_or_shadow_payl
         actual.bindings.len() == 1
             && actual.sends.len() == 1
             && canonical(actual.bindings[0].to_token_stream()).to_string()
-                == fragment("let offer_bytes = self.offer_proof_wire.as_ref().expect(\"retained fixed Controller offer proof\");")
-            && actual.sends[0].args.get(1).is_some_and(|arg| canonical(arg.to_token_stream()).to_string() == fragment("offer_bytes"))
-            && canonical(method.block.to_token_stream()).to_string().matches(&fragment("stage.storage()?.sign_backup_controller_offer(self, original)?;")).count() == 1
+                == fragment(
+                    "let offer_bytes = self.offer_proof_wire.as_ref().expect(\"retained fixed Controller offer proof\");",
+                )
+            && actual.sends[0].args.get(1).is_some_and(|arg| {
+                canonical(arg.to_token_stream()).to_string() == fragment("offer_bytes")
+            })
+            && canonical(method.block.to_token_stream())
+                .to_string()
+                .matches(&fragment(
+                    "stage.storage()?.sign_backup_controller_offer(self, original)?;",
+                ))
+                .count()
+                == 1
     }
     let file = syn::parse_file(include_str!("channel/scheduled_backup.rs")).unwrap();
-    let methods = file.items.iter().filter_map(|item| match item {
-        syn::Item::Impl(item) if item.self_ty.to_token_stream().to_string() == "PendingBackupSubmit" => Some(item),
-        _ => None,
-    }).flat_map(|item| &item.items).filter_map(|item| match item {
-        syn::ImplItem::Fn(method) if method.sig.ident == "prepare" => Some(method),
-        _ => None,
-    }).collect::<Vec<_>>();
-    let [method] = methods.as_slice() else { panic!("unique actual preparation"); };
+    let methods = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(item)
+                if item.self_ty.to_token_stream().to_string() == "PendingBackupSubmit" =>
+            {
+                Some(item)
+            }
+            _ => None,
+        })
+        .flat_map(|item| &item.items)
+        .filter_map(|item| match item {
+            syn::ImplItem::Fn(method) if method.sig.ident == "prepare" => Some(method),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [method] = methods.as_slice() else {
+        panic!("unique actual preparation");
+    };
     assert!(guarded(method));
     let raw = method.to_token_stream().to_string();
     let binding = quote::quote!(let offer_bytes = self.offer_proof_wire.as_ref().expect("retained fixed Controller offer proof");).to_string();
     assert_eq!(raw.matches(&binding).count(), 1);
     for replacement in [
         quote::quote!(let offer_bytes = unrelated_wire;).to_string(),
-        format!("{binding} {}", quote::quote!(let offer_bytes = unsigned_offer;)),
+        format!(
+            "{binding} {}",
+            quote::quote!(let offer_bytes = unsigned_offer;)
+        ),
     ] {
-        let mutant: syn::ImplItemFn = syn::parse_str(&raw.replacen(&binding, &replacement, 1)).unwrap();
+        let mutant: syn::ImplItemFn =
+            syn::parse_str(&raw.replacen(&binding, &replacement, 1)).unwrap();
         assert!(!guarded(&mutant));
     }
-    let signing = quote::quote!(stage.storage()?.sign_backup_controller_offer(self, original)?;).to_string();
+    let signing =
+        quote::quote!(stage.storage()?.sign_backup_controller_offer(self, original)?;).to_string();
     assert_eq!(raw.matches(&signing).count(), 1);
-    assert!(!guarded(&syn::parse_str(&raw.replacen(&signing, "", 1)).unwrap()));
+    assert!(!guarded(
+        &syn::parse_str(&raw.replacen(&signing, "", 1)).unwrap()
+    ));
 }
 
 fn observing_contract(source: &str) -> bool {
