@@ -577,7 +577,10 @@ fn start(process: &File, pid: u32, acquisition: &mut NativeAcquisition) -> Resul
 }
 
 // Comparison facts only; no native owner, getter or authorization is returned.
-pub(super) fn pidfs_data(file: &File, original: &mut NativeAcquisition) -> Result<super::protocol::PidfsComparisonData> {
+pub(super) fn pidfs_data(
+    file: &File,
+    original: &mut NativeAcquisition,
+) -> Result<super::protocol::PidfsComparisonData> {
     use std::os::unix::fs::MetadataExt;
     original.remaining()?;
     ensure!(usize::BITS == 64, "backup_client_root_width_unsupported");
@@ -606,12 +609,15 @@ pub(super) fn pidfs_data(file: &File, original: &mut NativeAcquisition) -> Resul
         "backup_client_root_signalled"
     );
     let boot = crate::security_epoch::native_enrollment::process::boot(original)?;
-    let data = super::protocol::PidfsComparisonData { device: metadata.dev(), inode: metadata.ino(), boot };
+    let data = super::protocol::PidfsComparisonData {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        boot,
+    };
     data.validate_data()?;
     original.remaining()?;
     Ok(data)
 }
-
 
 pub(super) fn boot(acquisition: &mut NativeAcquisition) -> Result<String> {
     acquisition.remaining()?;

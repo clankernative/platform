@@ -44,13 +44,15 @@ impl ScheduledJobSender {
         &mut self,
         original: &mut NativeAcquisition,
     ) -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
-        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
-            self.check(original)?;
-            let message = super::pidfs_data(&self.process.pidfd, original)?;
-            let connection = super::pidfs_data(&self.connector.pidfd, original)?;
-            ensure!(message == connection, "backup_hello_pidfs_roots_differ");
-            Ok([message, connection])
-        }));
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || -> Result<[super::super::protocol::PidfsComparisonData; 2]> {
+                self.check(original)?;
+                let message = super::pidfs_data(&self.process.pidfd, original)?;
+                let connection = super::pidfs_data(&self.connector.pidfd, original)?;
+                ensure!(message == connection, "backup_hello_pidfs_roots_differ");
+                Ok([message, connection])
+            },
+        ));
         // Neither a failed projection/native check nor the first root failure
         // can suppress the other actual retained root post.
         let message_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -59,9 +61,12 @@ impl ScheduledJobSender {
         let connection_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             super::pidfs_data(&self.connector.pidfd, original).map(|_| ())
         }));
-        let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(original)));
+        let native_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(original)));
         let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            message_post, connection_post, native_post,
+            message_post,
+            connection_post,
+            native_post,
         ]);
         if !matches!(&requested, Ok(Ok(_))) || !matches!(&posts, Ok(Ok(()))) {
             self.refused = true;
@@ -72,7 +77,10 @@ impl ScheduledJobSender {
             Ok(Err(error)) => Err(error),
             Ok(Ok(data)) => match posts {
                 Err(panic) => std::panic::resume_unwind(panic),
-                Ok(result) => { result?; Ok(data) }
+                Ok(result) => {
+                    result?;
+                    Ok(data)
+                }
             },
         }
     }

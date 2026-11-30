@@ -6,23 +6,49 @@ const SOURCE: &str = include_str!("client.rs");
 const ROOT_SOURCE: &str = include_str!("../../process.rs");
 
 fn shared_root_binding(source: &str) -> bool {
-    let Ok(file) = syn::parse_file(source) else { return false; };
+    let Ok(file) = syn::parse_file(source) else {
+        return false;
+    };
     fn collect(tree: &syn::UseTree, mut path: Vec<String>, roots: &mut Vec<Vec<String>>) {
         match tree {
-            syn::UseTree::Path(item) => { path.push(item.ident.to_string()); collect(&item.tree, path, roots); }
-            syn::UseTree::Group(item) => { for child in &item.items { collect(child, path.clone(), roots); } }
-            syn::UseTree::Rename(item) if item.rename == "root_data" => { path.push(item.ident.to_string()); roots.push(path); }
-            syn::UseTree::Name(item) if item.ident == "root_data" => { path.push(item.ident.to_string()); roots.push(path); }
+            syn::UseTree::Path(item) => {
+                path.push(item.ident.to_string());
+                collect(&item.tree, path, roots);
+            }
+            syn::UseTree::Group(item) => {
+                for child in &item.items {
+                    collect(child, path.clone(), roots);
+                }
+            }
+            syn::UseTree::Rename(item) if item.rename == "root_data" => {
+                path.push(item.ident.to_string());
+                roots.push(path);
+            }
+            syn::UseTree::Name(item) if item.ident == "root_data" => {
+                path.push(item.ident.to_string());
+                roots.push(path);
+            }
             _ => {}
         }
     }
     let mut roots = Vec::new();
     for item in &file.items {
-        if let syn::Item::Use(item) = item { collect(&item.tree, Vec::new(), &mut roots); }
+        if let syn::Item::Use(item) = item {
+            collect(&item.tree, Vec::new(), &mut roots);
+        }
     }
-    roots == [vec!["crate", "security_epoch", "native_enrollment", "process", "pidfs_data"]]
-        && !file.items.iter().any(|item| matches!(item, syn::Item::Fn(item)
-            if item.sig.ident == "root_data" || item.sig.ident == "pidfs_data"))
+    roots
+        == [vec![
+            "crate",
+            "security_epoch",
+            "native_enrollment",
+            "process",
+            "pidfs_data",
+        ]]
+        && !file.items.iter().any(|item| {
+            matches!(item, syn::Item::Fn(item)
+            if item.sig.ident == "root_data" || item.sig.ident == "pidfs_data")
+        })
 }
 
 #[test]
@@ -30,8 +56,14 @@ fn actual_client_reuses_the_single_shared_held_file_inspector_without_a_shadow()
     assert!(shared_root_binding(SOURCE));
     let alias = "process::pidfs_data as root_data";
     assert_eq!(SOURCE.matches(alias).count(), 1);
-    assert!(!shared_root_binding(&SOURCE.replacen(alias, "process::boot as root_data", 1)));
-    assert!(!shared_root_binding(&format!("{SOURCE}\nfn root_data() {{}}")));
+    assert!(!shared_root_binding(&SOURCE.replacen(
+        alias,
+        "process::boot as root_data",
+        1
+    )));
+    assert!(!shared_root_binding(&format!(
+        "{SOURCE}\nfn root_data() {{}}"
+    )));
 }
 
 fn method(source: &str, name: &str) -> Option<syn::ImplItemFn> {

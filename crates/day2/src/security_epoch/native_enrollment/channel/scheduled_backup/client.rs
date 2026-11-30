@@ -7,8 +7,8 @@ use super::{PATH, configure, idle_open, require_idle_socket_profile, wait};
 use crate::security_epoch::{
     native_clock::NativeAcquisition,
     native_enrollment::{
-        protocol::{self, backup_handoff, PidfsComparisonData},
         process::pidfs_data as root_data,
+        protocol::{self, PidfsComparisonData, backup_handoff},
         scheduled_backup_client_result::{settle, settle_offer},
     },
     scheduled_backup::requester,

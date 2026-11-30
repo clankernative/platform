@@ -420,10 +420,14 @@ impl PendingBackupSubmit {
         stage.check_serving_acquisition(original)?;
         self.post_resources()?;
         self.controller_self = Some(File::from(rustix::process::pidfd_open(
-            rustix::process::getpid(), rustix::process::PidfdFlags::empty(),
+            rustix::process::getpid(),
+            rustix::process::PidfdFlags::empty(),
         )?));
         self.controller_self_data = Some(super::super::process::pidfs_data(
-            self.controller_self.as_ref().expect("installed actual Controller self root"), original,
+            self.controller_self
+                .as_ref()
+                .expect("installed actual Controller self root"),
+            original,
         )?);
         let mut hello_bytes = [0_u8; requester::MAX_HELLO_BYTES];
         // The receiver may return Io AFTER consumption. Wait first, then one
@@ -652,8 +656,14 @@ impl PendingBackupSubmit {
             .take()
             .expect("prevalidated actual connection");
         let original_guard = self.original.take().expect("prevalidated actual original");
-        let controller_self = self.controller_self.take().expect("prevalidated actual Controller self root");
-        let controller_self_data = self.controller_self_data.take().expect("prevalidated actual Controller self data");
+        let controller_self = self
+            .controller_self
+            .take()
+            .expect("prevalidated actual Controller self root");
+        let controller_self_data = self
+            .controller_self_data
+            .take()
+            .expect("prevalidated actual Controller self data");
         let hello_sender = self
             .hello_sender
             .take()
@@ -769,12 +779,23 @@ impl PendingBackupSubmit {
 
     fn post_controller_self(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> {
         let (root, expected) = match &self.submit {
-            Some(submit) => (Some(&submit.controller_self), Some(&submit.controller_self_data)),
-            None => (self.controller_self.as_ref(), self.controller_self_data.as_ref()),
+            Some(submit) => (
+                Some(&submit.controller_self),
+                Some(&submit.controller_self_data),
+            ),
+            None => (
+                self.controller_self.as_ref(),
+                self.controller_self_data.as_ref(),
+            ),
         };
-        let Some(root) = root else { return Ok(SubmitPostData::NotEntered); };
+        let Some(root) = root else {
+            return Ok(SubmitPostData::NotEntered);
+        };
         let actual = super::super::process::pidfs_data(root, original)?;
-        ensure!(expected == Some(&actual), "backup_controller_self_root_changed");
+        ensure!(
+            expected == Some(&actual),
+            "backup_controller_self_root_changed"
+        );
         Ok(SubmitPostData::ActorChecked)
     }
 
@@ -1071,7 +1092,10 @@ impl CapturedScheduledBackupSubmit {
             ensure!(!self.refused, "backup_submit_refused");
             self.original.check(original)?;
             let root = super::super::process::pidfs_data(&self.controller_self, original)?;
-            ensure!(root == self.controller_self_data, "backup_controller_self_root_changed");
+            ensure!(
+                root == self.controller_self_data,
+                "backup_controller_self_root_changed"
+            );
             self.connection.check_resources()?;
             self.sender.check(original)?;
             self.hello_sender

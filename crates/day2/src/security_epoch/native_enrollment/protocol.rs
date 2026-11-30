@@ -39,7 +39,9 @@ pub(super) struct PidfsComparisonData {
 }
 
 impl<'de> Deserialize<'de> for PidfsComparisonData {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
         struct MapOnly;
         impl<'de> serde::de::Visitor<'de> for MapOnly {
             type Value = PidfsComparisonData;
@@ -48,12 +50,23 @@ impl<'de> Deserialize<'de> for PidfsComparisonData {
                 formatter.write_str("a PIDFS comparison map")
             }
 
-            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> std::result::Result<Self::Value, M::Error> {
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> std::result::Result<Self::Value, M::Error> {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
-                struct Wire { device: u64, inode: u64, boot: String }
+                struct Wire {
+                    device: u64,
+                    inode: u64,
+                    boot: String,
+                }
                 let wire = Wire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-                Ok(PidfsComparisonData { device: wire.device, inode: wire.inode, boot: wire.boot })
+                Ok(PidfsComparisonData {
+                    device: wire.device,
+                    inode: wire.inode,
+                    boot: wire.boot,
+                })
             }
         }
         deserializer.deserialize_map(MapOnly)
@@ -62,11 +75,18 @@ impl<'de> Deserialize<'de> for PidfsComparisonData {
 
 impl PidfsComparisonData {
     pub(super) fn validate_data(&self) -> Result<()> {
-        ensure!(self.inode != 0 && self.boot.len() == 36
-            && self.boot.bytes().enumerate().all(|(at, byte)| {
-                if [8,13,18,23].contains(&at) { byte == b'-' }
-                else { byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte) }
-            }), "backup_pidfs_comparison_shape");
+        ensure!(
+            self.inode != 0
+                && self.boot.len() == 36
+                && self.boot.bytes().enumerate().all(|(at, byte)| {
+                    if [8, 13, 18, 23].contains(&at) {
+                        byte == b'-'
+                    } else {
+                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                    }
+                }),
+            "backup_pidfs_comparison_shape"
+        );
         Ok(())
     }
 }
@@ -1409,16 +1429,44 @@ mod backup_pre_observation_tests {
         };
         data.validate_data().unwrap();
         let wire = serde_json::to_vec(&data).unwrap();
-        assert_eq!(crate::json::decode::<PidfsComparisonData>(&wire).unwrap(), data);
+        assert_eq!(
+            crate::json::decode::<PidfsComparisonData>(&wire).unwrap(),
+            data
+        );
         // A zero device number is not a surrogate for a pathname/type check;
         // only the actual retained-file inspector proves PIDFS and liveness.
-        PidfsComparisonData { device: 0, ..data.clone() }.validate_data().unwrap();
-        for boot in ["", "01234567-89AB-cdef-0123-456789abcdef", "0123456789ab-cdef-0123-456789abcdef", "01234567-89ab-cdef-0123-456789abcdeg"] {
-            assert!(PidfsComparisonData { boot: boot.into(), ..data.clone() }.validate_data().is_err());
+        PidfsComparisonData {
+            device: 0,
+            ..data.clone()
         }
-        assert!(PidfsComparisonData { inode: 0, ..data.clone() }.validate_data().is_err());
+        .validate_data()
+        .unwrap();
+        for boot in [
+            "",
+            "01234567-89AB-cdef-0123-456789abcdef",
+            "0123456789ab-cdef-0123-456789abcdef",
+            "01234567-89ab-cdef-0123-456789abcdeg",
+        ] {
+            assert!(
+                PidfsComparisonData {
+                    boot: boot.into(),
+                    ..data.clone()
+                }
+                .validate_data()
+                .is_err()
+            );
+        }
+        assert!(
+            PidfsComparisonData {
+                inode: 0,
+                ..data.clone()
+            }
+            .validate_data()
+            .is_err()
+        );
         for wire in [
-            br#"{"device":1,"inode":2,"boot":"01234567-89ab-cdef-0123-456789abcdef","owner":true}"#.as_slice(),
+            br#"{"device":1,"inode":2,"boot":"01234567-89ab-cdef-0123-456789abcdef","owner":true}"#
+                .as_slice(),
             br#"{"device":1,"device":1,"inode":2,"boot":"01234567-89ab-cdef-0123-456789abcdef"}"#,
             br#"{"device":1,"inode":2.5,"boot":"01234567-89ab-cdef-0123-456789abcdef"}"#,
             br#"{"device":1,"inode":2,"boot":null}"#,
