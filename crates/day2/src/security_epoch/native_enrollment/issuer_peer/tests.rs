@@ -123,20 +123,8 @@ fn actual_retained_packet() -> ReceivedPidfdPacket {
         .unwrap(),
         1
     );
-    let mut attempt = net::PidfdReceiveAttempt::new();
     let mut bytes = [0; 1];
-    attempt
-        .receive_once(
-            &receiver,
-            &mut [std::io::IoSliceMut::new(&mut bytes)],
-            net::PidfdReceiveProfile::NoRights,
-        )
-        .unwrap();
-    let Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) = attempt.take_validated_data()
-    else {
-        panic!("expected actual retained NoRights packet");
-    };
-    packet
+    net::recv_pidfd_packet(&receiver, &mut [std::io::IoSliceMut::new(&mut bytes)]).unwrap()
 }
 
 #[test]
@@ -179,19 +167,9 @@ fn actual_foreign_packet(original: &mut NativeAcquisition) -> (ChildGuard, Recei
         original,
     )
     .unwrap();
-    let mut attempt = rustix::net::PidfdReceiveAttempt::new();
     let mut bytes = [0; 1];
-    attempt
-        .receive_once(
-            &receiver,
-            &mut [std::io::IoSliceMut::new(&mut bytes)],
-            net::PidfdReceiveProfile::NoRights,
-        )
+    let packet = net::recv_pidfd_packet(&receiver, &mut [std::io::IoSliceMut::new(&mut bytes)])
         .unwrap();
-    let Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) = attempt.take_validated_data()
-    else {
-        panic!("expected actual foreign NoRights packet");
-    };
     (child, packet)
 }
 
