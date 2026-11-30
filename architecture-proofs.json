@@ -12738,6 +12738,10 @@
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn sign_protected_restore_installed (turn : & mut ProtectedRestoreTurn < '_ > , stage : & mut EnrolledRoleStage < '_ > , loan : & mut crate :: security_epoch :: bootstrap :: RestoreInstalledOutputLoan < '_ , '_ , '_ > , original : & NativeConsumerOrigin , data : & crate :: security_epoch :: native_enrollment :: protected_restore :: ProtectedRestoreInstalledData) -> Result < String >"
         },
         {
+          "owner": null,
+          "signature": "pub (in crate :: security_epoch) fn check_saved_backup_original_binding (stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
           "owner": "AppBackupSourceAttempt < 'source , 'role >",
           "signature": "pub (crate) fn capture (storage : & 'source mut crate :: security_epoch :: ServingParticipant , stage : EnrolledRoleStage < 'role > , scope : & 'source AuthorityScope) -> Self"
         },
@@ -17328,6 +17332,7 @@
         "pub (super) fn original (& self) -> & NativeAcquisition",
         "pub (super) fn original_mut (& mut self) -> & mut NativeAcquisition",
         "pub (super) fn refuse (& mut self)",
+        "fn require_backup_original (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn retire_scheduled_backup (& mut self , clock : & mut NativeConnectionClock , original : & mut NativeAcquisition) -> Result < () >"
       ],
       "factories": [
@@ -17341,6 +17346,10 @@
         }
       ],
       "material_uses": [
+        {
+          "owner": "EnrolledRequestFrame",
+          "signature": "fn require_backup_original (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
         {
           "owner": "EnrolledRequestFrame",
           "signature": "pub (super) fn original (& self) -> & NativeAcquisition"
@@ -17387,6 +17396,7 @@
         "pub (super) fn refuse (& mut self)",
         "pub (super) fn require_guard (& mut self , root : & Rc < std :: cell :: Cell < bool > > , origin : & NativeConsumerOrigin , connection : & Digest , sequence : u64) -> Result < () >",
         "pub (super) fn require_guard_slot (& mut self) -> Result < () >",
+        "pub (super) fn require_saved_backup_original (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn retire_owned (& mut self , clock : & mut NativeConnectionClock) -> Result < NativeOriginalRefusal >",
         "pub (super) fn retire_saved_backup (& mut self , clock : & mut NativeConnectionClock , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn scheduled_backup (request : & 'a mut EnrolledCurrentRequest) -> Result < Self >"
@@ -17445,6 +17455,10 @@
         {
           "owner": "EnrolledStageFrame < 'a >",
           "signature": "pub (super) fn require_guard_slot (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "EnrolledStageFrame < 'a >",
+          "signature": "pub (super) fn require_saved_backup_original (& mut self , original : & mut NativeAcquisition) -> Result < () >"
         },
         {
           "owner": "EnrolledStageFrame < 'a >",
