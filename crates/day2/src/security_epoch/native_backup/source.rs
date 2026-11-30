@@ -158,10 +158,7 @@ mod source_close_controls {
             ),
             ("source . check_closed_source () ? ;", ""),
             ("source . announce_source_closed (& mut closing)", "Ok (())"),
-            (
-                "let post = catch_unwind",
-                "let post = unrelated",
-            ),
+            ("let post = catch_unwind", "let post = unrelated"),
             ("closing . refuse () ;", ""),
             ("settle (requested , post)", "Ok (())"),
         ] {
@@ -341,26 +338,33 @@ mod source_close_controls {
     fn actual_source_closed_one_shot_has_no_rearm_and_only_the_successful_capture_can_birth_it() {
         use syn::visit::Visit;
         #[derive(Default)]
-        struct Births { state:usize, loan:usize, resets:usize }
+        struct Births {
+            state: usize,
+            loan: usize,
+            resets: usize,
+        }
         impl<'ast> Visit<'ast> for Births {
             // Test expectations/fixtures cannot supply production evidence.
             fn visit_item_mod(&mut self, _: &'ast syn::ItemMod) {}
-            fn visit_expr_struct(&mut self, node:&'ast syn::ExprStruct) {
-                let last=&node.path.segments.last().unwrap().ident;
-                self.state+=usize::from(last=="SourceCloseSigningState");
-                self.loan+=usize::from(last=="SourceCloseSigningLoan");
-                syn::visit::visit_expr_struct(self,node);
+            fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
+                let last = &node.path.segments.last().unwrap().ident;
+                self.state += usize::from(last == "SourceCloseSigningState");
+                self.loan += usize::from(last == "SourceCloseSigningLoan");
+                syn::visit::visit_expr_struct(self, node);
             }
-            fn visit_expr_assign(&mut self,node:&'ast syn::ExprAssign) {
-                if matches!(&*node.left,syn::Expr::Field(field) if normalized(&field.member)=="attempted") {self.resets+=1;}
-                syn::visit::visit_expr_assign(self,node);
+            fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
+                if matches!(&*node.left,syn::Expr::Field(field) if normalized(&field.member)=="attempted")
+                {
+                    self.resets += 1;
+                }
+                syn::visit::visit_expr_assign(self, node);
             }
         }
-        let source=include_str!("source.rs");
-        let mut births=Births::default();
+        let source = include_str!("source.rs");
+        let mut births = Births::default();
         births.visit_file(&syn::parse_file(source).unwrap());
-        assert_eq!((births.state,births.loan,births.resets),(1,1,0));
-        let expected:syn::Block=syn::parse_quote!({
+        assert_eq!((births.state, births.loan, births.resets), (1, 1, 0));
+        let expected: syn::Block = syn::parse_quote!({
             let spent = std::mem::replace(&mut self.state.attempted, true);
             if spent || self.state.refused {
                 self.refuse();
@@ -368,31 +372,74 @@ mod source_close_controls {
             }
             Ok(())
         });
-        let real=normalized(&method(source,"SourceCloseSigningLoan","spend").block);
-        assert_eq!(real,normalized(&expected));
-        for(old,new)in[("std :: mem :: replace (& mut self . state . attempted , true)","false"),("spent || self . state . refused","false"),("self . refuse () ;","")] {
-            assert_eq!(real.matches(old).count(),1);
-            assert_ne!(real.replacen(old,new,1),normalized(&expected));
+        let real = normalized(&method(source, "SourceCloseSigningLoan", "spend").block);
+        assert_eq!(real, normalized(&expected));
+        for (old, new) in [
+            (
+                "std :: mem :: replace (& mut self . state . attempted , true)",
+                "false",
+            ),
+            ("spent || self . state . refused", "false"),
+            ("self . refuse () ;", ""),
+        ] {
+            assert_eq!(real.matches(old).count(), 1);
+            assert_ne!(real.replacen(old, new, 1), normalized(&expected));
         }
     }
 
-    fn fixed_signer_guard(source:&str)->bool {
-        let body=normalized(&method(source,"EnrolledStorageStage","sign_backup_source_closed").block);
-        ordered(&body,&["require_current_role", "NativeRole :: EpochController", "storage_statement_data", "closing . check (self . stage , & sender , exchange) ?", "Body :: BackupSourceClosed", "self . stage . check () ?", ". key . sign", "self . stage . check () ?", "let post = std :: panic :: catch_unwind", "closing . check (self . stage , & sender , exchange)"])
+    fn fixed_signer_guard(source: &str) -> bool {
+        let body =
+            normalized(&method(source, "EnrolledStorageStage", "sign_backup_source_closed").block);
+        ordered(
+            &body,
+            &[
+                "require_current_role",
+                "NativeRole :: EpochController",
+                "storage_statement_data",
+                "closing . check (self . stage , & sender , exchange) ?",
+                "Body :: BackupSourceClosed",
+                "self . stage . check () ?",
+                ". key . sign",
+                "self . stage . check () ?",
+                "let post = std :: panic :: catch_unwind",
+                "closing . check (self . stage , & sender , exchange)",
+            ],
+        )
     }
 
     #[test]
-    fn actual_source_closed_fixed_signer_mutations_cannot_bypass_source_or_move_validation_after_key() {
-        let source=include_str!("../native_enrollment/owner/storage.rs");
+    fn actual_source_closed_fixed_signer_mutations_cannot_bypass_source_or_move_validation_after_key()
+     {
+        let source = include_str!("../native_enrollment/owner/storage.rs");
         assert!(fixed_signer_guard(source));
-        let body=normalized(&method(source,"EnrolledStorageStage","sign_backup_source_closed").block);
-        for(old,new)in[("closing . check (self . stage , & sender , exchange) ? ;",""),("Body :: BackupSourceClosed","Body :: CurrentResult"),("self . stage . require_current_role () ? ;","")] {
-            assert_eq!(body.matches(old).count(),1);
-            assert!(!fixed_signer_guard(&replace_body(source,"EnrolledStorageStage","sign_backup_source_closed",&body.replacen(old,new,1))));
+        let body =
+            normalized(&method(source, "EnrolledStorageStage", "sign_backup_source_closed").block);
+        for (old, new) in [
+            (
+                "closing . check (self . stage , & sender , exchange) ? ;",
+                "",
+            ),
+            ("Body :: BackupSourceClosed", "Body :: CurrentResult"),
+            ("self . stage . require_current_role () ? ;", ""),
+        ] {
+            assert_eq!(body.matches(old).count(), 1);
+            assert!(!fixed_signer_guard(&replace_body(
+                source,
+                "EnrolledStorageStage",
+                "sign_backup_source_closed",
+                &body.replacen(old, new, 1)
+            )));
         }
-        let check="closing . check (self . stage , & sender , exchange) ? ;";
-        let moved=body.replacen(check,"",1).replacen("Ok (Message", &format!("{check} Ok (Message"),1);
-        assert!(!fixed_signer_guard(&replace_body(source,"EnrolledStorageStage","sign_backup_source_closed",&moved)));
+        let check = "closing . check (self . stage , & sender , exchange) ? ;";
+        let moved =
+            body.replacen(check, "", 1)
+                .replacen("Ok (Message", &format!("{check} Ok (Message"), 1);
+        assert!(!fixed_signer_guard(&replace_body(
+            source,
+            "EnrolledStorageStage",
+            "sign_backup_source_closed",
+            &moved
+        )));
     }
 }
 
