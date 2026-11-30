@@ -75,6 +75,37 @@ impl EnrolledStorageStage<'_, '_> {
         }
     }
 
+    /// Only the genuine same-peer stopped-source short loan selects this
+    /// exact App body. A caller-built Body or transfer digest is not accepted.
+    pub(in crate::security_epoch::native_enrollment) fn sign_backup_app_disposed(
+        &mut self,
+        signing: &mut super::super::storage_peer::AppDisposedSigningLoan<'_>,
+    ) -> Result<Message> {
+        let requested: std::thread::Result<Result<Message>>=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            signing.begin_signing()?;
+            self.stage.require_current_role()?;
+            ensure!(self.stage.owner.role==NativeRole::AppHost,"backup_app_disposal_signer_role");
+            let (sender,exchange,stopped)=signing.prepare_data(self.stage)?;
+            let body=Body::BackupAppDisposed{exchange,stopped};
+            self.stage.check()?;
+            let signature=self.stage.owner.key.sign("initial-storage-message",&(&sender,&body))?;
+            self.stage.check()?;
+            Ok(Message{sender,body,signature})
+        }));
+        let post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| signing.check(self.stage)));
+        if !matches!(&requested,Ok(Ok(_))) || !matches!(&post,Ok(Ok(()))) {
+            signing.refuse();self.stage.refuse_serving();
+        }
+        match requested {
+            Err(panic)=>std::panic::resume_unwind(panic),
+            Ok(Err(error))=>Err(error),
+            Ok(Ok(message))=>match post {
+                Err(panic)=>std::panic::resume_unwind(panic),
+                Ok(result)=>result.map(|()|message),
+            },
+        }
+    }
+
     /// Fixed public key-lineage producer on the SAME actual Controller stage
     /// and accepted Job/original. No key, stage, callback or generic signer is
     /// lent. Its output remains DATA, not Job recipient/source permission.
