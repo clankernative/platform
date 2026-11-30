@@ -4167,7 +4167,9 @@ mod tests {
                 }
             }
             assert_eq!(changed, 1);
-            assert!(!retained_stage_refusal_shape(&file.to_token_stream().to_string()));
+            assert!(!retained_stage_refusal_shape(
+                &file.to_token_stream().to_string()
+            ));
         }
         for (before, after) in [
             ("self.owner.refused = true;", "self.owner.refused = false;"),
