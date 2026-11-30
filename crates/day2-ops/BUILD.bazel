@@ -13,6 +13,7 @@ COMPILE_INPUTS = [
     "//:cli/fixtures/ci-reuse-report.json",
     "//:cli/fixtures/ci-store-report.json",
     "//:cli/fixtures/ci-workflow-inputs.json",
+    "//:cli/InstanceCiWorkflow.roc",
     "//:cli/InstanceRender.roc",
     "//:cli/InstanceSpec.roc",
     "//:cli/JsonValue.roc",

@@ -33,6 +33,11 @@
 //! - App CI's forge IDs: with `forge.oidc`, the project root and each app edge
 //!   are pinned to their repositories' native IDs, read from the forge once per
 //!   session (`app_ci`); a root whose repository cannot be read fails alone.
+//! - The forge org first: a plan or an apply runs its forge step
+//!   (`crate::instance_forge`) before it reads any credential, since the
+//!   project root and each app edge read their repositories. A plan reports the
+//!   forge's differences read-only; an apply reconciles them as the forge bot
+//!   and runs no root unless it did. A deploy reconciles no forge.
 //! - Secrets stay out of the output: the DNS token is held in memory and passed
 //!   to app-edge plans and applies only; the kubeconfig and its auth-plugin cache
 //!   live in a private temporary directory removed with the session; the forge
@@ -124,10 +129,15 @@ const ENGINE_DIGESTS: [(&str, &str); 2] = [
 /// token app edges plan with.
 pub const DNS_TOKEN_SECRET: &str = "cloudflare-api-token";
 
+/// Beside the receipt: the unified diff of the forge's app CI workflow file to the rendered one, and why the CLI could
+/// not render it. Neither enters the receipt.
+pub const FORGE_DIFF: &str = "forge-workflow.diff";
+pub const FORGE_UNRENDERED: &str = "forge-workflow.error";
+
 /// The rendering rules this host was built with. A plan refuses a platform
 /// commit whose copies differ, so a plan always renders with the rules of the
 /// commit whose stacks it plans.
-const RENDERER: [(&str, &[u8]); 4] = [
+const RENDERER: [(&str, &[u8]); 5] = [
     (
         "cli/InstanceSpec.roc",
         include_bytes!("../../../cli/InstanceSpec.roc"),
@@ -140,6 +150,10 @@ const RENDERER: [(&str, &[u8]); 4] = [
     (
         "cli/JsonValue.roc",
         include_bytes!("../../../cli/JsonValue.roc"),
+    ),
+    (
+        "cli/InstanceCiWorkflow.roc",
+        include_bytes!("../../../cli/InstanceCiWorkflow.roc"),
     ),
 ];
 
@@ -229,6 +243,9 @@ pub struct Request {
     pub releases: Option<release::Releases>,
     /// A deploy's candidate record file: what its root renders and applies.
     pub candidate: Option<PathBuf>,
+    /// The forge org a plan or an apply reconciles, as day2.json derives it; a deploy has none.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub forge: Option<crate::instance_forge::Request>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -729,8 +746,29 @@ pub fn validate(request: &Request) -> Result<()> {
         ),
     }
     app_ci::validate(request)?;
-    if request.mode == Mode::Deploy {
-        return Ok(());
+    match (request.mode, &request.forge) {
+        (Mode::Deploy, None) => return Ok(()),
+        (Mode::Deploy, Some(_)) => bail!("a deploy reconciles no forge"),
+        (_, None) => bail!("instance plan and apply reconcile the instance's forge"),
+        (_, Some(forge)) => {
+            let apps: Vec<&str> = request
+                .roots
+                .iter()
+                .filter(|root| root.stack == "app-edge")
+                .filter_map(|root| root.app_id.as_deref())
+                .collect();
+            let app_ci = request
+                .roots
+                .iter()
+                .any(|root| root.app_ci_repository.is_some());
+            forge.validate(&apps, app_ci)?;
+            ensure!(
+                request.releases.as_ref().is_none_or(|releases| {
+                    releases.forge.server == forge.server && releases.forge.org == forge.org
+                }),
+                "the forge reconciled and the releases' forge are one forge"
+            );
+        }
     }
     // Apply order is fixed: the shared roots first, then each app's edge by app,
     // then each app's day2-app root by app, so no request can run a root before
@@ -847,11 +885,29 @@ fn capture(
     Ok(bytes)
 }
 
-fn ambient() -> Vec<(&'static str, OsString)> {
+/// What docker sees beyond `PASSED` (instance release's image pulls): the daemon
+/// and client configuration it selects, never a credential.
+pub(crate) const DOCKER: [&str; 5] = [
+    "DOCKER_HOST",
+    "DOCKER_CONFIG",
+    "DOCKER_CONTEXT",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+];
+
+/// The allowlisted ambient variables, `PASSED`, and `extra` that are set: the
+/// only environment a tool the platform starts for an instance receives, so no
+/// forge or read token reaches it.
+pub(crate) fn ambient_with(extra: &[&'static str]) -> Vec<(&'static str, OsString)> {
     PASSED
         .iter()
+        .chain(extra)
         .filter_map(|name| std::env::var_os(name).map(|value| (*name, value)))
         .collect()
+}
+
+fn ambient() -> Vec<(&'static str, OsString)> {
+    ambient_with(&[])
 }
 
 /// Read-only git, hardened as day2-control's fixed source reader: no replace
@@ -1031,11 +1087,14 @@ fn committed_at_head(
 struct Reviewed {
     changes: BTreeMap<String, String>,
     releases: BTreeMap<String, Option<String>>,
+    /// The digest of app CI's workflow file as the reviewed plan rendered it, if it rendered one: an apply's forge
+    /// step commits only that file.
+    workflow: Option<String>,
 }
 
 /// The format of the receipt a session writes, and the only one an apply accepts
 /// as its reviewed plan.
-pub const RECEIPT_FORMAT: u64 = 2;
+pub const RECEIPT_FORMAT: u64 = 3;
 
 /// The reviewed changes of each root, from a prior `instance plan` output for the
 /// same platform commit and stacks, the same roots in the same order and the same
@@ -1075,7 +1134,10 @@ fn reviewed_changes(
         planned.len() == request.roots.len(),
         "the reviewed plan has other roots; plan and review again"
     );
-    let mut reviewed = Reviewed::default();
+    let mut reviewed = Reviewed {
+        workflow: reviewed_workflow(&receipt)?,
+        ..Reviewed::default()
+    };
     for (root, planned) in request.roots.iter().zip(planned) {
         let label = &root.label;
         ensure!(
@@ -1111,11 +1173,27 @@ fn reviewed_changes(
                 reviewed.releases.insert(label.clone(), None);
             }
             Some("failed_inputs" | "failed_release") if day2_app => {}
-            Some("failed_credentials" | "failed_init" | "failed_plan" | "failed_show") => {}
+            // A root whose repository the plan could not read, such as a new app's edge before the forge step
+            // creates its repository, is reviewed as unplanned: the apply's forge step still runs, and the root is
+            // refused unless it has nothing to change, until the next plan reads the repository.
+            Some(
+                "failed_credentials" | "failed_forge" | "failed_init" | "failed_plan"
+                | "failed_show",
+            ) => {}
             _ => bail!("the reviewed receipt has an unknown status for {label}"),
         }
     }
     Ok(reviewed)
+}
+
+/// The digest of app CI's workflow file a reviewed plan rendered, from its receipt's forge report; none when it
+/// rendered none.
+fn reviewed_workflow(receipt: &Value) -> Result<Option<String>> {
+    Ok(match &receipt["forge"]["workflow"]["rendered"] {
+        Value::Null => None,
+        Value::String(digest) if crate::instance_source::hash(digest) => Some(digest.clone()),
+        _ => bail!("the reviewed receipt has an invalid forge workflow digest"),
+    })
 }
 
 /// Whether an apply may run a day2-app root whose release now renders `current`
@@ -1207,6 +1285,8 @@ pub struct Session {
     /// An apply's reviewed changes and releases per root label.
     reviewed: Reviewed,
     progress: BTreeMap<String, Progress>,
+    /// The forge step of a plan or an apply, which runs before the credentials.
+    forge: Option<crate::instance_forge::Session>,
 }
 
 impl Session {
@@ -1440,6 +1520,7 @@ impl Session {
             app_ci_failed: BTreeMap::new(),
             reviewed,
             progress,
+            forge: None,
         };
         let reported: Value = serde_json::from_slice(&capture(
             session.engine(&["version", "-json"])?,
@@ -1493,13 +1574,143 @@ impl Session {
         })).collect::<Vec<_>>()})
     }
 
+    /// The forge mode of this session: a plan reads, an apply reconciles, a deploy has no forge step.
+    fn forge_mode(&self) -> Result<crate::instance_forge::Mode> {
+        Ok(match self.request.mode {
+            Mode::Plan => crate::instance_forge::Mode::Plan,
+            Mode::Apply => crate::instance_forge::Mode::Apply,
+            Mode::Deploy => bail!("a deploy reconciles no forge"),
+        })
+    }
+
+    /// Start the forge step, once and before the credentials, on the request's validated forge.
+    /// A plan reads with the read token. An apply reads the bot's credential from its Secret Manager secret, as the
+    /// DNS token is read, and its forge step commits only the workflow the reviewed plan rendered.
+    pub fn forge_prepare(&mut self, effects: crate::instance_forge::Effects) -> Result<Value> {
+        let mode = self.forge_mode()?;
+        ensure!(
+            self.forge.is_none() && !self.credentials_read,
+            "the forge step runs once, before the roots"
+        );
+        let request = self
+            .request
+            .forge
+            .clone()
+            .context("the request has no forge")?;
+        let (token, reviewed) = match mode {
+            crate::instance_forge::Mode::Plan => (Ok(self.effects.token.clone()), None),
+            crate::instance_forge::Mode::Apply => (
+                self.forge_credential(&request.secret, &request.server)
+                    .map(Some),
+                self.reviewed.workflow.clone(),
+            ),
+        };
+        self.forge = Some(crate::instance_forge::Session::prepare(
+            request, mode, effects, token, reviewed,
+        )?);
+        Ok(json!({"steps": mode.steps()}))
+    }
+
+    /// The forge bot's token: `gcloud secrets versions access latest` of `secret` in the instance's project, with the
+    /// allowlisted ambient credentials, held in memory only. The secret must name exactly day2.json's forge. Fails
+    /// with a fixed code; the identity step reports it before any forge request.
+    fn forge_credential(&self, secret: &str, server: &str) -> Result<String, &'static str> {
+        let payload = crate::maintenance::on_path("gcloud")
+            .and_then(|gcloud| {
+                let mut command = self.tool(&gcloud);
+                command
+                    .args(["secrets", "versions", "access", "latest"])
+                    .arg(format!("--secret={secret}"))
+                    .arg(format!("--project={}", self.request.project));
+                capture(command, None, Duration::from_secs(60), 65_536)
+            })
+            .map_err(|_| "forge_credential_unreadable")?;
+        crate::instance_forge::credential(&payload, server)
+    }
+
+    /// The forge step's next step.
+    pub fn forge_step(&mut self, name: &str) -> Result<Value> {
+        self.forge
+            .as_mut()
+            .context("the forge step was not prepared")?
+            .step(name)
+    }
+
+    /// The forge's part of the receipt: null for a deploy, and a failure when the step never ran.
+    /// The workflow diff, which holds the forge's current file, goes to its own file beside the receipt, never into
+    /// it; so does why the CLI could not render the workflow.
+    fn forge_receipt(&self) -> Result<Value> {
+        Ok(match (&self.forge, self.request.mode) {
+            (Some(forge), _) => {
+                if let Some(reason) = forge.unrendered() {
+                    fs::write(self.output.join(FORGE_UNRENDERED), format!("{reason}\n"))?;
+                }
+                let diff = if forge.diff().is_empty() {
+                    None
+                } else {
+                    let path = self.output.join(FORGE_DIFF);
+                    fs::write(&path, format!("{}\n", forge.diff().join("\n")))?;
+                    Some(path.display().to_string())
+                };
+                forge.receipt(diff)
+            }
+            (None, Mode::Deploy) => Value::Null,
+            (None, _) => crate::instance_forge::Session::not_run(self.forge_mode()?),
+        })
+    }
+
+    /// An app repository an apply's forge step failed stops only that app: its edge fails (`failed_forge`, the reason in
+    /// its `forge.error`), so its day2-app root, which needs the edge, never runs.
+    fn fail_forge_apps(&mut self) -> Result<()> {
+        let failed = self
+            .forge
+            .as_ref()
+            .map(crate::instance_forge::Session::failed_apps)
+            .unwrap_or_default();
+        for (repository, failures) in failed {
+            let Some(root) = self.request.roots.iter().find(|root| {
+                root.stack == "app-edge" && root.app_id.as_deref() == repository.rsplit('/').next()
+            }) else {
+                continue;
+            };
+            let label = root.label.clone();
+            fs::write(
+                self.output
+                    .join(label.replace('/', "-"))
+                    .join("forge.error"),
+                format!(
+                    "the forge step failed for {repository}: {}\n",
+                    failures.join(", ")
+                ),
+            )?;
+            self.app_ci_failed.insert(label, Failure::Forge);
+        }
+        Ok(())
+    }
+
     /// The cluster kubeconfig (from derived names) and the DNS token, read once.
     /// A failure is recorded against the roots that need it; the others run.
+    /// A plan's or an apply's forge step comes first; an apply reads nothing
+    /// unless it reconciled the forge.
     pub fn credentials(&mut self) -> Result<Value> {
         ensure!(
             !self.credentials_read,
             "credentials are read once per session"
         );
+        if self.request.mode != Mode::Deploy {
+            let forge = self
+                .forge
+                .as_ref()
+                .context("the forge step runs before the roots")?;
+            ensure!(forge.finished(), "the forge step runs before the roots");
+            ensure!(
+                self.request.mode == Mode::Plan || forge.reconciled(),
+                "the forge was not reconciled, so an apply runs no root"
+            );
+            if self.request.mode == Mode::Apply {
+                self.fail_forge_apps()?;
+            }
+        }
         self.credentials_read = true;
         if self
             .request
@@ -1542,6 +1753,10 @@ impl Session {
         let mut wanted = Vec::new();
         for root in &self.request.roots {
             if !app_ci::stack(&root.stack) {
+                continue;
+            }
+            if self.app_ci_failed.contains_key(&root.label) {
+                // The forge step already failed this root's app.
                 continue;
             }
             let restated = app_ci::restated(&self.committed[&root.label]);
@@ -2132,13 +2347,17 @@ impl Session {
     /// The session's receipt. It is written even when the output audit fails, so
     /// an apply that changed infrastructure always leaves one, then marked failed.
     pub fn receipt(&self) -> Result<Value> {
+        let forge = self.forge_receipt()?;
         let audited = audit(&self.output, &self.layouts);
         let mode = self.request.mode;
+        let forge_ok = forge.is_null() || forge["ok"] == true;
         let mut roots = Vec::new();
-        let mut ok = true;
-        // In an apply, the roots after a failed shared root never run, nor a
-        // day2-app root whose app's edge did not apply.
-        let mut stopped = false;
+        let mut ok = forge_ok;
+        // In an apply, no root runs unless the forge was reconciled, the roots
+        // after a failed shared root never run, nor a day2-app root whose app's
+        // edge did not apply.
+        let mut stopped =
+            mode == Mode::Apply && self.forge.as_ref().is_none_or(|forge| !forge.reconciled());
         let mut unapplied = BTreeSet::new();
         for root in &self.request.roots {
             let progress = &self.progress[&root.label];
@@ -2231,6 +2450,7 @@ impl Session {
             "instance_commit": self.instance_commit,
             "instance_clean": self.instance_clean,
             "engine": {"version": ENGINE_VERSION, "digest": self.engine_digest},
+            "forge": forge,
             "roots": roots,
             "directory": self.output,
         });
@@ -2314,7 +2534,9 @@ fn audit(output: &Path, layouts: &BTreeMap<String, Layout>) -> Result<()> {
                 "credentials.log",
                 "credentials-refresh.log",
                 "cluster.error",
-                "dns.error"
+                "dns.error",
+                FORGE_DIFF,
+                FORGE_UNRENDERED
             ]
             .contains(&name.as_str())
                 || roots.contains(&name),
@@ -2599,6 +2821,21 @@ mod tests {
             reviewed: None,
             releases: None,
             candidate: None,
+            forge: Some(forge(&["home"])),
+        }
+    }
+
+    /// The forge org a plan or an apply of `apps` reconciles, without app CI's workflow.
+    pub(crate) fn forge(apps: &[&str]) -> crate::instance_forge::Request {
+        crate::instance_forge::Request {
+            server: "https://git.example.com".into(),
+            org: "tools".into(),
+            bot: "day2-instance".into(),
+            team: "day2-application-sources".into(),
+            secret: "day2-forge-token".into(),
+            ci_repository: "tools/day2-ci".into(),
+            app_repositories: apps.iter().map(|app| format!("tools/{app}")).collect(),
+            workflow: None,
         }
     }
 
@@ -2628,12 +2865,14 @@ mod tests {
             app_ci_repository: None,
         });
         request.releases = Some(release::tests::releases());
+        request.forge = Some(forge(&["links"]));
         match mode {
             Mode::Plan => {}
             Mode::Apply => request.reviewed = Some("reviewed".into()),
             Mode::Deploy => {
                 request.roots.drain(..4);
                 request.candidate = Some("candidate.json".into());
+                request.forge = None;
             }
         }
         request
@@ -3352,7 +3591,7 @@ mod tests {
             .map(|root| (root.label.clone(), format!("sha256:v-{}", root.label)))
             .collect();
         let receipt = || {
-            json!({"format": 2, "mode": "plan", "ok": true, "commit": request.commit,
+            json!({"format": RECEIPT_FORMAT, "mode": "plan", "ok": true, "commit": request.commit,
                 "stacks_tree": "tree", "roots": request.roots.iter().map(|root| json!({
                     "label": root.label,
                     "backend": {"bucket": root.bucket, "prefix": root.prefix},
@@ -3879,7 +4118,7 @@ mod tests {
         };
         let (inputs, rendered) = (digests("i"), digests("v"));
         let receipt = |status: &str, release: Value| {
-            json!({"format": 2, "mode": "plan", "ok": true, "commit": request.commit,
+            json!({"format": RECEIPT_FORMAT, "mode": "plan", "ok": true, "commit": request.commit,
                 "stacks_tree": "tree", "roots": request.roots.iter().map(|root| json!({
                     "label": root.label,
                     "backend": {"bucket": root.bucket, "prefix": root.prefix},
@@ -4015,6 +4254,14 @@ mod tests {
                 .map(|root| (root.label.clone(), value.to_owned()))
                 .collect()
         };
+        // A plan's or an apply's forge step already ran without a failure.
+        let forge = request.forge.clone().map(|forge| {
+            let mode = match request.mode {
+                Mode::Apply => crate::instance_forge::Mode::Apply,
+                _ => crate::instance_forge::Mode::Plan,
+            };
+            crate::instance_forge::tests::ran(forge, mode, false, &[])
+        });
         let session = Session {
             effects: Effects {
                 store: Box::new(objects),
@@ -4048,6 +4295,7 @@ mod tests {
                 .iter()
                 .map(|root| (root.label.clone(), Progress::default()))
                 .collect(),
+            forge,
             request,
         };
         (scratch, session)
@@ -4341,6 +4589,350 @@ mod tests {
         assert_eq!(receipt["ok"], true);
     }
 
+    #[test]
+    fn the_forge_step_runs_before_the_roots_and_an_apply_needs_it_reconciled() {
+        let (candidate, manifest) = crate::instance_candidate::tests::selected_candidate();
+        // Before the forge step, no credential is read and no root runs.
+        let (_scratch, mut session) = staged(
+            app_request(Mode::Plan),
+            selection(&candidate),
+            &manifest,
+            &[],
+        );
+        session.credentials_read = false;
+        session.forge = None;
+        let error = session.credentials().unwrap_err().to_string();
+        assert!(
+            error.contains("the forge step runs before the roots"),
+            "{error}"
+        );
+        assert!(session.operation("project", "init").is_err());
+        // An apply whose forge step failed reads nothing, runs no root and fails with every root skipped.
+        let (_scratch, mut session) = staged(
+            app_request(Mode::Apply),
+            selection(&candidate),
+            &manifest,
+            &[],
+        );
+        session.credentials_read = false;
+        session.forge = Some(crate::instance_forge::tests::ran(
+            session.request.forge.clone().unwrap(),
+            crate::instance_forge::Mode::Apply,
+            true,
+            &[],
+        ));
+        let error = session.credentials().unwrap_err().to_string();
+        assert!(error.contains("an apply runs no root"), "{error}");
+        let receipt = session.receipt().unwrap();
+        assert_eq!(receipt["ok"], false);
+        assert_eq!(receipt["forge"]["ok"], false);
+        assert_eq!(receipt["forge"]["failures"][0]["step"], "identity");
+        assert!(
+            receipt["roots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|root| root["status"] == "skipped")
+        );
+        fs::remove_file(session.output.join("receipt.json")).unwrap();
+        // A plan's failed forge read fails the plan, and its roots still plan.
+        let (_scratch, mut session) = staged(
+            app_request(Mode::Plan),
+            selection(&candidate),
+            &manifest,
+            &[],
+        );
+        session.credentials_read = false;
+        session.forge = Some(crate::instance_forge::tests::ran(
+            session.request.forge.clone().unwrap(),
+            crate::instance_forge::Mode::Plan,
+            true,
+            &[],
+        ));
+        assert!(session.forge.as_ref().unwrap().finished());
+        assert!(!session.forge.as_ref().unwrap().ok());
+        session.credentials_read = true;
+        for progress in session.progress.values_mut() {
+            progress.done = [Stage::Init, Stage::Plan, Stage::Show].into();
+        }
+        let receipt = session.receipt().unwrap();
+        assert_eq!(receipt["ok"], false);
+        assert!(
+            receipt["roots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|root| root["status"] == "no_changes")
+        );
+        fs::remove_file(session.output.join("receipt.json")).unwrap();
+        // The step is prepared once, before the credentials, and never for a deploy.
+        let (_scratch, mut session) = staged(
+            app_request(Mode::Plan),
+            selection(&candidate),
+            &manifest,
+            &[],
+        );
+        let effects = || crate::instance_forge::Effects {
+            reads: Box::new(crate::instance_forge::tests::Unreachable),
+            writes: None,
+        };
+        assert!(session.forge_prepare(effects()).is_err());
+        session.credentials_read = false;
+        session.forge = None;
+        assert_eq!(
+            session.forge_prepare(effects()).unwrap()["steps"][0],
+            "repositories"
+        );
+        assert!(session.forge_prepare(effects()).is_err());
+        let (_scratch, mut session) = staged(
+            app_request(Mode::Deploy),
+            selection(&candidate),
+            &manifest,
+            &[],
+        );
+        assert!(session.forge_prepare(effects()).is_err());
+        assert_eq!(session.receipt().unwrap()["forge"], Value::Null);
+    }
+
+    #[test]
+    fn a_new_app_s_repository_is_created_and_its_edge_waits_for_the_next_plan() {
+        let scratch = tempfile::tempdir().unwrap();
+        let request = ci_request(Mode::Apply);
+        let labels = |prefix: &str| -> BTreeMap<String, String> {
+            request
+                .roots
+                .iter()
+                .map(|root| {
+                    (
+                        root.label.clone(),
+                        format!("sha256:{prefix}-{}", root.label),
+                    )
+                })
+                .collect()
+        };
+        let (inputs, rendered) = (labels("i"), labels("v"));
+        // The reviewed plan could not read links' repository, which does not exist yet: its edge failed_forge, and
+        // its app has no release.
+        let status = |label: &str| match label {
+            "app-edge/links" => "failed_forge",
+            "day2-app/links" => "unreleased",
+            _ => "changes",
+        };
+        let receipt = json!({"format": RECEIPT_FORMAT, "mode": "plan", "ok": false, "commit": request.commit,
+            "stacks_tree": "tree", "roots": request.roots.iter().map(|root| json!({
+                "label": root.label,
+                "backend": {"bucket": root.bucket, "prefix": root.prefix},
+                "inputs": {"path": root.inputs, "digest": inputs[&root.label]},
+                "variables": rendered[&root.label],
+                "status": status(&root.label),
+                "review": format!("sha256:r-{}", root.label),
+            })).collect::<Vec<_>>()});
+        fs::write(
+            scratch.path().join("receipt.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        // The apply accepts that plan: the edge simply has no reviewed changes.
+        let reviewed =
+            reviewed_changes(scratch.path(), &request, "tree", &inputs, &rendered).unwrap();
+        assert!(!reviewed.changes.contains_key("app-edge/links"));
+        assert_eq!(reviewed.changes["project"], "sha256:r-project");
+        // Its forge step creates the repository, with its rule and team access, and reconciles.
+        let (forge, written) = crate::instance_forge::tests::applied_without(
+            request.forge.clone().unwrap(),
+            "tools/links",
+        );
+        assert_eq!(
+            written,
+            [
+                "/orgs/tools/repos",
+                "/repos/tools/links",
+                "/repos/tools/links/branch_protections",
+                "/teams/106/repos/tools/links",
+            ]
+        );
+        assert!(forge.reconciled() && forge.ok() && forge.failed_apps().is_empty());
+        // The shared roots apply as reviewed; the edge, which the reviewed plan could not plan, is refused until the
+        // next plan reads the repository, and its day2-app root waits for it.
+        let change = [json!({"address": "google_storage_bucket.ci", "actions": ["create"]})];
+        assert_eq!(
+            apply_gate(
+                Mode::Apply,
+                &change,
+                &[],
+                "sha256:r-project",
+                reviewed.changes.get("project")
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            apply_gate(
+                Mode::Apply,
+                &change,
+                &[],
+                "sha256:r-edge",
+                reviewed.changes.get("app-edge/links")
+            )
+            .unwrap_err()
+            .0,
+            Failure::Unreviewed
+        );
+        let (candidate, manifest) = crate::instance_candidate::tests::selected_candidate();
+        let (_scratch, mut session) = staged(request, selection(&candidate), &manifest, &[]);
+        session.forge = Some(forge);
+        session.fail_forge_apps().unwrap();
+        assert!(session.app_ci_failed.is_empty());
+        for label in ["project", "cluster", "tenancy"] {
+            let progress = session.progress.get_mut(label).unwrap();
+            progress.done = [Stage::Init, Stage::Plan, Stage::Show, Stage::Apply].into();
+            progress.changes = change.to_vec();
+        }
+        session.progress.get_mut("app-edge/links").unwrap().failed = Some(Failure::Unreviewed);
+        let receipt = session.receipt().unwrap();
+        let statuses: Vec<&str> = receipt["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|root| root["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                "applied",
+                "applied",
+                "applied",
+                "refused_unreviewed",
+                "skipped"
+            ]
+        );
+        assert_eq!(receipt["forge"]["ok"], true);
+        assert_eq!(receipt["ok"], false);
+    }
+
+    #[test]
+    fn an_app_repository_the_forge_failed_stops_only_that_app_s_roots() {
+        let (candidate, manifest) = crate::instance_candidate::tests::selected_candidate();
+        let (_scratch, mut session) = staged(
+            app_request(Mode::Apply),
+            selection(&candidate),
+            &manifest,
+            &[],
+        );
+        session.forge = Some(crate::instance_forge::tests::ran(
+            session.request.forge.clone().unwrap(),
+            crate::instance_forge::Mode::Apply,
+            false,
+            &["tools/links"],
+        ));
+        // The forge reconciled what it could, so the apply goes on; only links' edge fails, and its day2-app root,
+        // which needs the edge, never runs.
+        assert!(session.forge.as_ref().unwrap().reconciled());
+        session.fail_forge_apps().unwrap();
+        assert_eq!(
+            session.app_ci_failed.get("app-edge/links"),
+            Some(&Failure::Forge)
+        );
+        assert!(!session.app_ci_failed.contains_key("project"));
+        let reason = fs::read_to_string(session.output.join("app-edge-links/forge.error")).unwrap();
+        assert!(
+            reason.contains("tools/links: protection: forge_protection_refused"),
+            "{reason}"
+        );
+        for label in ["project", "cluster", "tenancy"] {
+            session.progress.get_mut(label).unwrap().done =
+                [Stage::Init, Stage::Plan, Stage::Show, Stage::Apply].into();
+        }
+        session.progress.get_mut("app-edge/links").unwrap().failed = Some(Failure::Forge);
+        let receipt = session.receipt().unwrap();
+        let statuses: Vec<&str> = receipt["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|root| root["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                "no_changes",
+                "no_changes",
+                "no_changes",
+                "failed_forge",
+                "skipped"
+            ]
+        );
+        assert_eq!(receipt["ok"], false);
+        assert_eq!(receipt["forge"]["failures"][0]["repository"], "tools/links");
+    }
+
+    #[test]
+    fn the_forge_s_diff_and_unrendered_reason_are_written_beside_the_receipt_never_into_it() {
+        let (candidate, manifest) = crate::instance_candidate::tests::selected_candidate();
+        let mut request = app_request(Mode::Plan);
+        let forge = request.forge.as_mut().unwrap();
+        forge.workflow = Some(crate::instance_forge::Workflow {
+            path: ".gitea/scoped_workflows/verification.yml".into(),
+            id: "verification.yml".into(),
+            text: None,
+            error: Some("its inputs could not be read: gcloud returned no project number".into()),
+            patterns: vec!["tools/day2-ci: day2 / verification (pull_request)".into()],
+        });
+        let (_scratch, mut session) = staged(request, selection(&candidate), &manifest, &[]);
+        for progress in session.progress.values_mut() {
+            progress.done = [Stage::Init, Stage::Plan, Stage::Show].into();
+        }
+        let receipt = session.receipt().unwrap();
+        let reason = fs::read_to_string(session.output.join(FORGE_UNRENDERED)).unwrap();
+        assert!(reason.contains("gcloud returned no project number"));
+        assert!(!receipt.to_string().contains("gcloud returned"));
+        // The output audit admits both files beside the receipt.
+        assert!(receipt["audit_error"].is_null(), "{receipt}");
+    }
+
+    #[test]
+    fn an_apply_reads_the_reviewed_plan_s_workflow_digest() {
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        let receipt = |rendered: Value| json!({"forge": {"workflow": {"rendered": rendered}}});
+        assert_eq!(
+            reviewed_workflow(&receipt(json!(digest))).unwrap(),
+            Some(digest.clone())
+        );
+        assert_eq!(
+            reviewed_workflow(&json!({"forge": {"workflow": null}})).unwrap(),
+            None
+        );
+        assert!(reviewed_workflow(&receipt(json!("sha256:short"))).is_err());
+        assert!(reviewed_workflow(&receipt(json!(7))).is_err());
+    }
+
+    #[test]
+    fn a_plan_and_an_apply_reconcile_exactly_the_derived_forge_and_a_deploy_none() {
+        validate(&app_request(Mode::Plan)).unwrap();
+        validate(&app_request(Mode::Deploy)).unwrap();
+        let cases: [fn(&mut Request); 6] = [
+            // Plan and apply always carry the forge; a deploy never does.
+            |r| r.forge = None,
+            // The forge's apps are the app edges', and its forge the releases'.
+            |r| r.forge.as_mut().unwrap().app_repositories = vec!["tools/home".into()],
+            |r| r.forge.as_mut().unwrap().app_repositories.clear(),
+            |r| r.forge.as_mut().unwrap().org = "other".into(),
+            |r| r.forge.as_mut().unwrap().server = "https://git.other.example".into(),
+            // Without forge.oidc there is no workflow to reconcile.
+            |r| r.forge.as_mut().unwrap().workflow = ci_request(Mode::Plan).forge.unwrap().workflow,
+        ];
+        for (index, case) in cases.iter().enumerate() {
+            let mut request = app_request(Mode::Apply);
+            case(&mut request);
+            assert!(validate(&request).is_err(), "case {index}");
+        }
+        let mut deploy = app_request(Mode::Deploy);
+        deploy.forge = Some(forge(&["links"]));
+        assert!(validate(&deploy).is_err());
+        // With forge.oidc the workflow must come too.
+        let mut unrendered = ci_request(Mode::Plan);
+        unrendered.forge.as_mut().unwrap().workflow = None;
+        assert!(validate(&unrendered).is_err());
+    }
+
     /// `app_request` as the CLI renders it with forge.oidc: the project root and the edge trust their repositories.
     fn ci_request(mode: Mode) -> Request {
         let mut request = app_request(mode);
@@ -4361,6 +4953,15 @@ mod tests {
             variables["app_ci"] = app_ci;
             root.variables = variables.to_string();
             root.app_ci_repository = Some(repository.into());
+        }
+        if let Some(forge) = request.forge.as_mut() {
+            forge.workflow = Some(crate::instance_forge::Workflow {
+                path: ".gitea/scoped_workflows/verification.yml".into(),
+                id: "verification.yml".into(),
+                text: Some("name: day2\n".into()),
+                error: None,
+                patterns: vec!["tools/day2-ci: day2 / verification (pull_request)".into()],
+            });
         }
         request
     }

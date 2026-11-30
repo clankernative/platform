@@ -4,6 +4,7 @@ package
 		Backup,
 		LocalDev,
 		InstanceRoots,
+		InstanceForge,
 		InstanceRelease,
 		InstanceSource,
 		InstanceCandidate,

@@ -1186,6 +1186,21 @@ fn instance_session_with(
                         {"label":"day2-app/go","shared":false,"needs":["app-edge/go"],"release":true},
                     ]}))
                 }
+                "instance-forge-prepare" => {
+                    assert_eq!(input, json!({}));
+                    effects.push("forge".to_owned());
+                    Ok(json!({"steps": []}))
+                }
+                "instance-forge-step" => {
+                    let step = format!("forge {}", input["name"].as_str().unwrap());
+                    let ok = !failing.contains(&step.as_str());
+                    effects.push(step);
+                    Ok(if ok {
+                        json!({"ok": true})
+                    } else {
+                        json!({"ok": false, "error": "refused"})
+                    })
+                }
                 "instance-roots-credentials" => {
                     effects.push("credentials".to_owned());
                     Ok(json!({}))
@@ -1227,6 +1242,12 @@ fn instance_plan_reads_credentials_once_and_stops_only_the_failed_root() -> Resu
         )?,
         [
             "prepare",
+            "forge",
+            "forge repositories",
+            "forge protection",
+            "forge team",
+            "forge workflow",
+            "forge registration",
             "credentials",
             "project init",
             "project plan",
@@ -1276,8 +1297,17 @@ fn instance_apply_stops_at_a_failed_shared_root_but_not_at_an_app_edge() -> Resu
         steps.extend(applied(label));
         steps
     };
+    // The forge is reconciled first, step by step, before the credentials.
+    let reconciled = || {
+        let mut steps = vec!["prepare".to_owned(), "forge".to_owned()];
+        for step in FORGE_APPLY {
+            steps.push(format!("forge {step}"));
+        }
+        steps.push("credentials".to_owned());
+        steps
+    };
     // An app edge that fails stops only itself and its app's day2-app root.
-    let mut expected = vec!["prepare".to_owned(), "credentials".to_owned()];
+    let mut expected = reconciled();
     expected.extend(applied("project"));
     expected.extend(applied("cluster"));
     expected.extend(applied("app-edge/home"));
@@ -1289,7 +1319,7 @@ fn instance_apply_stops_at_a_failed_shared_root_but_not_at_an_app_edge() -> Resu
         expected
     );
     // A shared root that fails, here at a refused or failed apply, stops every later root.
-    let mut expected = vec!["prepare".to_owned(), "credentials".to_owned()];
+    let mut expected = reconciled();
     expected.extend(applied("project"));
     expected.extend(applied("cluster"));
     expected.push("receipt".to_owned());
@@ -1298,7 +1328,7 @@ fn instance_apply_stops_at_a_failed_shared_root_but_not_at_an_app_edge() -> Resu
         expected
     );
     // A day2-app root that fails stops only itself; an unreleased one runs nothing after its release.
-    let mut expected = vec!["prepare".to_owned(), "credentials".to_owned()];
+    let mut expected = reconciled();
     for label in ["project", "cluster", "app-edge/home", "app-edge/go"] {
         expected.extend(applied(label));
     }
@@ -1316,6 +1346,53 @@ fn instance_apply_stops_at_a_failed_shared_root_but_not_at_an_app_edge() -> Resu
         )?,
         expected
     );
+    Ok(())
+}
+
+const FORGE_APPLY: [&str; 6] = [
+    "identity",
+    "repositories",
+    "protection",
+    "team",
+    "workflow",
+    "registration",
+];
+
+#[test]
+fn an_unreconciled_forge_stops_an_apply_before_any_credential_but_not_a_plan() -> Result<()> {
+    // An apply stops at the forge step that failed and runs no root.
+    assert_eq!(
+        instance_session("instance-apply-session", &["forge team"])?,
+        [
+            "prepare",
+            "forge",
+            "forge identity",
+            "forge repositories",
+            "forge protection",
+            "forge team",
+            "receipt",
+        ]
+    );
+    assert_eq!(
+        instance_session("instance-apply-session", &["forge identity"])?,
+        ["prepare", "forge", "forge identity", "receipt"]
+    );
+    // A plan reports every forge step, then plans every root.
+    let planned = instance_session("instance-plan-session", &["forge team"])?;
+    assert_eq!(
+        planned[..8],
+        [
+            "prepare",
+            "forge",
+            "forge repositories",
+            "forge protection",
+            "forge team",
+            "forge workflow",
+            "forge registration",
+            "credentials",
+        ]
+    );
+    assert_eq!(planned.last().map(String::as_str), Some("receipt"));
     Ok(())
 }
 

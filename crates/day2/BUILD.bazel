@@ -69,6 +69,7 @@ COMPILE_INPUTS = [
     "//:ops/InstanceDeploy.roc",
     "//:ops/InstanceSelection.roc",
     "//:ops/InstanceRoots.roc",
+    "//:ops/InstanceForge.roc",
     "//:ops/Linux.roc",
     "//:ops/RuntimeImage.roc",
     "//:ops/LocalDev.roc",

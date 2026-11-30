@@ -1,29 +1,40 @@
 import Capability
+import InstanceForge
 
 ## `day2 instance plan` and `day2 instance apply`: OpenTofu runs of an instance's core roots, and a deploy's run of one
 ## app's day2-app root. The CLI renders each root's backend and variables from day2.json into a request file, and the
-## host action fixes the mode. This recipe owns the order: validate and stage the request, read the cluster and DNS
-## credentials once, run each root in apply order, then the receipt. A day2-app root reads its release first.
+## host action fixes the mode. This recipe owns the order: validate and stage the request, run the forge step (a plan
+## reports the forge org's differences, an apply reconciles them), read the cluster and DNS credentials once, run each
+## root in apply order, then the receipt. A day2-app root reads its release first; a deploy has no forge step.
 InstanceRoots :: [].{
 
-	## Read-only: read each day2-app root's release, then init, plan and show every root. A root that fails, including
-	## one whose credentials could not be read, is recorded and the rest still plan, so one broken root never hides
-	## another's plan; an app with no release selection is not planned. It never applies and never takes a state lock.
+	## Read-only: report the forge org's differences, read each day2-app root's release, then init, plan and show every
+	## root. A root that fails, including one whose credentials could not be read, is recorded and the rest still plan,
+	## so one broken root never hides another's plan; an app with no release selection is not planned. It never writes
+	## to the forge, never applies and never takes a state lock.
 	plan! : Str, (Str => Try(Str, Str)) => Try(Str, Str)
 	plan! = |request, host!| {
-		for root in prepare!(request, host!)? {
+		prepared = prepare!(request, host!)?
+		InstanceForge.plan!(host!)?
+		credentials!(host!)?
+		for root in prepared {
 			_ = run_root!(root, ["init", "plan", "show"], host!)?
 		}
 		Capability.call!("instance-roots-receipt", "{}", host!)
 	}
 
-	## Init, plan with the state lock, show, then apply exactly that saved plan, root by root. The host refuses a
-	## plan that deletes, replaces or forgets a resource. A failed shared root (project, cluster, tenancy) stops the
-	## apply, since every later root reads its state; a failed app edge stops only itself and its app's day2-app root,
-	## which reads its platform contract; a failed day2-app root stops only itself.
+	## Reconcile the forge org first: the project root and each app edge read their repositories. Unless it reconciled,
+	## no root runs. Then init, plan with the state lock, show, then apply exactly that saved plan, root by root. The
+	## host refuses a plan that deletes, replaces or forgets a resource. A failed shared root (project, cluster,
+	## tenancy) stops the apply, since every later root reads its state; a failed app edge stops only itself and its
+	## app's day2-app root, which reads its platform contract; a failed day2-app root stops only itself.
 	apply! : Str, (Str => Try(Str, Str)) => Try(Str, Str)
 	apply! = |request, host!| {
-		apply_roots!(prepare!(request, host!)?, [], host!)?
+		prepared = prepare!(request, host!)?
+		if InstanceForge.apply!(host!)? {
+			credentials!(host!)?
+			apply_roots!(prepared, [], host!)?
+		}
 		Capability.call!("instance-roots-receipt", "{}", host!)
 	}
 
@@ -32,7 +43,9 @@ InstanceRoots :: [].{
 	## initialize the root. Nothing is planned yet. Err when the root failed; the receipt says how.
 	open! : Str, (Str => Try(Str, Str)) => Try(Release, Str)
 	open! = |request, host!| {
-		label = deployed(prepare!(request, host!)?)?
+		prepared = prepare!(request, host!)?
+		credentials!(host!)?
+		label = deployed(prepared)?
 		released : { ok : Bool, released : Bool, release : Try(Release, [Null]) }
 		released = Json.parse(step!(label, "release", host!)?).map_err(|_| "invalid release result")?
 		# A refused candidate has no release.
@@ -79,10 +92,13 @@ InstanceRoots :: [].{
 Prepared : { label : Str, shared : Bool, needs : List(Str), release : Bool }
 
 prepare! : Str, (Str => Try(Str, Str)) => Try(List(Prepared), Str)
-prepare! = |request, host!| {
-	raw = Capability.call!("instance-roots-prepare", Json.to_str({ request: request }), host!)?
+prepare! = |request, host!| roots(Capability.call!("instance-roots-prepare", Json.to_str({ request: request }), host!)?)
+
+## The cluster and DNS credentials, read once, after a plan's or an apply's forge step.
+credentials! : (Str => Try(Str, Str)) => Try({}, Str)
+credentials! = |host!| {
 	_ = Capability.call!("instance-roots-credentials", "{}", host!)?
-	roots(raw)
+	Ok({})
 }
 
 summary! : (Str => Try(Str, Str)) => Try(List(Prepared), Str)
