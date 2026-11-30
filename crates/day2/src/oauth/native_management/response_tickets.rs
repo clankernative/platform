@@ -690,7 +690,8 @@ const _: () = {
     assert_not_impl!(AppBackupLedgerPoison<'static>, std::os::fd::IntoRawFd);
     assert_not_impl!(AppBackupLedgerPoison<'static>, AsRef<std::fs::File>);
     assert_not_impl!(AppBackupLedgerPoison<'static>, serde::Serialize);
-    assert_not_impl!(AppBackupLedgerPoison<'static>, serde::Deserialize<'static>);};
+    assert_not_impl!(AppBackupLedgerPoison<'static>, serde::Deserialize<'static>);
+};
 
 #[cfg(test)]
 mod sql_debt_tests;
@@ -1337,7 +1338,10 @@ mod tests {
                 rights.install_issuance(&scope)?;
                 let response = ResponseIdentity::new();
                 let tickets = ResponseTickets::new();
-                tickets.tickets.borrow_mut().push(rights.register(&response)?);
+                tickets
+                    .tickets
+                    .borrow_mut()
+                    .push(rights.register(&response)?);
                 tickets.prepare_native(&response, &rights)?.complete();
                 let before = states(&rights);
                 let ledger = rights.ledger.clone();
@@ -1435,7 +1439,10 @@ mod tests {
                     rights.install_issuance(&scope)?;
                     let response = ResponseIdentity::new();
                     let tickets = ResponseTickets::new();
-                tickets.tickets.borrow_mut().push(rights.register(&response)?);
+                    tickets
+                        .tickets
+                        .borrow_mut()
+                        .push(rights.register(&response)?);
                     tickets.prepare_native(&response, &rights)?.complete();
                     let before = states(&rights);
                     let ledger = rights.ledger.clone();

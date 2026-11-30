@@ -4393,7 +4393,8 @@ const _: () = {
     assert_not_impl!(
         AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
         serde::Deserialize<'static>
-    );};
+    );
+};
 
 impl Drop for EnrolledCurrentRequest {
     fn drop(&mut self) {
