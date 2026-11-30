@@ -1671,8 +1671,8 @@ fn controller_offer_producer_contract(
         && ordered(
             sender_post,
             &[
-                "let hello = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_hello(original).map(|_| ())));",
-                "let controller = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_controller_self(original).map(|_| ())));",
+                "let hello = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_hello(original).map(|_| ()) }));",
+                "let controller = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_controller_self(original).map(|_| ()) }));",
                 "settle_scheduled_backup_posts([hello, controller])",
                 "self.refuse(); original.refuse();",
                 "match posts { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result }",
