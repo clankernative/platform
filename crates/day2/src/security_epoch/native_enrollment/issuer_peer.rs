@@ -10,7 +10,7 @@ use crate::security_epoch::native_enrollment::{
 use anyhow::{Result, ensure};
 use day2_capabilities::Digest;
 use rustix::net::{KernelPidVisibility, ReceivedPidfdPacket};
-use std::{fs::File, marker::PhantomData, rc::Rc, thread::ThreadId};
+use std::{fs::File, marker::PhantomData, os::fd::AsFd, rc::Rc, thread::ThreadId};
 
 pub(super) struct IssuerReceipt {
     pidfd: File,
@@ -115,6 +115,62 @@ impl IssuerReceipt {
             acquisition.refuse();
         }
         result
+    }
+
+    /// Check a newly received actor against THIS already-bound held issuer.
+    /// The original whole packet must remain installed in its outer one-shot
+    /// request before this fallible borrow and through every later post/unwind.
+    /// This never binds an unbound receipt, consumes its packet, creates an
+    /// issuer owner or supplies source permission. Both old nonce/grant anchors
+    /// and actual stage/storage current-selection checks remain mandatory at
+    /// the fixed caller; certificate and liveness alone are not freshness.
+    pub(super) fn check_retained_packet(
+        &mut self,
+        packet: &ReceivedPidfdPacket,
+        certificate: &IssuerCertificate,
+        policy: &EnrollmentPolicy,
+        acquisition: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            self.check_local()?;
+            let held = self.certificate.as_ref()
+                .ok_or_else(|| anyhow::anyhow!("native_enrollment_issuer_not_bound"))?;
+            acquisition.remaining()?;
+            ensure!(
+                held == &certificate.digest()?
+                    && self.kernel_process == certificate.data.process.process,
+                "native_enrollment_issuer_generation_changed"
+            );
+            certificate.verify(policy)?;
+            self.check_live(acquisition)?;
+            ensure!(
+                rustix::io::fcntl_getfd(&packet.process)?.contains(rustix::io::FdFlags::CLOEXEC),
+                "native_enrollment_issuer_packet_not_cloexec"
+            );
+            let actual = match packet.credentials.process {
+                KernelPidVisibility::Visible(pid) => pid.get(),
+                KernelPidVisibility::NotVisible => anyhow::bail!(
+                    "native_enrollment_issuer_pid_not_visible"
+                ),
+            };
+            ensure!(actual == self.kernel_process, "native_enrollment_issuer_sender_changed");
+            process::live_borrowed(packet.process.as_fd(), acquisition)
+        }));
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_live(acquisition)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&checked, Ok(Ok(()))) {
+            self.refused = true;
+            acquisition.refuse();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(())) => match checked {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result,
+            },
+        }
     }
 
     fn check_local(&self) -> Result<()> {
