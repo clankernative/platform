@@ -27249,6 +27249,7 @@
         "pub (in crate :: security_epoch :: storage_authority) fn prepare_backup_operation_lock (& mut self , directory : & File , anchor : & DirectoryIdentity , pending : & mut PendingBackupOperationLock) -> Result < () >",
         "pub (in crate :: security_epoch :: storage_authority) fn prepare_scheduled_backup_root (& mut self , directory : & File , anchor : & DirectoryIdentity) -> Result < PendingBackupRoot >",
         "pub (super) fn refuse (& mut self)",
+        "pub (in crate :: security_epoch :: storage_authority) fn require_scheduled_backup_warm_source (& mut self) -> Result < () >",
         "pub (super) fn retire_restore_native (mut self) -> Result < crate :: security_epoch :: native_enrollment :: RetainedControllerNative < 'role > >"
       ],
       "factories": [
@@ -27317,6 +27318,10 @@
         {
           "owner": "CurrentVolumePhase < '_ , '_ >",
           "signature": "pub (in crate :: security_epoch :: storage_authority) fn prepare_scheduled_backup_root (& mut self , directory : & File , anchor : & DirectoryIdentity) -> Result < PendingBackupRoot >"
+        },
+        {
+          "owner": "CurrentVolumePhase < '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn require_scheduled_backup_warm_source (& mut self) -> Result < () >"
         },
         {
           "owner": "CurrentVolumePhase < '_ , '_ >",
@@ -28844,6 +28849,7 @@
         "pub (in crate :: security_epoch :: storage_authority) fn prepare_scheduled_backup_root (& mut self) -> Result < crate :: security_epoch :: storage_authority :: PendingBackupRoot >",
         "pub (crate) fn refuse (& mut self)",
         "pub (in crate :: security_epoch :: storage_authority) fn refuse_retained_resources (& mut self)",
+        "pub (in crate :: security_epoch :: storage_authority) fn require_scheduled_backup_warm_source (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch :: storage_authority) fn retire_restore_native (mut self) -> Result < crate :: security_epoch :: native_enrollment :: RetainedControllerNative < 'role > >"
       ],
       "factories": [
@@ -28940,6 +28946,10 @@
         {
           "owner": "CurrentPhysicalFilePhase < '_ , 'role >",
           "signature": "pub (in crate :: security_epoch :: storage_authority) fn prepare_scheduled_backup_root (& mut self) -> Result < crate :: security_epoch :: storage_authority :: PendingBackupRoot >"
+        },
+        {
+          "owner": "CurrentPhysicalFilePhase < '_ , 'role >",
+          "signature": "pub (in crate :: security_epoch :: storage_authority) fn require_scheduled_backup_warm_source (& mut self) -> Result < () >"
         },
         {
           "owner": "CurrentPhysicalFilePhase < '_ , 'role >",
