@@ -237,10 +237,10 @@ fn controller_offer_signs_all_root_comparisons_and_refuses_incomplete_or_aliased
     let value = serde_json::to_value(&signed)?;
     let roots = value["data"]["roots"].as_object().unwrap();
     assert_eq!(roots.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(),
-        ["controller_self", "hello_message", "hello_connection"].into_iter().collect());
+        ["controller_self", "hello_message", "hello_connection"].into_iter().collect::<std::collections::BTreeSet<_>>());
     for peer in ["controller_self", "hello_message", "hello_connection"] {
         assert_eq!(roots[peer].as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(),
-            ["device", "inode", "boot"].into_iter().collect());
+            ["device", "inode", "boot"].into_iter().collect::<std::collections::BTreeSet<_>>());
         for replacement in [Value::Null, Value::Array(vec![]), json!({"device":19,"inode":0,"boot":"01234567-89ab-cdef-0123-456789abcdef"})] {
             let mut changed = value.clone();
             changed["data"]["roots"][peer] = replacement;
