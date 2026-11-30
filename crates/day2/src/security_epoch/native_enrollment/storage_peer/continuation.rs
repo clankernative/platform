@@ -4681,7 +4681,7 @@ mod backup_disposal_receiver_controls {
                     ("delivered", "delivered"),
                     (
                         "failure",
-                        "Some(anyhow::Error::new(super::BackupAppDisposedSendFailure { errno: None, short: None }))",
+                        "Some(anyhow::Error::new(super::BackupAppDisposedSendFailure { errno: None, short: None, }))",
                     ),
                 ],
             )
