@@ -183,6 +183,19 @@ enum NativeBoundary {
     Original,
     Http,
     Management,
+    BackupTickets,
+}
+
+impl NativeBoundary {
+    fn for_source(name: &str) -> Self {
+        match name {
+            "native_http.rs" => Self::Http,
+            "native_management.rs" => Self::Management,
+            "native_management/response_tickets.rs" => Self::BackupTickets,
+            "native_original.rs" | "native_http/response_io.rs" => Self::Original,
+            _ => Self::None,
+        }
+    }
 }
 
 impl Guard {
@@ -314,8 +327,10 @@ impl<'ast> Visit<'ast> for Guard {
     fn visit_type_path(&mut self, path: &'ast syn::TypePath) {
         // Only the inert panic-result type used for independent native posts.
         // Still visit its arguments: a nested thread handle is NOT admitted.
-        if matches!(self.native, NativeBoundary::Management)
-            && path.qself.is_none()
+        if matches!(
+            self.native,
+            NativeBoundary::Management | NativeBoundary::BackupTickets
+        ) && path.qself.is_none()
             && path
                 .path
                 .segments
@@ -430,6 +445,7 @@ fn ambient_macro_effects_and_namespace_aliases_cannot_bypass_the_guard() -> Resu
         NativeBoundary::Original,
         NativeBoundary::Http,
         NativeBoundary::Management,
+        NativeBoundary::BackupTickets,
     ] {
         for source in [
             "use std::thread as worker; fn f() { worker::sleep(delay); }",
@@ -459,6 +475,7 @@ fn ambient_macro_effects_and_namespace_aliases_cannot_bypass_the_guard() -> Resu
         NativeBoundary::Original,
         NativeBoundary::Http,
         NativeBoundary::Management,
+        NativeBoundary::BackupTickets,
     ] {
         let mut guard = Guard {
             native: boundary,
@@ -466,7 +483,11 @@ fn ambient_macro_effects_and_namespace_aliases_cannot_bypass_the_guard() -> Resu
         };
         guard.visit_file(&syn::parse_file(panic_result)?);
         ensure!(
-            guard.violations.is_empty() == matches!(boundary, NativeBoundary::Management),
+            guard.violations.is_empty()
+                == matches!(
+                    boundary,
+                    NativeBoundary::Management | NativeBoundary::BackupTickets
+                ),
             "panic result type escaped its management boundary"
         );
     }
@@ -476,21 +497,25 @@ fn ambient_macro_effects_and_namespace_aliases_cannot_bypass_the_guard() -> Resu
         "fn f() { std::thread::current(); }",
         "use std::thread as threads; fn f() { threads::spawn(work); }",
     ] {
-        let mut guard = Guard {
-            native: NativeBoundary::Management,
-            ..Guard::default()
-        };
-        guard.visit_file(&syn::parse_file(source)?);
-        ensure!(
-            !guard.violations.is_empty(),
-            "panic result type admitted executable thread work"
-        );
+        for boundary in [NativeBoundary::Management, NativeBoundary::BackupTickets] {
+            let mut guard = Guard {
+                native: boundary,
+                ..Guard::default()
+            };
+            guard.visit_file(&syn::parse_file(source)?);
+            ensure!(
+                !guard.violations.is_empty(),
+                "panic result type admitted executable thread work"
+            );
+        }
     }
     let fixed_timer = "fn f() { let mut backup_ticks = timer(|| tokio::time::interval(std::time::Duration::from_millis(5))); backup_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip); }";
     for boundary in [
         NativeBoundary::None,
         NativeBoundary::Original,
         NativeBoundary::Http,
+        NativeBoundary::Management,
+        NativeBoundary::BackupTickets,
     ] {
         let mut guard = Guard {
             native: boundary,
@@ -532,6 +557,8 @@ fn ambient_macro_effects_and_namespace_aliases_cannot_bypass_the_guard() -> Resu
         NativeBoundary::None,
         NativeBoundary::Original,
         NativeBoundary::Http,
+        NativeBoundary::Management,
+        NativeBoundary::BackupTickets,
     ] {
         let mut guard = Guard {
             native: boundary,
@@ -554,6 +581,73 @@ fn ambient_macro_effects_and_namespace_aliases_cannot_bypass_the_guard() -> Resu
         timer.violations.is_empty(),
         "Hyper deadline input type refused"
     );
+    Ok(())
+}
+
+#[test]
+fn backup_ticket_panic_result_is_bound_to_the_exact_compiled_source() -> Result<()> {
+    let name = "native_management/response_tickets.rs";
+    ensure!(
+        matches!(
+            NativeBoundary::for_source(name),
+            NativeBoundary::BackupTickets
+        ),
+        "actual backup ticket source lost its narrow boundary"
+    );
+    let source = SOURCES
+        .iter()
+        .find_map(|(candidate, source)| (*candidate == name).then_some(*source))
+        .ok_or_else(|| anyhow::anyhow!("actual backup ticket source missing"))?;
+    let mut actual = Guard {
+        native: NativeBoundary::for_source(name),
+        ..Guard::default()
+    };
+    actual.visit_file(&syn::parse_file(source)?);
+    ensure!(
+        actual.violations.is_empty(),
+        "actual backup ticket boundary refused"
+    );
+    let inert = "fn posts(primary: std::thread::Result<Result<(), E>>) {}";
+    for changed_path in [
+        "response_tickets.rs",
+        "native_management/response_tickets/other.rs",
+        "native_management/other_response_tickets.rs",
+        "other/native_management/response_tickets.rs",
+    ] {
+        let mut guard = Guard {
+            native: NativeBoundary::for_source(changed_path),
+            ..Guard::default()
+        };
+        guard.visit_file(&syn::parse_file(inert)?);
+        ensure!(
+            !guard.violations.is_empty(),
+            "panic-result allowance escaped its exact path"
+        );
+    }
+    for forbidden in [
+        "fn f(_: std::thread::Result<std::thread::JoinHandle<()>>) {}",
+        "fn f(_: <std::thread::Thread as Trait>::Result<()>) {}",
+        "fn f() { std::thread::Result(work); }",
+        "use std::thread::Result as PanicResult; fn f(_: PanicResult<()>) {}",
+        "use std::thread as worker; fn f() { worker::spawn(work); }",
+        "fn f() { std::thread::spawn(work); }",
+        "fn f() { std::thread::current(); }",
+        "fn f() { std::thread::sleep(delay); }",
+        "fn f() { ensure!(std::thread::spawn(work)); }",
+        "fn f() { std::time::Instant::now(); }",
+        "fn f() { reqwest::blocking::Client::new(); }",
+    ] {
+        let parsed = syn::parse_file(&format!("{source}\n{forbidden}"))?;
+        let mut guard = Guard {
+            native: NativeBoundary::for_source(name),
+            ..Guard::default()
+        };
+        guard.visit_file(&parsed);
+        ensure!(
+            !guard.violations.is_empty(),
+            "actual backup ticket source admitted an ambient effect"
+        );
+    }
     Ok(())
 }
 
@@ -649,12 +743,7 @@ fn every_oauth_module_uses_the_controlled_effect_boundary() -> Result<()> {
         }
         let parsed = syn::parse_file(source)?;
         let mut guard = Guard {
-            native: match name {
-                "native_http.rs" => NativeBoundary::Http,
-                "native_management.rs" => NativeBoundary::Management,
-                "native_original.rs" | "native_http/response_io.rs" => NativeBoundary::Original,
-                _ => NativeBoundary::None,
-            },
+            native: NativeBoundary::for_source(name),
             ..Guard::default()
         };
         if name.ends_with("managed_credentials/crypto.rs") {
