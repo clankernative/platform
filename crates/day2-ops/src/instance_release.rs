@@ -265,13 +265,25 @@ pub fn inspect_args(image: &str) -> Vec<OsString> {
 }
 
 /// gcloud and docker from `PATH`, bounded by the deadlines the instance
-/// publisher used. They keep the operator's or CI's ambient credentials.
+/// publisher used. They keep the operator's or CI's ambient Google credentials
+/// and nothing else: a cleared environment with the allowlist OpenTofu gets
+/// (`instance_roots::ambient_with`), and for docker the variables that select its
+/// daemon and client configuration, so no forge or read token reaches either.
 pub struct Native;
 
 impl Native {
     fn run(&self, program: &str, args: Vec<OsString>, seconds: u64) -> Result<String> {
         let mut command = Command::new(crate::maintenance::on_path(program)?);
-        command.args(args);
+        let extra: &[&'static str] = if program == "docker" {
+            &crate::instance_roots::DOCKER
+        } else {
+            &[]
+        };
+        command
+            .env_clear()
+            .envs(crate::instance_roots::ambient_with(extra))
+            .env("LANG", "C")
+            .args(args);
         crate::maintenance::bounded(&mut command, None, Duration::from_secs(seconds), None)
     }
 }

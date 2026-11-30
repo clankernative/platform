@@ -13,8 +13,9 @@ fn request() -> Request {
     Request {
         server: SERVER.into(),
         org: "tools".into(),
-        bot: "day2-instance".into(),
-        team: "day2-application-sources".into(),
+        bot: BOT.into(),
+        team: TEAM.into(),
+        secret: SECRET.into(),
         ci_repository: "tools/day2-ci".into(),
         app_repositories: vec!["tools/go".into(), "tools/home".into()],
         workflow: Some(Workflow {
@@ -36,8 +37,8 @@ struct Repo {
     default_branch: String,
     archived: bool,
     empty: bool,
-    /// The main rule's platform-owned fields, as stored.
-    rule: Option<Value>,
+    /// Its protection rules by name: priority and platform-owned fields.
+    rules: BTreeMap<String, (i64, Value)>,
     files: BTreeMap<String, (String, Vec<u8>)>,
 }
 
@@ -50,18 +51,22 @@ impl Repo {
             default_branch: BRANCH.into(),
             archived: false,
             empty: false,
-            rule: None,
-            files: BTreeMap::new(),
+            rules: BTreeMap::new(),
+            files: BTreeMap::from([("README.md".to_owned(), ("a".repeat(40), b"# r\n".to_vec()))]),
         }
     }
 }
 
-/// A fake Gitea org: the bot token sees everything; the read token reads
-/// repositories, team membership and contents, but neither a protection rule
-/// (repository admin) nor the scoped-workflow registrations (org owner).
+/// A fake Gitea org. The bot sees everything. The read token reads the
+/// repositories in `readable` (a private repository it cannot see is a 404),
+/// their team membership and contents, but neither a protection rule
+/// (repository admin) nor the scoped-workflow registrations (org owner), unless
+/// `reader_admin`. A token the forge does not know is a 401.
 #[derive(Default)]
 struct World {
     repos: BTreeMap<String, Repo>,
+    readable: BTreeSet<String>,
+    reader_admin: bool,
     /// The org's teams by ID.
     teams: BTreeMap<u64, String>,
     team_repos: BTreeSet<(u64, String)>,
@@ -71,6 +76,8 @@ struct World {
     actions_by_default: bool,
     /// The user each token belongs to.
     users: BTreeMap<String, String>,
+    /// Write paths the forge answers with 422.
+    unprocessable: BTreeSet<String>,
     gets: Vec<String>,
     writes: Vec<(Method, String, Option<Value>)>,
     next_id: u64,
@@ -108,24 +115,28 @@ fn repository_json(full: &str, repo: &Repo) -> Value {
     })
 }
 
-/// A rule as Gitea reports it: the stored fields with its name, priority and timestamps.
-fn reported(fields: &Value) -> Value {
+/// A rule as Gitea reports it: its fields with its name, priority and timestamps.
+fn reported(name: &str, priority: i64, fields: &Value) -> Value {
     let mut body = fields.clone();
-    body["branch_name"] = json!(BRANCH);
-    body["rule_name"] = json!(BRANCH);
-    body["priority"] = json!(1);
+    body["branch_name"] = json!(name);
+    body["rule_name"] = json!(name);
+    body["priority"] = json!(priority);
     body["created_at"] = json!("2026-11-21T10:00:00Z");
     body["updated_at"] = json!("2026-11-21T10:00:00Z");
     body
 }
 
+fn canonical(repository: &str) -> Value {
+    serde_json::to_value(request().rule(repository)).unwrap()
+}
+
 impl World {
     fn new() -> Self {
         let mut users = BTreeMap::new();
-        users.insert(BOT_TOKEN.to_owned(), "day2-instance".to_owned());
-        users.insert(READ_TOKEN.to_owned(), "day2-application-sources".to_owned());
+        users.insert(BOT_TOKEN.to_owned(), BOT.to_owned());
+        users.insert(READ_TOKEN.to_owned(), TEAM.to_owned());
         let mut teams = BTreeMap::new();
-        teams.insert(TEAM_ID, "day2-application-sources".to_owned());
+        teams.insert(TEAM_ID, TEAM.to_owned());
         teams.insert(38, "Owners".to_owned());
         teams.insert(51, "app-maintainers".to_owned());
         Self {
@@ -138,14 +149,15 @@ impl World {
         }
     }
 
-    /// A forge already exactly in the desired state.
+    /// A forge already exactly in the desired state, every repository readable.
     fn reconciled() -> Self {
         let mut world = Self::new();
         let desired = request();
         for (index, full) in desired.repositories().into_iter().enumerate() {
             let mut repo = Repo::new(200 + index as u64);
-            repo.rule = Some(serde_json::to_value(desired.rule(full)).unwrap());
+            repo.rules.insert(BRANCH.to_owned(), (1, canonical(full)));
             world.repos.insert(full.to_owned(), repo);
+            world.readable.insert(full.to_owned());
             world.team_repos.insert((TEAM_ID, full.to_owned()));
         }
         world.repos.get_mut("tools/day2-ci").unwrap().files.insert(
@@ -169,47 +181,53 @@ impl World {
 
     fn get(&mut self, path: &str, token: Option<&str>) -> Response {
         let user = token.and_then(|token| self.users.get(token).cloned());
-        let bot = user.as_deref() == Some("day2-instance");
+        if token.is_some() && user.is_none() {
+            return status(401, Value::Null);
+        }
+        let bot = user.as_deref() == Some(BOT);
+        let admin = bot || self.reader_admin;
         let (route, query) = path.split_once('?').unwrap_or((path, ""));
         let segments: Vec<&str> = route.trim_start_matches('/').split('/').collect();
+        let sees = |full: &str| bot || (user.is_some() && self.readable.contains(full));
         match segments.as_slice() {
             ["user"] => match user {
                 Some(login) => ok(json!({"id": 184, "login": login, "is_admin": false})),
                 None => status(401, Value::Null),
             },
-            ["repos", owner, name] => match self.repos.get(&format!("{owner}/{name}")) {
-                Some(repo) if user.is_some() => {
-                    ok(repository_json(&format!("{owner}/{name}"), repo))
+            ["repos", owner, name] => {
+                let full = format!("{owner}/{name}");
+                match self.repos.get(&full) {
+                    Some(repo) if sees(&full) => ok(repository_json(&full, repo)),
+                    _ => status(404, Value::Null),
                 }
-                _ => status(404, Value::Null),
-            },
-            ["repos", owner, name, "branch_protections", branch] if *branch == BRANCH => {
-                if !bot {
+            }
+            ["repos", owner, name, "branch_protections"] => {
+                if !admin {
                     return status(403, Value::Null);
                 }
-                match self
-                    .repos
-                    .get(&format!("{owner}/{name}"))
-                    .and_then(|repo| repo.rule.as_ref())
-                {
-                    Some(rule) => ok(reported(rule)),
-                    None => status(404, Value::Null),
-                }
+                let mut rules: Vec<(i64, Value)> = self.repos[&format!("{owner}/{name}")]
+                    .rules
+                    .iter()
+                    .map(|(name, (priority, fields))| {
+                        (*priority, reported(name, *priority, fields))
+                    })
+                    .collect();
+                rules.sort_by_key(|(priority, _)| *priority);
+                ok(json!(
+                    rules.into_iter().map(|(_, rule)| rule).collect::<Vec<_>>()
+                ))
             }
             ["repos", owner, name, "contents", rest @ ..] => {
                 assert_eq!(query, "ref=main");
                 let file = rest.join("/");
-                match self
-                    .repos
-                    .get(&format!("{owner}/{name}"))
-                    .and_then(|repo| repo.files.get(&file))
-                {
-                    Some((sha, bytes)) => ok(json!({
+                let full = format!("{owner}/{name}");
+                match self.repos.get(&full).and_then(|repo| repo.files.get(&file)) {
+                    Some((sha, bytes)) if sees(&full) => ok(json!({
                         "name": file.rsplit('/').next(), "path": file, "sha": sha,
                         "type": "file", "mode": "100644", "size": bytes.len(),
                         "encoding": "base64", "content": base64(bytes), "target": null,
                     })),
-                    None => status(404, Value::Null),
+                    _ => status(404, Value::Null),
                 }
             }
             ["orgs", "tools", "teams", "search"] => {
@@ -230,14 +248,14 @@ impl World {
                 let full = format!("{owner}/{name}");
                 let id: u64 = id.parse().unwrap();
                 match self.repos.get(&full) {
-                    Some(repo) if self.team_repos.contains(&(id, full.clone())) => {
+                    Some(repo) if sees(&full) && self.team_repos.contains(&(id, full.clone())) => {
                         ok(repository_json(&full, repo))
                     }
                     _ => status(404, Value::Null),
                 }
             }
             ["orgs", "tools", "actions", "scoped-workflows"] => {
-                if !bot {
+                if !admin {
                     return status(403, Value::Null);
                 }
                 let sources: Vec<Value> = self
@@ -262,11 +280,11 @@ impl World {
     }
 
     fn write(&mut self, method: Method, path: &str, token: &str, body: Option<Value>) -> Response {
-        assert_eq!(
-            self.users.get(token).map(String::as_str),
-            Some("day2-instance")
-        );
+        assert_eq!(self.users.get(token).map(String::as_str), Some(BOT));
         self.writes.push((method, path.to_owned(), body.clone()));
+        if self.unprocessable.contains(path) {
+            return status(422, Value::Null);
+        }
         let body = body.unwrap_or(Value::Null);
         let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match (method, segments.as_slice()) {
@@ -274,7 +292,9 @@ impl World {
                 let full = format!("{owner}/{}", body["name"].as_str().unwrap());
                 self.next_id += 1;
                 let mut repo = Repo::new(self.next_id);
-                repo.empty = true;
+                // Gitea's auto_init commits the default README to the default branch.
+                assert_eq!(body["auto_init"], true);
+                repo.default_branch = body["default_branch"].as_str().unwrap().to_owned();
                 repo.has_actions = self.actions_by_default;
                 self.repos.insert(full.clone(), repo.clone());
                 status(201, repository_json(&full, &repo))
@@ -288,19 +308,25 @@ impl World {
             }
             (Method::Post, ["repos", owner, name, "branch_protections"]) => {
                 let mut fields = body.clone();
-                fields.as_object_mut().unwrap().remove("rule_name");
+                let rule_name = fields.as_object_mut().unwrap().remove("rule_name").unwrap();
                 let repo = self.repos.get_mut(&format!("{owner}/{name}")).unwrap();
-                assert!(repo.rule.is_none());
-                repo.rule = Some(fields.clone());
-                status(201, reported(&fields))
+                // A rule blocks creating its branch: the branch must already exist.
+                assert!(
+                    !repo.empty,
+                    "a rule on an empty repository blocks its first commit"
+                );
+                assert!(repo.rules.is_empty());
+                repo.rules
+                    .insert(rule_name.as_str().unwrap().to_owned(), (1, fields.clone()));
+                status(201, reported(BRANCH, 1, &fields))
             }
-            (Method::Patch, ["repos", owner, name, "branch_protections", _]) => {
+            (Method::Patch, ["repos", owner, name, "branch_protections", rule]) => {
                 let repo = self.repos.get_mut(&format!("{owner}/{name}")).unwrap();
-                let rule = repo.rule.as_mut().unwrap();
+                let (priority, fields) = repo.rules.get_mut(*rule).unwrap();
                 for (key, value) in body.as_object().unwrap() {
-                    rule[key] = value.clone();
+                    fields[key] = value.clone();
                 }
-                ok(reported(rule))
+                ok(reported(rule, *priority, fields))
             }
             (Method::Put, ["teams", id, "repos", owner, name]) => {
                 self.team_repos
@@ -312,6 +338,7 @@ impl World {
                 let sha = self.sha();
                 let content = unbase64(body["content"].as_str().unwrap()).unwrap();
                 let repo = self.repos.get_mut(&format!("{owner}/{name}")).unwrap();
+                assert!(!repo.empty);
                 if method == Method::Put {
                     assert_eq!(
                         repo.files.get(&file).map(|(sha, _)| json!(sha)),
@@ -319,7 +346,6 @@ impl World {
                     );
                 }
                 repo.files.insert(file.clone(), ("b".repeat(40), content));
-                repo.empty = false;
                 status(
                     if method == Method::Post { 201 } else { 200 },
                     json!({"content": {"path": file, "sha": "b".repeat(40)}, "commit": {"sha": sha},
@@ -387,15 +413,39 @@ impl Write for Fake {
     }
 }
 
-fn forge_session(world: World, mode: Mode, token: Option<&str>) -> (Fake, Session) {
+fn reviewed() -> Option<String> {
+    Some(day2::digest(RENDERED.as_bytes()))
+}
+
+/// A session of `desired` on `world`, with `token` as the session gets it.
+fn prepared(
+    world: World,
+    desired: Request,
+    mode: Mode,
+    token: Result<Option<String>, &'static str>,
+    reviewed: Option<String>,
+) -> (Fake, Session) {
     let fake = Fake(Rc::new(RefCell::new(world)));
     let effects = Effects {
         reads: Box::new(fake.clone()),
         writes: (mode == Mode::Apply).then(|| Box::new(fake.clone()) as Box<dyn Write>),
-        token: token.map(str::to_owned),
     };
-    let session = Session::prepare(request(), mode, effects).unwrap();
+    let session = Session::prepare(desired, mode, effects, token, reviewed).unwrap();
     (fake, session)
+}
+
+/// An apply with the bot's token and the reviewed rendering, or a plan with the read token.
+fn session_with(world: World, mode: Mode) -> (Fake, Session) {
+    match mode {
+        Mode::Apply => prepared(
+            world,
+            request(),
+            mode,
+            Ok(Some(BOT_TOKEN.into())),
+            reviewed(),
+        ),
+        Mode::Plan => prepared(world, request(), mode, Ok(Some(READ_TOKEN.into())), None),
+    }
 }
 
 /// Run every step of `mode`, as InstanceForge.roc does: a plan runs them all, an apply stops at the first failure.
@@ -429,6 +479,13 @@ fn writes(fake: &Fake) -> Vec<(Method, String)> {
         .collect()
 }
 
+fn unchanged(repositories: &[&str]) -> Vec<(String, &'static str, Vec<String>)> {
+    repositories
+        .iter()
+        .map(|repository| ((*repository).to_owned(), "unchanged", Vec::new()))
+        .collect()
+}
+
 #[test]
 fn the_request_names_exactly_the_derived_forge() {
     let apps = ["go", "home"];
@@ -455,12 +512,25 @@ fn the_request_names_exactly_the_derived_forge() {
             app_repositories: vec!["other/go".into(), "tools/home".into()],
             ..request()
         },
+        // The bot, the team and the secret are exactly the derived names.
         Request {
             bot: "instance-bot".into(),
             ..request()
         },
         Request {
+            bot: "day2-other".into(),
+            ..request()
+        },
+        Request {
             team: "app-maintainers".into(),
+            ..request()
+        },
+        Request {
+            team: "day2-sources".into(),
+            ..request()
+        },
+        Request {
+            secret: "day2-token".into(),
             ..request()
         },
         Request {
@@ -491,6 +561,62 @@ fn the_request_names_exactly_the_derived_forge() {
 }
 
 #[test]
+fn the_secret_is_exact_json_for_day2_json_s_forge() {
+    let payload = |value: Value| serde_json::to_vec(&value).unwrap();
+    assert_eq!(
+        credential(
+            &payload(json!({"server": SERVER, "token": BOT_TOKEN})),
+            SERVER
+        ),
+        Ok(BOT_TOKEN.to_owned())
+    );
+    // A trailing newline, as `echo` writes one, is still the same document.
+    let mut newline = payload(json!({"server": SERVER, "token": BOT_TOKEN}));
+    newline.push(b'\n');
+    assert_eq!(credential(&newline, SERVER), Ok(BOT_TOKEN.to_owned()));
+    for (bytes, code) in [
+        (b"not json".to_vec(), "forge_credential_invalid"),
+        (payload(json!(BOT_TOKEN)), "forge_credential_invalid"),
+        (payload(json!({"token": BOT_TOKEN})), "forge_credential_invalid"),
+        (payload(json!({"server": SERVER, "token": BOT_TOKEN, "user": BOT})), "forge_credential_invalid"),
+        (payload(json!({"server": SERVER, "token": ""})), "forge_credential_invalid"),
+        (payload(json!({"server": SERVER, "token": "two words"})), "forge_credential_invalid"),
+        (payload(json!({"server": SERVER, "token": "line\n"})), "forge_credential_invalid"),
+        (
+            br#"{"server":"https://git.example.com","server":"https://git.example.com","token":"t"}"#.to_vec(),
+            "forge_credential_invalid",
+        ),
+        // A secret for another forge never sends its token anywhere.
+        (payload(json!({"server": "https://git.other.example", "token": BOT_TOKEN})), "forge_credential_server_mismatch"),
+        (payload(json!({"server": format!("{SERVER}/"), "token": BOT_TOKEN})), "forge_credential_server_mismatch"),
+    ] {
+        assert_eq!(credential(&bytes, SERVER), Err(code), "{}", String::from_utf8_lossy(&bytes));
+    }
+}
+
+#[test]
+fn an_unreadable_or_foreign_credential_fails_the_identity_before_any_request() {
+    for code in [
+        "forge_credential_unreadable",
+        "forge_credential_server_mismatch",
+        "forge_credential_invalid",
+    ] {
+        let (fake, mut session) = prepared(
+            World::reconciled(),
+            request(),
+            Mode::Apply,
+            Err(code),
+            reviewed(),
+        );
+        let result = session.step("identity").unwrap();
+        assert_eq!(result, json!({"ok": false, "error": code}));
+        assert!(session.finished() && !session.reconciled());
+        assert!(session.step("repositories").is_err());
+        assert!(fake.0.borrow().gets.is_empty() && writes(&fake).is_empty());
+    }
+}
+
+#[test]
 fn a_workflow_the_cli_could_not_render_fails_its_step_after_the_rest_reconciled() {
     let mut desired = request();
     let workflow = desired.workflow.as_mut().unwrap();
@@ -498,44 +624,38 @@ fn a_workflow_the_cli_could_not_render_fails_its_step_after_the_rest_reconciled(
     workflow.error = Some("gcloud returned no project number".into());
     let mut world = World::reconciled();
     world.team_repos.remove(&(TEAM_ID, "tools/go".to_owned()));
-    let fake = Fake(Rc::new(RefCell::new(world)));
-    let mut session = Session::prepare(
+    let (fake, mut session) = prepared(
+        world,
         desired.clone(),
         Mode::Apply,
-        Effects {
-            reads: Box::new(fake.clone()),
-            writes: Some(Box::new(fake.clone())),
-            token: Some(BOT_TOKEN.into()),
-        },
-    )
-    .unwrap();
+        Ok(Some(BOT_TOKEN.into())),
+        reviewed(),
+    );
     assert_eq!(
         run(&mut session, Mode::Apply),
         [true, true, true, true, false]
     );
     assert_eq!(session.failures[0].step, "workflow");
-    assert!(
-        session.failures[0]
-            .error
-            .contains("gcloud returned no project number")
+    assert_eq!(session.failures[0].error, "forge_workflow_unrendered");
+    // Why is the request's, for the roots session to write beside the receipt; never in the receipt.
+    assert_eq!(
+        session.unrendered(),
+        Some("gcloud returned no project number")
     );
+    assert!(!session.receipt(None).to_string().contains("gcloud"));
     // Repositories, rules and team access reconciled before it; nothing touched the file or the registration.
     assert_eq!(
         writes(&fake),
         [(Method::Put, format!("/teams/{TEAM_ID}/repos/tools/go"))]
     );
     // A plan reports it and still reads the registration.
-    let fake = Fake(Rc::new(RefCell::new(World::reconciled())));
-    let mut session = Session::prepare(
+    let (_, mut session) = prepared(
+        World::reconciled(),
         desired,
         Mode::Plan,
-        Effects {
-            reads: Box::new(fake.clone()),
-            writes: None,
-            token: Some(READ_TOKEN.into()),
-        },
-    )
-    .unwrap();
+        Ok(Some(READ_TOKEN.into())),
+        None,
+    );
     assert_eq!(
         run(&mut session, Mode::Plan),
         [true, true, true, false, true]
@@ -570,7 +690,7 @@ fn atlascanary() -> Value {
 }
 
 #[test]
-fn the_canonical_rule_is_the_live_app_rule_and_day2_ci_lets_only_the_bot_push() {
+fn the_canonical_rule_is_the_live_app_rule_and_day2_ci_lets_only_the_bot_push_or_merge() {
     let desired = request();
     let live = Rule::reported(&serde_json::to_vec(&atlascanary()).unwrap()).unwrap();
     assert_eq!(live, desired.rule("tools/go"));
@@ -584,13 +704,16 @@ fn the_canonical_rule_is_the_live_app_rule_and_day2_ci_lets_only_the_bot_push() 
         ["enable_status_check"]
     );
     let ci = desired.rule("tools/day2-ci");
-    assert!(ci.enable_push && ci.enable_push_whitelist);
-    assert_eq!(ci.push_whitelist_usernames, ["day2-instance"]);
+    assert!(ci.enable_push && ci.enable_push_whitelist && ci.enable_merge_whitelist);
+    assert_eq!(ci.push_whitelist_usernames, [BOT]);
+    assert_eq!(ci.merge_whitelist_usernames, [BOT]);
     assert_eq!(
         desired.rule("tools/go").differences(&ci),
         [
+            "enable_merge_whitelist",
             "enable_push",
             "enable_push_whitelist",
+            "merge_whitelist_usernames",
             "push_whitelist_usernames"
         ]
     );
@@ -607,13 +730,16 @@ fn the_canonical_rule_is_the_live_app_rule_and_day2_ci_lets_only_the_bot_push() 
     let mut renamed = atlascanary();
     renamed["rule_name"] = json!("release/*");
     assert!(Rule::reported(&serde_json::to_vec(&renamed).unwrap()).is_err());
+    // A decoder's message never becomes the failure's text.
+    let error = Reported::decode(&unknown).unwrap_err();
+    assert_eq!(code(&error), "forge_protection_invalid");
 }
 
 #[test]
-fn an_apply_on_an_empty_org_creates_everything_and_a_second_apply_changes_nothing() {
-    let (fake, mut session) = forge_session(World::new(), Mode::Apply, Some(BOT_TOKEN));
+fn an_apply_on_an_empty_org_creates_initialized_repositories_and_a_second_apply_changes_nothing() {
+    let (fake, mut session) = session_with(World::new(), Mode::Apply);
     assert_eq!(run(&mut session, Mode::Apply), [true; 6]);
-    assert!(session.finished() && session.ok());
+    assert!(session.finished() && session.reconciled() && session.ok());
     let created: Vec<_> = ["tools/day2-ci", "tools/go", "tools/home"]
         .iter()
         .map(|repository| ((*repository).to_owned(), "created", Vec::<String>::new()))
@@ -634,29 +760,25 @@ fn an_apply_on_an_empty_org_creates_everything_and_a_second_apply_changes_nothin
         )]
     );
     let world = fake.0.borrow();
-    // Each repository was created empty and private on main, then had Actions enabled.
+    // Each repository was created private with one initial commit on main, so main exists before its rule blocks
+    // direct pushes, then had Actions enabled.
     let created = &world.writes[0];
     assert_eq!(created.1, "/orgs/tools/repos");
     assert_eq!(
         created.2,
         Some(
-            json!({"name": "day2-ci", "private": true, "auto_init": false, "default_branch": "main"})
+            json!({"name": "day2-ci", "private": true, "auto_init": true, "default_branch": "main"})
         )
     );
     assert_eq!(world.writes[1].1, "/repos/tools/day2-ci");
-    assert!(
-        world
-            .repos
-            .values()
-            .all(|repo| repo.private && repo.has_actions)
-    );
+    for repo in world.repos.values() {
+        assert!(repo.private && repo.has_actions && !repo.empty && repo.default_branch == BRANCH);
+        assert!(repo.files.contains_key("README.md"));
+    }
     // The workflow was committed, as the bot, before day2-ci was registered as its source.
     let ci = &world.repos["tools/day2-ci"];
     assert_eq!(ci.files[WORKFLOW_PATH].1, RENDERED.as_bytes());
-    assert_eq!(
-        ci.rule,
-        Some(serde_json::to_value(request().rule("tools/day2-ci")).unwrap())
-    );
+    assert_eq!(ci.rules[BRANCH].1, canonical("tools/day2-ci"));
     let order: Vec<&str> = world
         .writes
         .iter()
@@ -695,10 +817,11 @@ fn an_apply_on_an_empty_org_creates_everything_and_a_second_apply_changes_nothin
     // No other team was touched.
     assert!(world.team_repos.iter().all(|(team, _)| *team == TEAM_ID));
     drop(world);
-    let receipt = session.receipt();
+    let receipt = session.receipt(None);
     assert_eq!(receipt["ok"], true);
     assert_eq!(receipt["token"], "bot");
-    assert_eq!(receipt["identity"], "day2-instance");
+    assert_eq!(receipt["identity"], BOT);
+    assert!(!receipt.to_string().contains(BOT_TOKEN));
 
     // Again, on what that apply left: nothing to write.
     let world = std::mem::take(&mut *fake.0.borrow_mut());
@@ -716,18 +839,6 @@ fn an_apply_on_an_empty_org_creates_everything_and_a_second_apply_changes_nothin
         "{:?}",
         session.items
     );
-}
-
-fn session_with(world: World, mode: Mode) -> (Fake, Session) {
-    forge_session(
-        world,
-        mode,
-        Some(if mode == Mode::Apply {
-            BOT_TOKEN
-        } else {
-            READ_TOKEN
-        }),
-    )
 }
 
 #[test]
@@ -765,7 +876,7 @@ fn a_drifted_rule_is_normalized_and_actions_are_enabled() {
     let mut world = World::reconciled();
     let go = world.repos.get_mut("tools/go").unwrap();
     go.has_actions = false;
-    let rule = go.rule.as_mut().unwrap();
+    let rule = &mut go.rules.get_mut(BRANCH).unwrap().1;
     rule["enable_status_check"] = json!(true);
     rule["required_approvals"] = json!(1);
     let (fake, mut session) = session_with(world, Mode::Apply);
@@ -796,14 +907,142 @@ fn a_drifted_rule_is_normalized_and_actions_are_enabled() {
         (Method::Patch, "/repos/tools/go/branch_protections/main")
     );
     // The whole canonical rule is sent, not only the drifted fields.
+    assert_eq!(body.as_ref(), Some(&canonical("tools/go")));
     assert_eq!(
-        body.as_ref(),
-        Some(&serde_json::to_value(request().rule("tools/go")).unwrap())
+        world.repos["tools/go"].rules[BRANCH].1,
+        canonical("tools/go")
+    );
+}
+
+#[test]
+fn any_other_protection_rule_refuses_its_repository_and_is_never_removed_or_reordered() {
+    // A repository admin's wildcard rule, ahead of main, that allows pushes to every branch.
+    let mut wildcard = canonical("tools/go");
+    wildcard["enable_push"] = json!(true);
+    let mut world = World::reconciled();
+    world
+        .repos
+        .get_mut("tools/go")
+        .unwrap()
+        .rules
+        .insert("*".into(), (0, wildcard.clone()));
+    // A second rule alone, with main missing, is refused the same way.
+    let home = world.repos.get_mut("tools/home").unwrap();
+    home.rules.clear();
+    home.rules
+        .insert("release/*".into(), (1, canonical("tools/home")));
+    let (fake, mut session) = session_with(world, Mode::Apply);
+    assert_eq!(run(&mut session, Mode::Apply), [true; 6]);
+    assert_eq!(
+        outcomes(&session, "protection"),
+        [
+            ("tools/day2-ci".to_owned(), "unchanged", Vec::new()),
+            (
+                "tools/go".to_owned(),
+                "refused",
+                vec!["other_rules".to_owned()]
+            ),
+            (
+                "tools/home".to_owned(),
+                "refused",
+                vec!["other_rules".to_owned()]
+            ),
+        ]
+    );
+    // Each is that app's failure: its later steps are skipped, the rest reconciles, and nothing touched its rules.
+    assert!(session.reconciled() && !session.ok());
+    assert_eq!(
+        session.failed_apps(),
+        BTreeMap::from([
+            (
+                "tools/go".to_owned(),
+                vec!["protection: forge_protection_refused".to_owned()]
+            ),
+            (
+                "tools/home".to_owned(),
+                vec!["protection: forge_protection_refused".to_owned()]
+            ),
+        ])
     );
     assert_eq!(
-        world.repos["tools/go"].rule,
-        Some(serde_json::to_value(request().rule("tools/go")).unwrap())
+        outcomes(&session, "team")[1..]
+            .iter()
+            .map(|item| item.1)
+            .collect::<Vec<_>>(),
+        ["skipped", "skipped"]
     );
+    assert!(writes(&fake).is_empty());
+    assert_eq!(fake.0.borrow().repos["tools/go"].rules["*"], (0, wildcard));
+    // The same on day2-ci stops the apply: no root may run.
+    let mut world = World::reconciled();
+    world
+        .repos
+        .get_mut("tools/day2-ci")
+        .unwrap()
+        .rules
+        .insert("*".into(), (0, canonical("tools/go")));
+    let (_, mut session) = session_with(world, Mode::Apply);
+    assert_eq!(run(&mut session, Mode::Apply), [true, true, false]);
+    assert_eq!(session.failures[0].error, "forge_protection_refused");
+    assert_eq!(session.failures[0].repository, None);
+    assert!(session.finished() && !session.reconciled());
+    // A plan whose token can list rules reports them the same way.
+    let mut world = World::reconciled();
+    world.reader_admin = true;
+    world
+        .repos
+        .get_mut("tools/go")
+        .unwrap()
+        .rules
+        .insert("*".into(), (0, canonical("tools/go")));
+    let (_, mut session) = session_with(world, Mode::Plan);
+    run(&mut session, Mode::Plan);
+    assert_eq!(
+        outcomes(&session, "protection")[1],
+        (
+            "tools/go".to_owned(),
+            "refused",
+            vec!["other_rules".to_owned()]
+        )
+    );
+}
+
+#[test]
+fn an_app_repository_s_failed_write_stops_only_that_app() {
+    let mut world = World::reconciled();
+    world.team_repos.remove(&(TEAM_ID, "tools/go".to_owned()));
+    world.team_repos.remove(&(TEAM_ID, "tools/home".to_owned()));
+    world
+        .unprocessable
+        .insert(format!("/teams/{TEAM_ID}/repos/tools/go"));
+    let (fake, mut session) = session_with(world, Mode::Apply);
+    assert_eq!(run(&mut session, Mode::Apply), [true; 6]);
+    assert_eq!(
+        outcomes(&session, "team"),
+        [
+            ("tools/day2-ci".to_owned(), "unchanged", Vec::new()),
+            ("tools/go".to_owned(), "failed", Vec::new()),
+            ("tools/home".to_owned(), "created", Vec::new()),
+        ]
+    );
+    assert_eq!(
+        session.failures,
+        [Failure {
+            step: "team",
+            repository: Some("tools/go".into()),
+            error: "forge_write_http_422".into(),
+        }]
+    );
+    assert!(session.reconciled() && !session.ok());
+    assert!(
+        fake.0
+            .borrow()
+            .team_repos
+            .contains(&(TEAM_ID, "tools/home".to_owned()))
+    );
+    let receipt = session.receipt(None);
+    assert_eq!(receipt["ok"], false);
+    assert_eq!(receipt["failures"][0]["repository"], "tools/go");
 }
 
 #[test]
@@ -840,7 +1079,7 @@ fn an_unchanged_workflow_is_not_committed_and_a_changed_one_is_committed_with_it
     assert!(writes(&fake).is_empty());
     let report = session.workflow.clone().unwrap();
     assert_eq!(report.current, Some(report.rendered.clone()));
-    assert!(report.diff.is_empty());
+    assert!(session.diff().is_empty());
 
     let mut world = World::reconciled();
     world.repos.get_mut("tools/day2-ci").unwrap().files.insert(
@@ -877,9 +1116,8 @@ fn an_unchanged_workflow_is_not_committed_and_a_changed_one_is_committed_with_it
         .find(|item| item.kind == "workflow")
         .unwrap();
     assert_eq!(item.outcome, "changed");
-    let report = session.workflow.clone().unwrap();
     assert_eq!(
-        report.diff,
+        session.diff(),
         [
             format!("--- a/{WORKFLOW_PATH}"),
             format!("+++ b/{WORKFLOW_PATH}"),
@@ -891,6 +1129,54 @@ fn an_unchanged_workflow_is_not_committed_and_a_changed_one_is_committed_with_it
             "+    branches: [main]".to_owned(),
         ]
     );
+    // The receipt keeps digests and where the diff was written, never the forge's file.
+    let receipt = session.receipt(Some("/o/forge-workflow.diff".into()));
+    assert_eq!(receipt["workflow"]["diff"], "/o/forge-workflow.diff");
+    assert_eq!(
+        receipt["workflow"]["current"],
+        day2::digest(b"name: day2\non:\n  pull_request:\n")
+    );
+    assert!(!receipt.to_string().contains("pull_request:"));
+}
+
+#[test]
+fn an_apply_commits_only_the_workflow_its_reviewed_plan_rendered() {
+    let mut world = World::reconciled();
+    world.repos.get_mut("tools/day2-ci").unwrap().files.insert(
+        WORKFLOW_PATH.into(),
+        ("c".repeat(40), b"name: old\n".to_vec()),
+    );
+    for reviewed in [None, Some(day2::digest(b"name: other\n"))] {
+        let world = World {
+            repos: world.repos.clone(),
+            readable: world.readable.clone(),
+            team_repos: world.team_repos.clone(),
+            sources: world.sources.clone(),
+            ..World::new()
+        };
+        let (fake, mut session) = prepared(
+            world,
+            request(),
+            Mode::Apply,
+            Ok(Some(BOT_TOKEN.into())),
+            reviewed,
+        );
+        assert_eq!(
+            run(&mut session, Mode::Apply),
+            [true, true, true, true, false]
+        );
+        assert_eq!(session.failures[0].error, "forge_workflow_unreviewed");
+        assert!(!session.reconciled());
+        assert!(writes(&fake).is_empty());
+        assert_eq!(
+            fake.0.borrow().repos["tools/day2-ci"].files[WORKFLOW_PATH].1,
+            b"name: old\n"
+        );
+    }
+    // A plan records the digest an apply must match.
+    let (_, mut session) = session_with(World::reconciled(), Mode::Plan);
+    run(&mut session, Mode::Plan);
+    assert_eq!(session.rendered(), reviewed().as_deref());
 }
 
 #[test]
@@ -951,32 +1237,36 @@ fn a_registration_is_set_when_it_differs_and_left_when_it_is_correct() {
 }
 
 #[test]
-fn another_token_s_identity_stops_the_apply_before_any_forge_read_or_write() {
+fn another_token_s_identity_stops_the_apply_before_any_other_forge_read_or_write() {
     let mut world = World::reconciled();
     world.users.insert("someone-else".into(), "ada".into());
-    let (fake, mut session) = forge_session(world, Mode::Apply, Some("someone-else"));
-    let result = session.step("identity").unwrap();
-    assert_eq!(result["ok"], false);
-    assert!(
-        result["error"]
-            .as_str()
-            .unwrap()
-            .contains("DAY2_FORGE_TOKEN is not the token of the forge bot day2-instance")
+    let (fake, mut session) = prepared(
+        world,
+        request(),
+        Mode::Apply,
+        Ok(Some("someone-else".into())),
+        reviewed(),
     );
-    // Neither the other user's login nor the token appears in the failure.
-    assert!(!result["error"].as_str().unwrap().contains("ada"));
-    assert!(!session.receipt().to_string().contains("someone-else"));
-    assert!(session.finished() && !session.ok());
+    let result = session.step("identity").unwrap();
+    assert_eq!(result, json!({"ok": false, "error": "forge_token_not_bot"}));
+    // Neither the other user's login nor the token appears in the receipt.
+    let receipt = session.receipt(None).to_string();
+    assert!(!receipt.contains("ada") && !receipt.contains("someone-else"));
+    assert!(session.finished() && !session.reconciled());
     assert!(session.step("repositories").is_err());
     assert_eq!(fake.0.borrow().gets, ["/user"]);
     assert!(writes(&fake).is_empty());
-    // No token at all says which variable is missing.
-    let (_, mut session) = forge_session(World::reconciled(), Mode::Apply, None);
-    assert!(
-        session.step("identity").unwrap()["error"]
-            .as_str()
-            .unwrap()
-            .contains("DAY2_FORGE_TOKEN is not set")
+    // A token the forge refuses.
+    let (_, mut session) = prepared(
+        World::reconciled(),
+        request(),
+        Mode::Apply,
+        Ok(Some("expired".into())),
+        reviewed(),
+    );
+    assert_eq!(
+        session.step("identity").unwrap()["error"],
+        "forge_token_refused"
     );
 }
 
@@ -986,22 +1276,17 @@ fn a_missing_team_fails_the_apply_and_creates_no_team() {
     world.teams.remove(&TEAM_ID);
     let (fake, mut session) = session_with(world, Mode::Apply);
     assert_eq!(run(&mut session, Mode::Apply), [true, true, true, false]);
-    let error = session.failures[0].error.clone();
     assert_eq!(session.failures[0].step, "team");
-    assert!(
-        error.contains("the org team day2-application-sources does not exist"),
-        "{error}"
-    );
+    assert_eq!(session.failures[0].error, "forge_team_missing");
     assert!(writes(&fake).is_empty());
     assert!(session.step("workflow").is_err());
-    assert_eq!(session.receipt()["ok"], false);
+    assert_eq!(session.receipt(None)["ok"], false);
 }
 
 #[test]
 fn only_declared_repositories_and_canonical_bodies_are_admitted() {
     let (_, mut session) = session_with(World::reconciled(), Mode::Apply);
     session.team = Seen::Present(TEAM_ID);
-    let desired = request();
     let admitted = |method, path: &str, body: Option<Value>| {
         session.admit(&Planned {
             method,
@@ -1009,7 +1294,9 @@ fn only_declared_repositories_and_canonical_bodies_are_admitted() {
             body,
         })
     };
-    let create = |name: &str| json!({"name": name, "private": true, "auto_init": false, "default_branch": "main"});
+    let create = |name: &str| json!({"name": name, "private": true, "auto_init": true, "default_branch": "main"});
+    let content =
+        |text: &[u8]| json!({"content": base64(text), "message": MESSAGE, "branch": "main"});
     admitted(Method::Post, "/orgs/tools/repos", Some(create("go"))).unwrap();
     admitted(
         Method::Patch,
@@ -1020,7 +1307,7 @@ fn only_declared_repositories_and_canonical_bodies_are_admitted() {
     admitted(
         Method::Patch,
         "/repos/tools/day2-ci/branch_protections/main",
-        Some(serde_json::to_value(desired.rule("tools/day2-ci")).unwrap()),
+        Some(canonical("tools/day2-ci")),
     )
     .unwrap();
     admitted(
@@ -1033,6 +1320,12 @@ fn only_declared_repositories_and_canonical_bodies_are_admitted() {
         Method::Put,
         "/orgs/tools/actions/scoped-workflows/day2-ci",
         None,
+    )
+    .unwrap();
+    admitted(
+        Method::Post,
+        &format!("/repos/tools/day2-ci/contents/{WORKFLOW_PATH}"),
+        Some(content(RENDERED.as_bytes())),
     )
     .unwrap();
     for (method, path, body) in [
@@ -1068,12 +1361,26 @@ fn only_declared_repositories_and_canonical_bodies_are_admitted() {
             "/orgs/other/repos".to_owned(),
             Some(create("go")),
         ),
-        // A body other than the canonical one.
+        // A body other than the canonical one: an empty repository, a public one, another default branch.
         (
             Method::Post,
             "/orgs/tools/repos".to_owned(),
             Some(
-                json!({"name": "go", "private": false, "auto_init": false, "default_branch": "main"}),
+                json!({"name": "go", "private": true, "auto_init": false, "default_branch": "main"}),
+            ),
+        ),
+        (
+            Method::Post,
+            "/orgs/tools/repos".to_owned(),
+            Some(
+                json!({"name": "go", "private": false, "auto_init": true, "default_branch": "main"}),
+            ),
+        ),
+        (
+            Method::Post,
+            "/orgs/tools/repos".to_owned(),
+            Some(
+                json!({"name": "go", "private": true, "auto_init": true, "default_branch": "dev"}),
             ),
         ),
         (
@@ -1084,17 +1391,17 @@ fn only_declared_repositories_and_canonical_bodies_are_admitted() {
         (
             Method::Patch,
             "/repos/tools/go/branch_protections/main".to_owned(),
-            Some(serde_json::to_value(desired.rule("tools/day2-ci")).unwrap()),
+            Some(canonical("tools/day2-ci")),
         ),
         (
             Method::Post,
             "/repos/tools/go/branch_protections".to_owned(),
-            Some(serde_json::to_value(desired.rule("tools/go")).unwrap()),
+            Some(canonical("tools/go")),
         ),
         (
             Method::Patch,
             "/repos/tools/go/branch_protections/release".to_owned(),
-            Some(serde_json::to_value(desired.rule("tools/go")).unwrap()),
+            Some(canonical("tools/go")),
         ),
         // Another team, or a team with a body.
         (Method::Put, "/teams/51/repos/tools/go".to_owned(), None),
@@ -1107,30 +1414,22 @@ fn only_declared_repositories_and_canonical_bodies_are_admitted() {
         (
             Method::Post,
             "/repos/tools/day2-ci/contents/.gitea/workflows/other.yml".to_owned(),
-            Some(
-                json!({"content": base64(RENDERED.as_bytes()), "message": MESSAGE, "branch": "main"}),
-            ),
+            Some(content(RENDERED.as_bytes())),
         ),
         (
             Method::Post,
             format!("/repos/tools/day2-ci/contents/{WORKFLOW_PATH}"),
-            Some(
-                json!({"content": base64(b"name: other\n"), "message": MESSAGE, "branch": "main"}),
-            ),
+            Some(content(b"name: other\n")),
         ),
         (
             Method::Post,
             format!("/repos/tools/go/contents/{WORKFLOW_PATH}"),
-            Some(
-                json!({"content": base64(RENDERED.as_bytes()), "message": MESSAGE, "branch": "main"}),
-            ),
+            Some(content(RENDERED.as_bytes())),
         ),
         (
             Method::Put,
             format!("/repos/tools/day2-ci/contents/{WORKFLOW_PATH}"),
-            Some(
-                json!({"content": base64(RENDERED.as_bytes()), "message": MESSAGE, "branch": "main"}),
-            ),
+            Some(content(RENDERED.as_bytes())),
         ),
         // Another workflow, an unrequired one or other patterns.
         (
@@ -1148,7 +1447,7 @@ fn only_declared_repositories_and_canonical_bodies_are_admitted() {
             "/orgs/tools/actions/scoped-workflows/day2-ci/workflows/verification.yml".to_owned(),
             Some(json!({"required": true, "patterns": ["*"]})),
         ),
-        // Never a deletion-shaped or archiving write.
+        // Never a deletion-shaped, archiving or reordering write.
         (
             Method::Patch,
             "/repos/tools/go".to_owned(),
@@ -1159,9 +1458,16 @@ fn only_declared_repositories_and_canonical_bodies_are_admitted() {
             "/repos/tools/go/transfer".to_owned(),
             Some(json!({"new_owner": "other"})),
         ),
+        (
+            Method::Post,
+            "/repos/tools/go/branch_protections/priority".to_owned(),
+            Some(json!({"ids": [1, 2]})),
+        ),
     ] {
-        assert!(
-            admitted(method, &path, body.clone()).is_err(),
+        let refused = admitted(method, &path, body.clone()).unwrap_err();
+        assert_eq!(
+            code(&refused),
+            "forge_write_refused",
             "{} {path} {body:?}",
             method.name()
         );
@@ -1181,13 +1487,14 @@ fn only_declared_repositories_and_canonical_bodies_are_admitted() {
 #[test]
 fn a_plan_reports_what_its_read_token_sees_and_never_writes() {
     let mut world = World::reconciled();
-    world.repos.remove("tools/home");
     world.repos.get_mut("tools/go").unwrap().has_actions = false;
     world.team_repos.remove(&(TEAM_ID, "tools/go".to_owned()));
     world.repos.get_mut("tools/day2-ci").unwrap().files.insert(
         WORKFLOW_PATH.into(),
         ("c".repeat(40), b"name: day2\n".to_vec()),
     );
+    // home exists, but is private to the read token: a 404, exactly as a missing repository would be.
+    world.readable.remove("tools/home");
     let fake = Fake(Rc::new(RefCell::new(world)));
     // Even a plan given a write transport by mistake is refused at prepare.
     assert!(
@@ -1197,8 +1504,9 @@ fn a_plan_reports_what_its_read_token_sees_and_never_writes() {
             Effects {
                 reads: Box::new(fake.clone()),
                 writes: Some(Box::new(fake.clone())),
-                token: Some(READ_TOKEN.into()),
             },
+            Ok(Some(READ_TOKEN.into())),
+            None,
         )
         .is_err()
     );
@@ -1214,29 +1522,29 @@ fn a_plan_reports_what_its_read_token_sees_and_never_writes() {
                 "change",
                 vec!["has_actions".to_owned()]
             ),
-            ("tools/home".to_owned(), "create", Vec::new()),
+            // Never "create": the plan cannot tell a missing repository from one it cannot see.
+            ("tools/home".to_owned(), "unreadable", Vec::new()),
         ]
     );
     // A protection rule needs repository admin: unreadable, never guessed.
     assert_eq!(
-        outcomes(&session, "protection"),
-        [
-            ("tools/day2-ci".to_owned(), "unreadable", Vec::new()),
-            ("tools/go".to_owned(), "unreadable", Vec::new()),
-            ("tools/home".to_owned(), "create", Vec::new()),
-        ]
+        outcomes(&session, "protection")
+            .iter()
+            .map(|item| item.1)
+            .collect::<Vec<_>>(),
+        ["unreadable"; 3]
     );
     assert_eq!(
         outcomes(&session, "team"),
         [
             ("tools/day2-ci".to_owned(), "unchanged", Vec::new()),
             ("tools/go".to_owned(), "create", Vec::new()),
-            ("tools/home".to_owned(), "create", Vec::new()),
+            ("tools/home".to_owned(), "unreadable", Vec::new()),
         ]
     );
     assert_eq!(outcomes(&session, "workflow")[0].1, "change");
     assert_eq!(
-        session.workflow.as_ref().unwrap().diff[2..],
+        session.diff()[2..],
         [
             "@@ -1,1 +1,5 @@",
             " name: day2",
@@ -1250,10 +1558,12 @@ fn a_plan_reports_what_its_read_token_sees_and_never_writes() {
     assert_eq!(outcomes(&session, "registration")[0].1, "unreadable");
     assert_eq!(outcomes(&session, "required")[0].1, "unreadable");
     assert!(fake.0.borrow().writes.is_empty());
-    assert_eq!(session.receipt()["token"], "read");
+    let receipt = session.receipt(None);
+    assert_eq!(receipt["token"], "read");
+    assert_eq!(receipt["workflow"]["diff"], Value::Null);
 
     // Without any read token a plan reads nothing.
-    let (fake, mut session) = forge_session(World::reconciled(), Mode::Plan, None);
+    let (fake, mut session) = prepared(World::reconciled(), request(), Mode::Plan, Ok(None), None);
     assert_eq!(run(&mut session, Mode::Plan), [true; 5]);
     assert!(fake.0.borrow().gets.is_empty());
     assert!(
@@ -1262,21 +1572,39 @@ fn a_plan_reports_what_its_read_token_sees_and_never_writes() {
             .iter()
             .all(|item| item.outcome == "unreadable")
     );
-    assert_eq!(session.receipt()["token"], "none");
+    assert_eq!(session.receipt(None)["token"], "none");
 }
 
 #[test]
-fn a_repository_the_platform_must_not_change_is_refused() {
+fn a_refused_read_token_fails_the_plan() {
+    let (_, mut session) = prepared(
+        World::reconciled(),
+        request(),
+        Mode::Plan,
+        Ok(Some("expired".into())),
+        None,
+    );
+    let results = run(&mut session, Mode::Plan);
+    assert!(!results[0]);
+    assert!(!session.ok());
+    assert!(
+        session
+            .failures
+            .iter()
+            .all(|failure| failure.repository.is_none())
+    );
+    assert_eq!(session.failures[0].error, "forge_read_token_refused");
+}
+
+#[test]
+fn a_repository_the_platform_must_not_change_is_refused_for_its_app_alone() {
     let mut world = World::reconciled();
     world.repos.get_mut("tools/go").unwrap().private = false;
-    world.repos.get_mut("tools/home").unwrap().archived = true;
+    let home = world.repos.get_mut("tools/home").unwrap();
+    home.archived = true;
+    home.empty = true;
     let (fake, mut session) = session_with(world, Mode::Apply);
-    assert_eq!(run(&mut session, Mode::Apply), [true, false]);
-    assert!(
-        session.failures[0]
-            .error
-            .contains("tools/go, tools/home must be private")
-    );
+    assert_eq!(run(&mut session, Mode::Apply), [true; 6]);
     assert_eq!(
         outcomes(&session, "repository")[1..],
         [
@@ -1284,19 +1612,30 @@ fn a_repository_the_platform_must_not_change_is_refused() {
             (
                 "tools/home".to_owned(),
                 "refused",
-                vec!["archived".to_owned()]
+                vec!["archived".to_owned(), "empty".to_owned()]
             ),
         ]
     );
+    assert_eq!(
+        session.failed_apps().keys().cloned().collect::<Vec<_>>(),
+        ["tools/go", "tools/home"]
+    );
+    for kind in ["protection", "team"] {
+        assert_eq!(outcomes(&session, kind)[1].1, "skipped");
+    }
+    assert!(session.reconciled() && !session.ok());
     assert!(writes(&fake).is_empty());
+    // day2-ci the same way stops the apply.
+    let mut world = World::reconciled();
+    world.repos.get_mut("tools/day2-ci").unwrap().default_branch = "master".into();
+    let (_, mut session) = session_with(world, Mode::Apply);
+    assert_eq!(run(&mut session, Mode::Apply), [true, false]);
+    assert_eq!(session.failures[0].error, "forge_repository_refused");
     // A plan reports the refusal and fails, but still reads the rest.
     let mut world = World::reconciled();
     world.repos.get_mut("tools/go").unwrap().default_branch = "master".into();
     let (_, mut session) = session_with(world, Mode::Plan);
-    assert_eq!(
-        run(&mut session, Mode::Plan),
-        [false, true, true, true, true]
-    );
+    assert_eq!(run(&mut session, Mode::Plan), [true; 5]);
     assert!(!session.ok());
 }
 
@@ -1316,17 +1655,13 @@ fn steps_run_once_in_order() {
 fn without_app_ci_the_workflow_and_registration_are_unrendered() {
     let mut desired = request();
     desired.workflow = None;
-    let fake = Fake(Rc::new(RefCell::new(World::reconciled())));
-    let mut session = Session::prepare(
+    let (fake, mut session) = prepared(
+        World::reconciled(),
         desired,
         Mode::Apply,
-        Effects {
-            reads: Box::new(fake.clone()),
-            writes: Some(Box::new(fake.clone())),
-            token: Some(BOT_TOKEN.into()),
-        },
-    )
-    .unwrap();
+        Ok(Some(BOT_TOKEN.into())),
+        None,
+    );
     assert_eq!(run(&mut session, Mode::Apply), [true; 6]);
     for kind in ["workflow", "registration", "required"] {
         assert_eq!(outcomes(&session, kind)[0].1, "unrendered");
@@ -1339,6 +1674,10 @@ fn without_app_ci_the_workflow_and_registration_are_unrendered() {
             .gets
             .iter()
             .any(|path| path.contains("scoped-workflows") || path.contains("/contents/"))
+    );
+    assert_eq!(
+        outcomes(&session, "protection"),
+        unchanged(&["tools/day2-ci", "tools/go", "tools/home"])
     );
 }
 
@@ -1423,31 +1762,40 @@ impl Write for Unreachable {
     }
 }
 
-/// A forge step of `mode` that ran every step, or failed at its first.
-pub(crate) fn ran(request: Request, mode: Mode, failed: bool) -> Session {
+/// A forge step of `mode` that ran every step: reconciled, stopped at its
+/// identity (`stopped`), or with the app repositories in `failed` failed alone.
+pub(crate) fn ran(request: Request, mode: Mode, stopped: bool, failed: &[&str]) -> Session {
     let mut session = Session::prepare(
         request,
         mode,
         Effects {
             reads: Box::new(Unreachable),
             writes: (mode == Mode::Apply).then(|| Box::new(Unreachable) as Box<dyn Write>),
-            token: Some(BOT_TOKEN.into()),
         },
+        Ok(Some(BOT_TOKEN.into())),
+        None,
     )
     .unwrap();
-    if failed {
+    session.next = mode.steps().len();
+    if stopped {
         // An apply stops at its failed step; a plan runs every step.
-        session.next = if mode == Mode::Apply {
-            1
-        } else {
-            mode.steps().len()
-        };
+        if mode == Mode::Apply {
+            session.next = 1;
+        }
+        session.stopped = true;
         session.failures.push(Failure {
             step: mode.steps()[0],
-            error: "the forge refused DAY2_FORGE_TOKEN".into(),
+            repository: None,
+            error: "forge_token_refused".into(),
         });
-    } else {
-        session.next = mode.steps().len();
+    }
+    for repository in failed {
+        session.failed.insert((*repository).to_owned());
+        session.failures.push(Failure {
+            step: "protection",
+            repository: Some((*repository).to_owned()),
+            error: "forge_protection_refused".into(),
+        });
     }
     session
 }

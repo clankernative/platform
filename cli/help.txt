@@ -78,18 +78,22 @@ COMMANDS
                   differences (repositories, main rules, team access, app
                   CI's workflow diff and registration) as far as the read
                   token AUTODEPLOY_SOURCE_TOKEN, else GITEA_TOKEN, can see;
-                  what it cannot read, apply reconciles. Plans, logs and
+                  what it cannot read, including a repository it gets a 404
+                  for, apply reconciles. Plans, logs and
                   receipt.json go to <new directory>. Never writes to the
                   forge, locks state, creates state or applies; exits 6 if a
                   root or the forge step fails.
   instance apply  For operators, on a clean checkout of the instance. First
                   reconciles the forge org as the forge bot day2-instance,
-                  with its token in DAY2_FORGE_TOKEN: creates a missing
-                  repository empty and private, enables Actions, sets each
-                  canonical main rule and team access, commits app CI's
-                  rendered workflow to <org>/day2-ci and requires it in the
-                  org's scoped-workflow registration; never deletes anything,
-                  and runs no root unless the forge reconciled. Then plans
+                  whose token and forge it reads from the Secret Manager
+                  secret day2-forge-token: creates a missing repository
+                  private with one initial commit on main, enables Actions,
+                  sets each one canonical main rule and team access, commits
+                  app CI's workflow as the reviewed plan rendered it to
+                  <org>/day2-ci and requires it in the org's scoped-workflow
+                  registration. Never deletes or reorders anything. A failed
+                  app repository stops only that app's roots; any other
+                  forge failure runs no root. Then plans
                   the same roots with the state lock and applies each saved
                   plan, in apply order, only if its changes equal the ones
                   reviewed in <plan directory>, a prior instance plan's

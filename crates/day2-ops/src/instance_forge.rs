@@ -1,21 +1,34 @@
 //! The instance's forge org (docs/INSTANCE.md, "Forge"), for `day2 instance
 //! plan` and `day2 instance apply`. The CLI derives the desired state from
 //! day2.json and renders it into the plan or apply request: `<org>/day2-ci`
-//! and `<org>/<id>` for every app, the `main` protection rule each carries,
-//! the org team whose read access the deploy reads need, app CI's rendered
-//! workflow file and its scoped-workflow registration. InstanceForge.roc owns
-//! the step order; this session refuses a step out of order.
+//! and `<org>/<id>` for every app, the one `main` protection rule each
+//! carries, the org team whose read access the deploy reads need, app CI's
+//! rendered workflow file and its scoped-workflow registration.
+//! InstanceForge.roc owns the step order; this session refuses a step out of
+//! order.
 //!
-//! - **Apply** reconciles, before any root runs, as the forge bot: the token in
-//!   `TOKEN`, whose identity the first step checks against the derived bot
-//!   name. It creates a missing repository empty, enables Actions, creates or
-//!   normalizes the protection rule, adds a repository to the team, commits the
-//!   workflow file when it differs and sets the registration. It never deletes,
-//!   renames, transfers or archives anything, and changes nothing else.
-//! - **Plan** reads with `instance_source::token()`, never `TOKEN`, and reports
-//!   what that token can see. What it cannot read (a protection rule needs
-//!   repository admin, the registration an org owner) is `unreadable`: apply
-//!   reconciles it, and the plan makes no guess.
+//! - **Apply** reconciles, before any root runs, as the forge bot. Its token
+//!   comes from the Secret Manager secret `SECRET`, which names the forge it
+//!   belongs to (`credential`); the roots session reads it as it reads the DNS
+//!   token and a server other than day2.json's is refused before any request.
+//!   The first step checks the token's identity against the derived bot. It
+//!   creates a missing repository with one initial commit on `main`, enables
+//!   Actions, creates or normalizes the one protection rule, adds a repository
+//!   to the team, commits the workflow file when it differs (only as the
+//!   reviewed plan rendered it) and sets the registration. It never deletes,
+//!   renames, transfers, archives or reorders anything, and changes nothing
+//!   else.
+//! - **Failures** of one app's repository are that app's: the repository is
+//!   recorded as failed, the session goes on with the others, and the roots
+//!   session fails only that app's roots. Any failure of the identity,
+//!   `<org>/day2-ci`, the team, the workflow or the registration stops an
+//!   apply, and then no root runs.
+//! - **Plan** reads with the read token (`instance_source::token()`), never
+//!   the bot's, and reports what that token can see. What it cannot read (a
+//!   repository it gets a 404 for, which may be private to it; a protection
+//!   rule, which needs repository admin; the registration, which needs an org
+//!   owner) is `unreadable`: apply reconciles it, and the plan makes no guess.
+//!   A refused read token (401) fails the plan.
 //! - **Writes** go through `Write`, the only POST, PUT and PATCH transport, and
 //!   each one is admitted first against the desired state (`Session::admit`):
 //!   only a declared repository, only the canonical rule body, only the one
@@ -23,19 +36,22 @@
 //!   workflow. A write is never retried: an unanswered one may have happened,
 //!   and the next apply reads the forge again before it writes.
 //! - **Reads and replies** never follow a redirect, are bounded by
-//!   `JSON_LIMIT` and decode exactly the fields this session uses; a
-//!   protection rule and the registration decode exactly, every field, so an
-//!   unknown field fails closed. Failures carry only status codes and derived
-//!   names, never a provider value or the token.
+//!   `JSON_LIMIT` and decode exactly the fields this session uses; protection
+//!   rules and the registration decode exactly, every field, so an unknown
+//!   field fails closed. Failures are fixed codes with derived names, never a
+//!   forge value, a decoder's message or the token. The workflow diff, which
+//!   holds the forge's current file, is never in the receipt: the roots
+//!   session writes it to its own file.
 #[cfg(test)]
 pub(crate) mod tests;
 
 use crate::instance_source::{self, JSON_LIMIT, Response, TIMEOUT, Transport};
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt,
     io::Read,
 };
 
@@ -43,9 +59,16 @@ use std::{
 /// the branch the workflow is committed to.
 pub const BRANCH: &str = "main";
 
-/// The forge bot's token. Only the main-branch apply job holds it; a plan never
-/// reads it.
-pub const TOKEN: &str = "DAY2_FORGE_TOKEN";
+/// The forge user apply reconciles as, exactly as InstanceSpec.roc derives it.
+pub const BOT: &str = "day2-instance";
+
+/// The org team every platform repository is in, exactly as InstanceSpec.roc derives it.
+pub const TEAM: &str = "day2-application-sources";
+
+/// The Secret Manager secret, in the instance's project, that holds the bot's
+/// token and the forge it belongs to, exactly as InstanceSpec.roc derives it.
+/// Only an apply reads it.
+pub const SECRET: &str = "day2-forge-token";
 
 /// The workflow commit's message. The bot is its author and committer.
 pub const MESSAGE: &str = "Render app CI's workflow from day2.json";
@@ -56,6 +79,7 @@ pub const SCOPED: &str = ".gitea/scoped_workflows/";
 const WORKFLOW_LIMIT: usize = 256 << 10;
 const PATTERN_LIMIT: usize = 16;
 const TEAM_PAGE: usize = 50;
+const TOKEN_LIMIT: usize = 1024;
 const DIFF_CONTEXT: usize = 3;
 /// The most line pairs the workflow diff compares; a larger middle is shown as
 /// removed and added whole.
@@ -107,10 +131,12 @@ pub struct Request {
     pub server: String,
     /// forge.org.
     pub org: String,
-    /// The forge bot user apply runs as, `day2-instance`.
+    /// `BOT`.
     pub bot: String,
-    /// The org team every platform repository is in, `day2-application-sources`.
+    /// `TEAM`.
     pub team: String,
+    /// `SECRET`.
+    pub secret: String,
     /// `<org>/day2-ci`.
     pub ci_repository: String,
     /// `<org>/<id>` for every app, in app order.
@@ -140,38 +166,27 @@ pub struct Workflow {
     pub patterns: Vec<String>,
 }
 
-/// A platform-owned name: `day2-` and lowercase letters, digits or inner hyphens.
-fn platform_name(value: &str) -> bool {
-    value.len() <= 40
-        && value.starts_with("day2-")
-        && !value.ends_with('-')
-        && !value.contains("--")
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-
 impl Request {
-    /// The request must name exactly the derived repositories: `<org>/day2-ci`
-    /// and `<org>/<app>` for each of `apps`, the app edges' apps in order. A
-    /// workflow comes exactly with app CI (`app_ci`, forge.oidc).
+    /// The request must name exactly the derived forge: the bot, the team, the
+    /// secret, `<org>/day2-ci` and `<org>/<app>` for each of `apps`, the app
+    /// edges' apps in order. A workflow comes exactly with app CI (`app_ci`,
+    /// forge.oidc).
     pub fn validate(&self, apps: &[&str], app_ci: bool) -> Result<()> {
         instance_source::validate_forge(&self.server, &self.org)?;
         ensure!(
-            platform_name(&self.bot) && platform_name(&self.team),
-            "the forge bot and team are platform names, day2-<name>"
+            self.bot == BOT && self.team == TEAM && self.secret == SECRET,
+            "the forge bot, team and secret are {BOT}, {TEAM} and {SECRET}"
         );
         ensure!(
             self.ci_repository == format!("{}/day2-ci", self.org),
             "the forge's CI repository is <org>/day2-ci"
         );
+        let expected: Vec<String> = apps
+            .iter()
+            .map(|app| format!("{}/{app}", self.org))
+            .collect();
         ensure!(
-            self.app_repositories.iter().map(String::as_str).eq(apps
-                .iter()
-                .map(|app| format!("{}/{app}", self.org))
-                .collect::<Vec<_>>()
-                .iter()
-                .map(String::as_str)),
+            self.app_repositories == expected,
             "the forge's app repositories are <org>/<id> for every app edge, in app order"
         );
         ensure!(
@@ -226,8 +241,9 @@ impl Request {
     /// The canonical `main` rule of `repository`: direct push disabled, the
     /// branch's own status checks off (the scoped workflow's gate needs only a
     /// rule), no required approvals, no admin merge override, and every other
-    /// field at Gitea's default. On `<org>/day2-ci` only the bot may push, since
-    /// apply commits the workflow there directly.
+    /// field at Gitea's default. On `<org>/day2-ci` only the bot may push or
+    /// merge, since apply commits the workflow there directly and nothing else
+    /// may change it.
     pub fn rule(&self, repository: &str) -> Rule {
         let mut rule = Rule {
             block_admin_merge_override: true,
@@ -237,9 +253,36 @@ impl Request {
             rule.enable_push = true;
             rule.enable_push_whitelist = true;
             rule.push_whitelist_usernames = vec![self.bot.clone()];
+            rule.enable_merge_whitelist = true;
+            rule.merge_whitelist_usernames = vec![self.bot.clone()];
         }
         rule
     }
+}
+
+/// The forge bot's credential: the secret's exact payload.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Credential {
+    server: String,
+    token: String,
+}
+
+/// The bot's token from `SECRET`'s payload, exact JSON `{"server", "token"}`
+/// that must name exactly `server`, day2.json's forge: a secret for another
+/// forge is refused before the token goes anywhere. Fails with a fixed code.
+pub fn credential(payload: &[u8], server: &str) -> Result<String, &'static str> {
+    let credential: Credential =
+        day2::json::decode(payload).map_err(|_| "forge_credential_invalid")?;
+    if credential.server != server {
+        return Err("forge_credential_server_mismatch");
+    }
+    let token = credential.token;
+    if token.is_empty() || token.len() > TOKEN_LIMIT || !token.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err("forge_credential_invalid");
+    }
+    Ok(token)
 }
 
 /// A null list, as Go encodes an empty slice, is an empty list.
@@ -310,27 +353,57 @@ const RULE_IDENTITY: [&str; 5] = [
     "updated_at",
 ];
 
-impl Rule {
-    /// A rule as Gitea reports it: exactly the platform-owned fields and
-    /// `RULE_IDENTITY`, for `BRANCH`.
-    pub fn reported(body: &[u8]) -> Result<Self> {
-        let value: Value = day2::json::decode(body).context("forge_protection_invalid")?;
+/// One protection rule as Gitea reports it: its name and every platform-owned field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reported {
+    pub name: String,
+    pub rule: Rule,
+}
+
+impl Reported {
+    /// Exactly the platform-owned fields and `RULE_IDENTITY`; anything else fails closed.
+    pub fn decode(value: &Value) -> Result<Self> {
         let mut fields = value
             .as_object()
             .cloned()
             .context("forge_protection_invalid")?;
+        let name = fields
+            .get("rule_name")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .context("forge_protection_invalid")?;
         ensure!(
-            fields.get("rule_name") == Some(&json!(BRANCH))
+            !name.is_empty()
                 && fields.get("priority").is_some_and(Value::is_i64)
                 && ["branch_name", "created_at", "updated_at"]
                     .iter()
                     .all(|name| fields.get(*name).is_some_and(Value::is_string)),
             "forge_protection_invalid"
         );
-        for name in RULE_IDENTITY {
-            fields.remove(name);
+        for identity in RULE_IDENTITY {
+            fields.remove(identity);
         }
-        serde_json::from_value(Value::Object(fields)).context("forge_protection_invalid")
+        let rule = serde_json::from_value(Value::Object(fields))
+            .map_err(|_| anyhow::anyhow!("forge_protection_invalid"))?;
+        Ok(Self { name, rule })
+    }
+
+    /// A repository's rules, as `GET /repos/{repository}/branch_protections` lists them.
+    pub fn list(body: &[u8]) -> Result<Vec<Self>> {
+        let values: Vec<Value> =
+            day2::json::decode(body).map_err(|_| anyhow::anyhow!("forge_protection_invalid"))?;
+        values.iter().map(Self::decode).collect()
+    }
+}
+
+impl Rule {
+    /// The one rule a body reports, for `BRANCH`.
+    pub fn reported(body: &[u8]) -> Result<Self> {
+        let value: Value =
+            day2::json::decode(body).map_err(|_| anyhow::anyhow!("forge_protection_invalid"))?;
+        let reported = Reported::decode(&value)?;
+        ensure!(reported.name == BRANCH, "forge_protection_invalid");
+        Ok(reported.rule)
     }
 
     fn fields(&self) -> Map<String, Value> {
@@ -340,7 +413,7 @@ impl Rule {
         }
     }
 
-    /// The platform-owned fields whose values differ, in field order.
+    /// The platform-owned fields whose values differ, sorted by name.
     pub fn differences(&self, other: &Self) -> Vec<String> {
         let (mine, theirs) = (self.fields(), other.fields());
         mine.iter()
@@ -516,7 +589,7 @@ impl Write for Native {
         }
         .header(reqwest::header::ACCEPT, "application/json");
         let mut value = reqwest::header::HeaderValue::from_str(&format!("token {token}"))
-            .map_err(|_| anyhow!("{TOKEN} is not a valid header value"))?;
+            .map_err(|_| Hard::code("forge_credential_invalid"))?;
         value.set_sensitive(true);
         request = request.header(reqwest::header::AUTHORIZATION, value);
         if let Some(body) = body {
@@ -527,7 +600,6 @@ impl Write for Native {
         // Never format a transport error: it names the URL.
         let response = match request.send() {
             Ok(response) => response,
-            Err(error) if error.is_builder() => bail!("invalid forge URL"),
             Err(_) => bail!("forge_write_unanswered"),
         };
         let status = response.status().as_u16();
@@ -556,43 +628,50 @@ impl Write for Native {
     }
 }
 
-/// `TOKEN`; an empty value is unset. Only an apply reads it.
-pub fn bot_token() -> Result<Option<String>> {
-    match std::env::var_os(TOKEN).filter(|value| !value.is_empty()) {
-        Some(value) => value
-            .into_string()
-            .map(Some)
-            .map_err(|_| anyhow!("{TOKEN} must be UTF-8")),
-        None => Ok(None),
-    }
-}
-
-/// What a session reaches outside itself.
+/// What a session reaches outside itself. The token is the roots session's to
+/// supply: the read token for a plan, the bot's from `SECRET` for an apply.
 pub struct Effects {
     pub reads: Box<dyn Transport>,
     /// An apply's writes; a plan has none.
     pub writes: Option<Box<dyn Write>>,
-    /// A plan's read token, or the bot's token for an apply.
-    pub token: Option<String>,
 }
 
 impl Effects {
-    /// A plan reads with `instance_source::token()` and cannot write; an apply
-    /// reads and writes with the bot's `TOKEN`.
+    /// A plan only reads; an apply reads and writes.
     pub fn native(mode: Mode) -> Result<Self> {
-        Ok(match mode {
-            Mode::Plan => Self {
-                reads: Box::new(instance_source::Native::new()?),
-                writes: None,
-                token: instance_source::token()?,
-            },
-            Mode::Apply => Self {
-                reads: Box::new(instance_source::Native::new()?),
-                writes: Some(Box::new(Native::new()?)),
-                token: bot_token()?,
+        Ok(Self {
+            reads: Box::new(instance_source::Native::new()?),
+            writes: match mode {
+                Mode::Plan => None,
+                Mode::Apply => Some(Box::new(Native::new()?)),
             },
         })
     }
+}
+
+/// A failure that is never an app's alone: the token, or a read that tells
+/// nothing about one repository. Its text is a fixed code.
+#[derive(Debug)]
+pub struct Hard(pub &'static str);
+
+impl Hard {
+    pub fn code(code: &'static str) -> anyhow::Error {
+        Self(code).into()
+    }
+}
+
+impl fmt::Display for Hard {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Hard {}
+
+/// The fixed code a failure records: the outermost message only, so a
+/// decoder's or transport's text underneath it never reaches the receipt.
+fn code(error: &anyhow::Error) -> String {
+    error.to_string()
 }
 
 /// One write, exactly as it would be sent: what `Session::admit` checks.
@@ -612,7 +691,8 @@ pub struct Item {
     /// The repository it is about.
     pub target: String,
     /// A plan's `unchanged`, `create`, `change`, `unreadable` or `refused`; an
-    /// apply's `unchanged`, `created`, `changed` or `refused`; `unrendered`
+    /// apply's `unchanged`, `created`, `changed` or `refused`; `failed` when
+    /// this repository's step failed and `skipped` after it did; `unrendered`
     /// for app CI's workflow and registration without forge.oidc.
     pub outcome: &'static str,
     /// The platform-owned fields that differ (`change`, `refused`) or changed.
@@ -621,21 +701,22 @@ pub struct Item {
     pub commit: Option<String>,
 }
 
-/// The workflow file: its rendered and current digests, and their diff.
+/// The workflow file: its rendered and current digests. The diff between them
+/// stays out of the receipt (`Session::diff`).
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct WorkflowReport {
     pub path: String,
     pub rendered: String,
     /// None when the file does not exist or could not be read.
     pub current: Option<String>,
-    /// A unified diff of the current file to the rendered one; empty when they
-    /// are equal or the current file could not be read.
-    pub diff: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Failure {
     pub step: &'static str,
+    /// The app repository this failure is scoped to; none when it stops an apply.
+    pub repository: Option<String>,
+    /// A fixed code.
     pub error: String,
 }
 
@@ -643,7 +724,7 @@ pub struct Failure {
 #[derive(Clone, Debug, PartialEq)]
 enum Seen<T> {
     Present(T),
-    /// A plan's missing repository, rule or membership: apply creates it.
+    /// A plan's missing rule or membership, or an apply's: apply creates it.
     Missing,
     /// Not readable with this token, or its read failed.
     Unread,
@@ -655,23 +736,44 @@ enum Got {
     Status(u16),
 }
 
+/// What one repository's step reconciled, or why it was refused.
+type Reconciled = Result<(&'static str, Vec<String>)>;
+
 pub struct Session {
     request: Request,
     mode: Mode,
     effects: Effects,
+    /// The plan's read token, or the bot's; an apply's credential failure instead.
+    token: Result<Option<String>, &'static str>,
+    /// The rendered workflow digest the reviewed plan recorded; an apply commits
+    /// only that.
+    reviewed: Option<String>,
     next: usize,
     failures: Vec<Failure>,
+    /// A failure no app owns: an apply runs nothing after it.
+    stopped: bool,
+    /// App repositories whose own step failed: only their apps' roots stop.
+    failed: BTreeSet<String>,
     identity: Option<String>,
     repositories: BTreeMap<String, Seen<Repository>>,
     team: Seen<u64>,
     items: Vec<Item>,
     workflow: Option<WorkflowReport>,
+    diff: Vec<String>,
 }
 
 impl Session {
     /// The desired state is the validated roots request's. A plan has no write
-    /// transport; an apply needs one.
-    pub fn prepare(request: Request, mode: Mode, effects: Effects) -> Result<Self> {
+    /// transport and reads with the read token; an apply writes with the bot's
+    /// token, or fails its identity step with why the credential could not be
+    /// read, and commits only the workflow `reviewed` names.
+    pub fn prepare(
+        request: Request,
+        mode: Mode,
+        effects: Effects,
+        token: Result<Option<String>, &'static str>,
+        reviewed: Option<String>,
+    ) -> Result<Self> {
         ensure!(
             (mode == Mode::Apply) == effects.writes.is_some(),
             "only an apply writes to the forge"
@@ -680,35 +782,80 @@ impl Session {
             request,
             mode,
             effects,
+            token,
+            reviewed,
             next: 0,
             failures: Vec::new(),
+            stopped: false,
+            failed: BTreeSet::new(),
             identity: None,
             repositories: BTreeMap::new(),
             team: Seen::Unread,
             items: Vec::new(),
             workflow: None,
+            diff: Vec::new(),
         })
     }
 
-    /// Whether every step ran, or an apply's step failed and nothing more runs.
+    /// Whether every step ran, or an apply stopped at a failure and nothing more runs.
     pub fn finished(&self) -> bool {
-        self.next == self.mode.steps().len()
-            || (self.mode == Mode::Apply && !self.failures.is_empty())
+        self.next == self.mode.steps().len() || (self.mode == Mode::Apply && self.stopped)
     }
 
-    /// Whether every step ran without a failure: an apply reconciled the forge.
+    /// Whether every step ran and nothing stopped it: an apply's roots may run,
+    /// except those of a `failed_apps` repository.
+    pub fn reconciled(&self) -> bool {
+        self.next == self.mode.steps().len() && !self.stopped
+    }
+
+    /// Whether every step ran without any failure.
     pub fn ok(&self) -> bool {
-        self.next == self.mode.steps().len() && self.failures.is_empty()
+        self.reconciled() && self.failures.is_empty()
+    }
+
+    /// The app repositories whose own step failed, with their failures' codes.
+    pub fn failed_apps(&self) -> BTreeMap<String, Vec<String>> {
+        let mut failed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for failure in &self.failures {
+            if let Some(repository) = &failure.repository {
+                failed
+                    .entry(repository.clone())
+                    .or_default()
+                    .push(format!("{}: {}", failure.step, failure.error));
+            }
+        }
+        failed
+    }
+
+    /// The unified diff of the forge's current workflow file to the rendered one,
+    /// which holds forge content and so never enters the receipt.
+    pub fn diff(&self) -> &[String] {
+        &self.diff
+    }
+
+    /// Why the CLI could not render app CI's workflow, from the request; never forge text.
+    pub fn unrendered(&self) -> Option<&str> {
+        self.request
+            .workflow
+            .as_ref()
+            .and_then(|workflow| workflow.error.as_deref())
+    }
+
+    /// The rendered workflow digest, which an apply's reviewed plan must match.
+    pub fn rendered(&self) -> Option<&str> {
+        self.workflow
+            .as_ref()
+            .map(|report| report.rendered.as_str())
     }
 
     /// Run the next step, which must be `name`. A forge failure is recorded and
-    /// returned as `ok: false`; an apply runs nothing after it.
+    /// returned as `ok: false` when it stops an apply; an app repository's
+    /// failure is recorded against it and the step goes on.
     pub fn step(&mut self, name: &str) -> Result<Value> {
         let steps = self.mode.steps();
         ensure!(
-            self.mode == Mode::Plan || self.failures.is_empty(),
-            "the forge step {} failed; an apply runs no forge step after it",
-            self.failures.first().map_or("", |failure| failure.step)
+            self.mode == Mode::Plan || !self.stopped,
+            "a forge step failed; an apply runs no forge step after it"
         );
         let Some(step) = steps.get(self.next).copied().filter(|step| *step == name) else {
             bail!(
@@ -719,8 +866,8 @@ impl Session {
         self.next += 1;
         let ran = match step {
             "identity" => self.identity(),
-            "repositories" => self.repositories(),
-            "protection" => self.protection(),
+            "repositories" => self.each(step, "repository", Self::repository),
+            "protection" => self.each(step, "protection", Self::protection),
             "team" => self.team(),
             "workflow" => self.workflow(),
             _ => self.registration(),
@@ -728,42 +875,49 @@ impl Session {
         Ok(match ran {
             Ok(()) => json!({"ok": true}),
             Err(error) => {
-                let error = format!("{error:#}");
+                let error = code(&error);
                 self.failures.push(Failure {
                     step,
+                    repository: None,
                     error: error.clone(),
                 });
+                self.stopped = true;
                 json!({"ok": false, "error": error})
             }
         })
     }
 
-    /// The forge's part of the roots receipt.
-    pub fn receipt(&self) -> Value {
+    /// The forge's part of the roots receipt; `diff` is where the roots session
+    /// wrote the workflow diff, if there is one.
+    pub fn receipt(&self, diff: Option<String>) -> Value {
         json!({
             "mode": self.mode.name(),
             "ok": self.ok(),
-            "token": match (self.mode, &self.effects.token) {
+            "token": match (self.mode, &self.token) {
                 (Mode::Apply, _) => "bot",
-                (Mode::Plan, Some(_)) => "read",
-                (Mode::Plan, None) => "none",
+                (Mode::Plan, Ok(Some(_))) => "read",
+                (Mode::Plan, _) => "none",
             },
             "identity": self.identity,
             "failures": self.failures,
             "items": self.items,
-            "workflow": self.workflow,
+            "workflow": self.workflow.as_ref().map(|report| json!({
+                "path": report.path,
+                "rendered": report.rendered,
+                "current": report.current,
+                "diff": diff,
+            })),
         })
     }
 
-    /// The receipt of a forge step that never ran, as an apply or a plan that
-    /// stopped before it reports it.
+    /// The receipt of a forge step that never ran.
     pub fn not_run(mode: Mode) -> Value {
         json!({
             "mode": mode.name(),
             "ok": false,
             "token": if mode == Mode::Apply { "bot" } else { "none" },
             "identity": null,
-            "failures": [{"step": mode.steps()[0], "error": "the forge step did not run"}],
+            "failures": [{"step": mode.steps()[0], "repository": null, "error": "forge_step_not_run"}],
             "items": [],
             "workflow": null,
         })
@@ -803,19 +957,35 @@ impl Session {
         if self.applies() { applied } else { planned }
     }
 
+    /// The token to send, or why there is none: an apply's unreadable credential
+    /// fails before any request.
+    fn token(&self) -> Result<Option<&str>> {
+        match &self.token {
+            Ok(token) => Ok(token.as_deref()),
+            Err(code) => Err(Hard::code(code)),
+        }
+    }
+
+    /// Whether a plan may read at all: without a read token it reads nothing.
+    fn readable(&self) -> bool {
+        self.applies() || matches!(self.token, Ok(Some(_)))
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}/api/v1{path}", self.request.server)
     }
 
     /// A GET with the session's token: 408, 429 and 5xx are a temporary
-    /// failure; a 2xx body over `JSON_LIMIT` is refused; any other status is the
-    /// caller's to read.
+    /// failure, and 401 a refused token, which no app owns; a 2xx body over
+    /// `JSON_LIMIT` is refused; any other status is the caller's to read.
     fn get(&mut self, path: &str) -> Result<Got> {
+        let token = self.token()?.map(str::to_owned);
         let url = self.url(path);
-        let response =
-            self.effects
-                .reads
-                .get(&url, self.effects.token.as_deref(), JSON_LIMIT, None)?;
+        let response = self
+            .effects
+            .reads
+            .get(&url, token.as_deref(), JSON_LIMIT, None)
+            .map_err(|_| Hard::code("forge_read_unanswered"))?;
         match response.status {
             200..=299 => {
                 ensure!(
@@ -824,46 +994,34 @@ impl Session {
                 );
                 Ok(Got::Body(response.body))
             }
-            408 | 429 | 500.. => bail!("forge_temporarily_unavailable"),
+            401 if self.applies() => Err(Hard::code("forge_token_refused")),
+            401 => Err(Hard::code("forge_read_token_refused")),
+            408 | 429 | 500.. => Err(Hard::code("forge_temporarily_unavailable")),
             status => Ok(Got::Status(status)),
         }
-    }
-
-    /// Whether a plan may read at all: without a read token it reads nothing.
-    fn readable(&self) -> bool {
-        self.effects.token.is_some()
     }
 
     /// Admit, then send, one write; its reply must be `expected`.
     fn write(&mut self, planned: Planned, expected: u16) -> Result<Vec<u8>> {
         self.admit(&planned)?;
         let token = self
-            .effects
-            .token
-            .clone()
-            .context("the forge bot's token")?;
+            .token()?
+            .map(str::to_owned)
+            .context("forge_credential_unreadable")?;
         let url = self.url(&planned.path);
         let body = planned.body.as_ref().map(serde_json::to_vec).transpose()?;
         let writes = self
             .effects
             .writes
             .as_mut()
-            .context("only an apply writes to the forge")?;
+            .context("forge_write_refused")?;
         let response = writes
             .send(planned.method, &url, &token, body.as_deref(), JSON_LIMIT)
-            .with_context(|| {
-                format!(
-                    "{} {} was not answered; apply again",
-                    planned.method.name(),
-                    planned.path
-                )
-            })?;
+            .map_err(|_| anyhow::anyhow!("forge_write_unanswered"))?;
         ensure!(
             response.status == expected,
-            "forge_write_http_{} for {} {}",
-            response.status,
-            planned.method.name(),
-            planned.path
+            "forge_write_http_{}",
+            response.status
         );
         ensure!(
             response.body.len() as u64 <= JSON_LIMIT,
@@ -875,7 +1033,7 @@ impl Session {
     /// The narrow write capability: only an apply writes, and only these, each
     /// exactly as the desired state derives it. Anything else is refused.
     pub fn admit(&self, planned: &Planned) -> Result<()> {
-        ensure!(self.applies(), "instance plan never writes to the forge");
+        ensure!(self.applies(), "forge_write_refused");
         let request = &self.request;
         let org = request.org.as_str();
         let declared = |name: &str| declared(request, name);
@@ -886,9 +1044,7 @@ impl Session {
                 body.get("name")
                     .and_then(Value::as_str)
                     .is_some_and(|name| declared(name).is_some())
-                    && *body
-                        == json!({"name": body["name"], "private": true, "auto_init": false,
-                            "default_branch": BRANCH})
+                    && *body == create_repository(body["name"].as_str().unwrap_or_default())
             }),
             (Method::Patch, ["repos", owner, name]) if *owner == org => {
                 declared(name).is_some() && body == Some(&json!({"has_actions": true}))
@@ -948,139 +1104,160 @@ impl Session {
             }),
             _ => false,
         };
-        ensure!(
-            admitted,
-            "refused a forge write the desired state does not declare: {} {}",
-            planned.method.name(),
-            planned.path
-        );
+        ensure!(admitted, "forge_write_refused");
         Ok(())
     }
 
-    /// The token must be exactly the forge bot's.
+    /// Run one repository's part of a step for each repository not already
+    /// failed. An app repository's failure is recorded against it, with its
+    /// item, and the step goes on; `<org>/day2-ci`'s, or a `Hard` one, fails
+    /// the step.
+    fn each(
+        &mut self,
+        step: &'static str,
+        kind: &'static str,
+        reconcile: fn(&mut Self, &str) -> Reconciled,
+    ) -> Result<()> {
+        let mut stopping = None;
+        for repository in self.names() {
+            if self.failed.contains(&repository) {
+                self.item(kind, &repository, "skipped", Vec::new());
+                continue;
+            }
+            let before = self.items.len();
+            match reconcile(self, &repository) {
+                Ok((outcome, fields)) => self.item(kind, &repository, outcome, fields),
+                Err(error) => {
+                    if self.items.len() == before {
+                        self.item(kind, &repository, "failed", Vec::new());
+                    }
+                    if repository == self.request.ci_repository || error.is::<Hard>() {
+                        // day2-ci and a refused token stop the step after this repository is reported.
+                        stopping.get_or_insert(error);
+                        if self.applies() {
+                            break;
+                        }
+                        continue;
+                    }
+                    self.failures.push(Failure {
+                        step,
+                        repository: Some(repository.clone()),
+                        error: code(&error),
+                    });
+                    self.failed.insert(repository);
+                }
+            }
+        }
+        stopping.map_or(Ok(()), Err)
+    }
+
+    /// The token must be exactly the forge bot's, and the credential must have
+    /// named day2.json's forge.
     fn identity(&mut self) -> Result<()> {
-        ensure!(
-            self.effects.token.is_some(),
-            "{TOKEN} is not set; only the main-branch apply job holds the forge bot's token"
-        );
+        if self.token()?.is_none() {
+            return Err(Hard::code("forge_credential_unreadable"));
+        }
         let user: User = match self.get("/user")? {
-            Got::Body(body) => day2::json::decode(&body).context("forge_user_invalid")?,
-            Got::Status(401 | 403) => bail!("the forge refused {TOKEN}"),
+            Got::Body(body) => {
+                day2::json::decode(&body).map_err(|_| anyhow::anyhow!("forge_user_invalid"))?
+            }
+            Got::Status(403) => bail!("forge_token_refused"),
             Got::Status(status) => bail!("forge_user_http_{status}"),
         };
         ensure!(
             user.id > 0 && user.login == self.request.bot,
-            "{TOKEN} is not the token of the forge bot {}",
-            self.request.bot
+            "forge_token_not_bot"
         );
         self.identity = Some(user.login);
         Ok(())
     }
 
-    /// Each repository exists exactly under its derived name, private, on
-    /// `main` and not archived or a mirror; apply creates a missing one empty
-    /// and enables Actions. A repository that differs otherwise is refused and
-    /// left for an operator.
-    fn repositories(&mut self) -> Result<()> {
-        let mut refused = Vec::new();
-        for repository in self.names() {
-            if !self.applies() && !self.readable() {
-                self.item("repository", &repository, "unreadable", Vec::new());
-                self.repositories.insert(repository, Seen::Unread);
-                continue;
-            }
-            let found = match self.get(&format!("/repos/{repository}"))? {
-                Got::Body(body) => Some(self.checked_repository(&repository, &body)?),
-                Got::Status(404) => None,
-                Got::Status(401 | 403) if !self.applies() => {
-                    self.item("repository", &repository, "unreadable", Vec::new());
-                    self.repositories.insert(repository, Seen::Unread);
-                    continue;
-                }
-                Got::Status(status @ 301..=308) => {
-                    bail!(
-                        "forge_repository_http_{status}: {repository} was renamed or moved; the forge never follows it"
-                    )
-                }
-                Got::Status(status) => bail!("forge_repository_http_{status} reading {repository}"),
-            };
-            let (seen, outcome, fields) = match found {
-                None if self.applies() => {
-                    let name = repository.rsplit('/').next().unwrap_or_default();
-                    let body = self.write(
-                        Planned {
-                            method: Method::Post,
-                            path: format!("/orgs/{}/repos", self.request.org),
-                            body: Some(json!({"name": name, "private": true, "auto_init": false,
-                                "default_branch": BRANCH})),
-                        },
-                        201,
-                    )?;
-                    let created = self.checked_repository(&repository, &body)?;
-                    ensure!(
-                        created.private && created.default_branch == BRANCH && !created.archived,
-                        "the forge created {repository} other than private on {BRANCH}"
-                    );
-                    let created = self.actions(&repository, created)?;
-                    (Seen::Present(created), "created", Vec::new())
-                }
-                None => (Seen::Missing, "create", Vec::new()),
-                Some(found) => {
-                    let mut wrong = Vec::new();
-                    for (field, ok) in [
-                        ("private", found.private),
-                        ("default_branch", found.default_branch == BRANCH),
-                        ("archived", !found.archived),
-                        ("mirror", !found.mirror),
-                    ] {
-                        if !ok {
-                            wrong.push(field.to_owned());
-                        }
-                    }
-                    if !wrong.is_empty() {
-                        refused.push(repository.clone());
-                        self.item("repository", &repository, "refused", wrong);
-                        self.repositories.insert(repository, Seen::Unread);
-                        continue;
-                    }
-                    if found.has_actions {
-                        (Seen::Present(found), "unchanged", Vec::new())
-                    } else if self.applies() {
-                        let enabled = self.actions(&repository, found)?;
-                        (
-                            Seen::Present(enabled),
-                            "changed",
-                            vec!["has_actions".to_owned()],
-                        )
-                    } else {
-                        (
-                            Seen::Present(found),
-                            "change",
-                            vec!["has_actions".to_owned()],
-                        )
-                    }
-                }
-            };
-            self.item("repository", &repository, outcome, fields);
-            self.repositories.insert(repository, seen);
+    /// The repository exists exactly under its derived name, private, on
+    /// `main` with at least one commit, and not archived or a mirror; apply
+    /// creates a missing one with one initial commit and enables Actions. A
+    /// repository that differs otherwise is refused and left for an operator.
+    fn repository(&mut self, repository: &str) -> Reconciled {
+        if !self.readable() {
+            self.repositories
+                .insert(repository.to_owned(), Seen::Unread);
+            return Ok(("unreadable", Vec::new()));
         }
-        ensure!(
-            refused.is_empty(),
-            "{} must be private, on {BRANCH}, and neither archived nor a mirror; an operator fixes that, never apply",
-            refused.join(", ")
-        );
-        Ok(())
+        let found = match self.get(&format!("/repos/{repository}"))? {
+            Got::Body(body) => Some(self.checked_repository(repository, &body)?),
+            Got::Status(404) if self.applies() => None,
+            // A 404 is a missing repository or a private one the read token cannot see.
+            Got::Status(403 | 404) => {
+                self.repositories
+                    .insert(repository.to_owned(), Seen::Unread);
+                return Ok(("unreadable", Vec::new()));
+            }
+            Got::Status(301..=308) => bail!("forge_repository_moved"),
+            Got::Status(status) => bail!("forge_repository_http_{status}"),
+        };
+        let Some(found) = found else {
+            let name = repository.rsplit('/').next().unwrap_or_default();
+            let body = self.write(
+                Planned {
+                    method: Method::Post,
+                    path: format!("/orgs/{}/repos", self.request.org),
+                    body: Some(create_repository(name)),
+                },
+                201,
+            )?;
+            let created = self.checked_repository(repository, &body)?;
+            ensure!(
+                created.private
+                    && created.default_branch == BRANCH
+                    && !created.archived
+                    && !created.empty,
+                "forge_repository_not_initialized"
+            );
+            let created = self.actions(repository, created)?;
+            self.repositories
+                .insert(repository.to_owned(), Seen::Present(created));
+            return Ok(("created", Vec::new()));
+        };
+        let mut wrong = Vec::new();
+        for (field, conforms) in [
+            ("private", found.private),
+            ("default_branch", found.default_branch == BRANCH),
+            ("archived", !found.archived),
+            ("mirror", !found.mirror),
+            ("empty", !found.empty),
+        ] {
+            if !conforms {
+                wrong.push(field.to_owned());
+            }
+        }
+        if !wrong.is_empty() {
+            self.repositories
+                .insert(repository.to_owned(), Seen::Unread);
+            self.item("repository", repository, "refused", wrong);
+            bail!("forge_repository_refused");
+        }
+        let (repository_seen, outcome, fields) = if found.has_actions {
+            (found, "unchanged", Vec::new())
+        } else if self.applies() {
+            let enabled = self.actions(repository, found)?;
+            (enabled, "changed", vec!["has_actions".to_owned()])
+        } else {
+            (found, "change", vec!["has_actions".to_owned()])
+        };
+        self.repositories
+            .insert(repository.to_owned(), Seen::Present(repository_seen));
+        Ok((outcome, fields))
     }
 
     /// A repository record that is exactly `repository` in the org.
     fn checked_repository(&self, repository: &str, body: &[u8]) -> Result<Repository> {
-        let found: Repository = day2::json::decode(body).context("forge_repository_invalid")?;
+        let found: Repository =
+            day2::json::decode(body).map_err(|_| anyhow::anyhow!("forge_repository_invalid"))?;
         ensure!(
             found.id > 0
                 && found.full_name == repository
                 && found.owner.login == self.request.org
                 && repository.rsplit('/').next() == Some(found.name.as_str()),
-            "forge_repository_mismatch for {repository}"
+            "forge_repository_mismatch"
         );
         Ok(found)
     }
@@ -1099,81 +1276,81 @@ impl Session {
             200,
         )?;
         let enabled = self.checked_repository(repository, &body)?;
-        ensure!(
-            enabled.has_actions,
-            "the forge did not enable Actions on {repository}"
-        );
+        ensure!(enabled.has_actions, "forge_actions_not_enabled");
         Ok(enabled)
     }
 
-    /// Each repository's `main` rule is the canonical one: apply creates a
-    /// missing rule and normalizes every platform-owned field of a drifted one.
-    fn protection(&mut self) -> Result<()> {
-        for repository in self.names() {
-            let canonical = self.request.rule(&repository);
-            match self.repositories.get(&repository).cloned() {
-                Some(Seen::Present(_)) => {}
-                Some(Seen::Missing) => {
-                    self.item("protection", &repository, "create", Vec::new());
-                    continue;
-                }
-                _ => {
-                    self.item("protection", &repository, "unreadable", Vec::new());
-                    continue;
-                }
-            }
-            let current = match self
-                .get(&format!("/repos/{repository}/branch_protections/{BRANCH}"))?
-            {
-                Got::Body(body) => Some(Rule::reported(&body)?),
-                Got::Status(404) => None,
-                Got::Status(401 | 403) if !self.applies() => {
-                    self.item("protection", &repository, "unreadable", Vec::new());
-                    continue;
-                }
-                Got::Status(status) => bail!("forge_protection_http_{status} reading {repository}"),
-            };
-            let (outcome, fields) = match current {
-                Some(current) if current == canonical => ("unchanged", Vec::new()),
-                Some(current) => {
-                    let fields = canonical.differences(&current);
-                    if self.applies() {
-                        let body = self.write(
-                            Planned {
-                                method: Method::Patch,
-                                path: format!("/repos/{repository}/branch_protections/{BRANCH}"),
-                                body: Some(serde_json::to_value(&canonical)?),
-                            },
-                            200,
-                        )?;
-                        ensure!(
-                            Rule::reported(&body)? == canonical,
-                            "the forge did not normalize {repository}'s {BRANCH} rule"
-                        );
-                    }
-                    (self.outcome("change", "changed"), fields)
-                }
-                None => {
-                    if self.applies() {
-                        let body = self.write(
-                            Planned {
-                                method: Method::Post,
-                                path: format!("/repos/{repository}/branch_protections"),
-                                body: Some(create_rule(&canonical)),
-                            },
-                            201,
-                        )?;
-                        ensure!(
-                            Rule::reported(&body)? == canonical,
-                            "the forge created another {BRANCH} rule on {repository}"
-                        );
-                    }
-                    (self.outcome("create", "created"), Vec::new())
-                }
-            };
-            self.item("protection", &repository, outcome, fields);
+    /// The repository's rules, or None when a plan's token cannot list them.
+    fn rules(&mut self, repository: &str) -> Result<Option<Vec<Reported>>> {
+        match self.get(&format!("/repos/{repository}/branch_protections"))? {
+            Got::Body(body) => Ok(Some(Reported::list(&body)?)),
+            Got::Status(403 | 404) if !self.applies() => Ok(None),
+            Got::Status(status) => bail!("forge_protection_http_{status}"),
         }
-        Ok(())
+    }
+
+    /// The repository has exactly one protection rule, `main`, in its canonical
+    /// shape, so no other rule can match `main` ahead of it: apply creates a
+    /// missing rule and normalizes every platform-owned field of a drifted one.
+    /// Any other rule is refused, never deleted or reordered.
+    fn protection(&mut self, repository: &str) -> Reconciled {
+        match self.repositories.get(repository).cloned() {
+            Some(Seen::Present(_)) => {}
+            Some(Seen::Missing) => return Ok(("create", Vec::new())),
+            _ => return Ok(("unreadable", Vec::new())),
+        }
+        let canonical = self.request.rule(repository);
+        let Some(rules) = self.rules(repository)? else {
+            return Ok(("unreadable", Vec::new()));
+        };
+        if rules.iter().any(|reported| reported.name != BRANCH) {
+            self.item(
+                "protection",
+                repository,
+                "refused",
+                vec!["other_rules".to_owned()],
+            );
+            bail!("forge_protection_refused");
+        }
+        let (outcome, fields) = match rules.into_iter().next() {
+            Some(current) if current.rule == canonical => return Ok(("unchanged", Vec::new())),
+            Some(current) => {
+                let fields = canonical.differences(&current.rule);
+                if self.applies() {
+                    self.write(
+                        Planned {
+                            method: Method::Patch,
+                            path: format!("/repos/{repository}/branch_protections/{BRANCH}"),
+                            body: Some(serde_json::to_value(&canonical)?),
+                        },
+                        200,
+                    )?;
+                }
+                (self.outcome("change", "changed"), fields)
+            }
+            None => {
+                if self.applies() {
+                    self.write(
+                        Planned {
+                            method: Method::Post,
+                            path: format!("/repos/{repository}/branch_protections"),
+                            body: Some(create_rule(&canonical)),
+                        },
+                        201,
+                    )?;
+                }
+                (self.outcome("create", "created"), Vec::new())
+            }
+        };
+        if self.applies() {
+            // Exactly the one canonical rule now, and nothing else beside it.
+            let now = self.rules(repository)?.unwrap_or_default();
+            ensure!(
+                now.len() == 1 && now[0].name == BRANCH && now[0].rule == canonical,
+                "forge_protection_not_normalized"
+            );
+        }
+        Ok((outcome, fields))
     }
 
     /// Every repository is in the org team. The team must exist; its units and
@@ -1181,13 +1358,13 @@ impl Session {
     fn team(&mut self) -> Result<()> {
         let team = self.request.team.clone();
         let org = self.request.org.clone();
-        let readable = self.applies() || self.readable();
-        let found = if readable {
+        let found = if self.readable() {
             match self.get(&format!(
                 "/orgs/{org}/teams/search?q={team}&include_desc=false&limit={TEAM_PAGE}"
             ))? {
                 Got::Body(body) => {
-                    let teams: Teams = day2::json::decode(&body).context("forge_teams_invalid")?;
+                    let teams: Teams = day2::json::decode(&body)
+                        .map_err(|_| anyhow::anyhow!("forge_teams_invalid"))?;
                     ensure!(teams.ok, "forge_teams_invalid");
                     let matching: Vec<&Team> = teams
                         .data
@@ -1196,115 +1373,102 @@ impl Session {
                         .collect();
                     match matching.as_slice() {
                         [found] if found.id > 0 => Seen::Present(found.id),
-                        [] if teams.data.len() < TEAM_PAGE => bail!(
-                            "the org team {team} does not exist; create it with read access to code and \
-                             Actions, as the deploy reads need, before apply adds repositories to it"
-                        ),
-                        _ => bail!("forge_teams_ambiguous for {team}"),
+                        [] if teams.data.len() < TEAM_PAGE => bail!("forge_team_missing"),
+                        _ => bail!("forge_teams_ambiguous"),
                     }
                 }
-                Got::Status(401 | 403) if !self.applies() => Seen::Unread,
+                Got::Status(403 | 404) if !self.applies() => Seen::Unread,
                 Got::Status(status) => bail!("forge_teams_http_{status}"),
             }
         } else {
             Seen::Unread
         };
-        let id = match found {
-            Seen::Present(id) => Some(id),
-            _ => None,
-        };
         self.team = found;
-        for repository in self.names() {
-            let Some(id) = id else {
-                self.item("team", &repository, "unreadable", Vec::new());
-                continue;
-            };
-            match self.repositories.get(&repository).cloned() {
-                Some(Seen::Present(_)) => {}
-                Some(Seen::Missing) => {
-                    self.item("team", &repository, "create", Vec::new());
-                    continue;
-                }
-                _ => {
-                    self.item("team", &repository, "unreadable", Vec::new());
-                    continue;
-                }
-            }
-            let name = repository.rsplit('/').next().unwrap_or_default().to_owned();
-            let path = format!("/teams/{id}/repos/{org}/{name}");
-            let member = match self.get(&path)? {
-                Got::Body(body) => {
-                    self.checked_repository(&repository, &body)?;
-                    true
-                }
-                Got::Status(404) => false,
-                Got::Status(401 | 403) if !self.applies() => {
-                    self.item("team", &repository, "unreadable", Vec::new());
-                    continue;
-                }
-                Got::Status(status) => bail!("forge_team_http_{status} reading {repository}"),
-            };
-            let outcome = if member {
-                "unchanged"
-            } else {
-                if self.applies() {
-                    self.write(
-                        Planned {
-                            method: Method::Put,
-                            path: path.clone(),
-                            body: None,
-                        },
-                        204,
-                    )?;
-                    match self.get(&path)? {
-                        Got::Body(body) => {
-                            self.checked_repository(&repository, &body)?;
-                        }
-                        Got::Status(_) => bail!("the forge did not add {repository} to {team}"),
-                    }
-                }
-                self.outcome("create", "created")
-            };
-            self.item("team", &repository, outcome, Vec::new());
+        self.each("team", "team", Self::membership)
+    }
+
+    /// One repository's membership in the team.
+    fn membership(&mut self, repository: &str) -> Reconciled {
+        let Seen::Present(id) = self.team else {
+            return Ok(("unreadable", Vec::new()));
+        };
+        match self.repositories.get(repository).cloned() {
+            Some(Seen::Present(_)) => {}
+            Some(Seen::Missing) => return Ok(("create", Vec::new())),
+            _ => return Ok(("unreadable", Vec::new())),
         }
-        Ok(())
+        let name = repository.rsplit('/').next().unwrap_or_default().to_owned();
+        let path = format!("/teams/{id}/repos/{}/{name}", self.request.org);
+        let member = match self.get(&path)? {
+            Got::Body(body) => {
+                self.checked_repository(repository, &body)?;
+                true
+            }
+            // The repository was readable, so a 404 is a repository outside the team.
+            Got::Status(404) => false,
+            Got::Status(403) if !self.applies() => return Ok(("unreadable", Vec::new())),
+            Got::Status(status) => bail!("forge_team_http_{status}"),
+        };
+        if member {
+            return Ok(("unchanged", Vec::new()));
+        }
+        if self.applies() {
+            self.write(
+                Planned {
+                    method: Method::Put,
+                    path: path.clone(),
+                    body: None,
+                },
+                204,
+            )?;
+            match self.get(&path)? {
+                Got::Body(body) => {
+                    self.checked_repository(repository, &body)?;
+                }
+                Got::Status(_) => bail!("forge_team_not_added"),
+            }
+        }
+        Ok((self.outcome("create", "created"), Vec::new()))
     }
 
     /// The workflow file on `<org>/day2-ci` `main` is exactly the rendered one;
-    /// apply commits it, as the bot, when it differs.
+    /// apply commits it, as the bot, when it differs, and only as the reviewed
+    /// plan rendered it.
     fn workflow(&mut self) -> Result<()> {
         let ci = self.request.ci_repository.clone();
         let Some(workflow) = self.request.workflow.clone() else {
             self.item("workflow", &ci, "unrendered", Vec::new());
             return Ok(());
         };
-        let text = match (&workflow.text, &workflow.error) {
-            (Some(text), _) => text.clone(),
-            (None, error) => bail!(
-                "app CI's workflow could not be rendered: {}",
-                error.as_deref().unwrap_or_default()
-            ),
+        // Why the CLI could not render it is the request's, which the roots session writes beside the receipt.
+        let Some(text) = workflow.text.clone() else {
+            self.item("workflow", &ci, "failed", Vec::new());
+            bail!("forge_workflow_unrendered");
         };
         let rendered = text.as_bytes();
-        let mut report = WorkflowReport {
+        let digest = day2::digest(rendered);
+        self.workflow = Some(WorkflowReport {
             path: workflow.path.clone(),
-            rendered: day2::digest(rendered),
+            rendered: digest.clone(),
             current: None,
-            diff: Vec::new(),
-        };
+        });
+        if self.applies() && self.reviewed.as_deref() != Some(digest.as_str()) {
+            self.item("workflow", &ci, "failed", Vec::new());
+            bail!("forge_workflow_unreviewed");
+        }
         let current = match self.repositories.get(&ci).cloned() {
-            Some(Seen::Present(repository)) if repository.empty => Seen::Missing,
             Some(Seen::Present(_)) => self.current_file(&ci, &workflow.path)?,
             Some(Seen::Missing) => Seen::Missing,
             _ => Seen::Unread,
         };
         if let Seen::Present((_, bytes)) = &current {
-            report.current = Some(day2::digest(bytes));
+            if let Some(report) = self.workflow.as_mut() {
+                report.current = Some(day2::digest(bytes));
+            }
             if bytes.as_slice() != rendered {
-                report.diff = diff(&workflow.path, &String::from_utf8_lossy(bytes), &text);
+                self.diff = diff(&workflow.path, &String::from_utf8_lossy(bytes), &text);
             }
         }
-        self.workflow = Some(report);
         let (outcome, sha) = match current {
             Seen::Unread => {
                 self.item("workflow", &ci, "unreadable", Vec::new());
@@ -1340,7 +1504,8 @@ impl Session {
                 },
                 expected,
             )?;
-            let reply: FileResponse = day2::json::decode(&reply).context("forge_file_invalid")?;
+            let reply: FileResponse =
+                day2::json::decode(&reply).map_err(|_| anyhow::anyhow!("forge_file_invalid"))?;
             ensure!(
                 reply.content.path == workflow.path && instance_source::commit(&reply.commit.sha),
                 "forge_file_invalid"
@@ -1348,7 +1513,7 @@ impl Session {
             // The commit is on main only if the file now reads back as rendered.
             match self.current_file(&ci, &workflow.path)? {
                 Seen::Present((_, bytes)) if bytes.as_slice() == rendered => {}
-                _ => bail!("{} on {ci} does not read back as rendered", workflow.path),
+                _ => bail!("forge_workflow_not_committed"),
             }
             commit = Some(reply.commit.sha);
         }
@@ -1364,29 +1529,27 @@ impl Session {
 
     /// The workflow file on main: its blob SHA and bytes, Missing when absent.
     fn current_file(&mut self, ci: &str, path: &str) -> Result<Seen<(String, Vec<u8>)>> {
-        if !self.applies() && !self.readable() {
+        if !self.readable() {
             return Ok(Seen::Unread);
         }
         let contents: Contents =
             match self.get(&format!("/repos/{ci}/contents/{path}?ref={BRANCH}"))? {
-                Got::Body(body) => day2::json::decode(&body).context("forge_contents_invalid")?,
+                Got::Body(body) => day2::json::decode(&body)
+                    .map_err(|_| anyhow::anyhow!("forge_contents_invalid"))?,
                 Got::Status(404) => return Ok(Seen::Missing),
-                Got::Status(401 | 403) if !self.applies() => return Ok(Seen::Unread),
-                Got::Status(status) => bail!("forge_contents_http_{status} reading {path} on {ci}"),
+                Got::Status(403) if !self.applies() => return Ok(Seen::Unread),
+                Got::Status(status) => bail!("forge_contents_http_{status}"),
             };
         ensure!(
             contents.kind == "file"
                 && contents.path == path
                 && instance_source::commit(&contents.sha)
                 && contents.encoding.as_deref() == Some("base64"),
-            "{path} on {ci} is not a regular file"
+            "forge_contents_not_file"
         );
         let bytes = unbase64(contents.content.as_deref().unwrap_or_default())
-            .context("forge_contents_invalid")?;
-        ensure!(
-            bytes.len() <= WORKFLOW_LIMIT,
-            "{path} on {ci} exceeds 256 KiB"
-        );
+            .map_err(|_| anyhow::anyhow!("forge_contents_invalid"))?;
+        ensure!(bytes.len() <= WORKFLOW_LIMIT, "forge_contents_too_large");
         Ok(Seen::Present((contents.sha, bytes)))
     }
 
@@ -1401,12 +1564,12 @@ impl Session {
             return Ok(());
         };
         let target = format!("{ci} {}", workflow.id);
-        if !self.applies() && !self.readable() {
-            self.item("registration", &ci, "unreadable", Vec::new());
-            self.item("required", &target, "unreadable", Vec::new());
-            return Ok(());
-        }
-        let Some(source) = self.sources()? else {
+        let source = if self.readable() {
+            self.sources()?
+        } else {
+            None
+        };
+        let Some(source) = source else {
             self.item("registration", &ci, "unreadable", Vec::new());
             self.item("required", &target, "unreadable", Vec::new());
             return Ok(());
@@ -1472,7 +1635,7 @@ impl Session {
                         && found.patterns == workflow.patterns
                         && found.exists
                 })),
-                "the forge does not report {target} as required with the derived patterns"
+                "forge_registration_not_set"
             );
         }
         self.item("required", &target, outcome, fields);
@@ -1487,10 +1650,9 @@ impl Session {
             "/orgs/{}/actions/scoped-workflows",
             self.request.org
         ))? {
-            Got::Body(body) => {
-                day2::json::decode(&body).context("forge_scoped_workflows_invalid")?
-            }
-            Got::Status(401 | 403 | 404) if !self.applies() => return Ok(None),
+            Got::Body(body) => day2::json::decode(&body)
+                .map_err(|_| anyhow::anyhow!("forge_scoped_workflows_invalid"))?,
+            Got::Status(403 | 404) if !self.applies() => return Ok(None),
             Got::Status(status) => bail!("forge_scoped_workflows_http_{status}"),
         };
         let mut seen = BTreeSet::new();
@@ -1515,6 +1677,13 @@ fn declared<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
         .repositories()
         .into_iter()
         .find(|repository| repository.strip_prefix(&format!("{}/", request.org)) == Some(name))
+}
+
+/// A new repository's body: private, on `main`, with one initial commit (Gitea's
+/// default README), so `main` exists before its rule blocks direct pushes and an
+/// app's first change is a gated pull request.
+fn create_repository(name: &str) -> Value {
+    json!({"name": name, "private": true, "auto_init": true, "default_branch": BRANCH})
 }
 
 /// A new rule's body: the canonical fields and its name.

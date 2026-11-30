@@ -317,11 +317,34 @@ failed_roots = |receipt| {
 	# A forge step that failed comes first: an apply then runs no root.
 	match receipt.forge {
 		Ok(forge) if !forge.ok => {
-			steps = Str.join_with(forge.failures.map(|failure| "${failure.step} (${failure.error})"), ", ")
+			steps = Str.join_with(forge.failures.map(|failure| forge_failure(failure)), ", ")
 			"the forge step failed at ${steps}; ${roots}"
 		}
 		_ => roots
 	}
+}
+
+## One forge failure: its step, the app repository it is scoped to, and its fixed code.
+forge_failure : { step : Str, repository : Try(Str, [Null]), error : Str } -> Str
+forge_failure = |failure| match failure.repository {
+	Ok(repository) => "${failure.step} for ${repository} (${failure.error})"
+	Err(Null) => "${failure.step} (${failure.error})"
+}
+
+## What a forge failure's code asks of an operator, for the codes that need one.
+forge_remedy : Str -> Try(Str, [Null])
+forge_remedy = |error| match error {
+	"forge_credential_unreadable" => Ok("the apply identity could not read the forge bot's secret")
+	"forge_credential_invalid" => Ok("the forge bot's secret must be exactly {\"server\": ..., \"token\": ...}")
+	"forge_credential_server_mismatch" => Ok("the forge bot's secret names another forge than day2.json's forge.server")
+	"forge_token_not_bot" | "forge_token_refused" => Ok("the forge bot's secret does not hold the bot's valid token")
+	"forge_read_token_refused" => Ok("the forge refused the read token (AUTODEPLOY_SOURCE_TOKEN, else GITEA_TOKEN)")
+	"forge_team_missing" => Ok("create the org team with read access to code and Actions; apply never creates it")
+	"forge_repository_refused" => Ok("an operator fixes the repository; apply never changes it")
+	"forge_protection_refused" => Ok("an operator removes the repository's other protection rules; apply never does")
+	"forge_workflow_unreviewed" => Ok("the rendered workflow differs from the reviewed plan's; plan and review again")
+	"forge_workflow_unrendered" => Ok("the CLI could not render app CI's workflow; see forge-workflow.error")
+	_ => Err(Null)
 }
 
 ## One forge subject's outcome in words.
@@ -330,11 +353,14 @@ forge_outcome = |item, team| {
 	fields = Str.join_with(item.fields, ", ")
 	match (item.kind, item.outcome) {
 		(_, "unchanged") => "unchanged"
-		(_, "unreadable") => "not readable with the plan's token; instance apply reconciles it"
+		(_, "unreadable") => "missing or not readable with the plan's token; instance apply reconciles it"
 		(_, "unrendered") => "not rendered: app CI needs day2.json's forge.oidc"
+		(_, "failed") => "failed; see the failures below"
+		(_, "skipped") => "not reconciled: an earlier step failed for this repository"
 		("repository", "refused") => "refused: ${fields} differ; an operator fixes it, never apply"
-		("repository", "create") => "missing; apply creates it empty, private, on main, with Actions"
-		("repository", "created") => "created empty, private, on main, with Actions"
+		("protection", "refused") => "refused: another protection rule than main exists; an operator removes it"
+		("repository", "create") => "missing; apply creates it private, on main, with Actions"
+		("repository", "created") => "created private, with one initial commit on main, with Actions"
 		("protection", "create") => "no main rule; apply creates the canonical rule"
 		("protection", "created") => "created the canonical main rule"
 		("team", "create") => "not in ${team}; apply adds it"
@@ -378,12 +404,21 @@ forge_lines = |receipt, names| match receipt.forge {
 				}"
 			},
 		)
-		failures = forge.failures.map(|failure| "  FAILED  ${Output.safe(failure.step)}: ${Output.safe(failure.error)}")
+		failures = forge.failures.map(
+			|failure| {
+				remedy = match forge_remedy(failure.error) {
+					Ok(text) => ": ${text}"
+					Err(Null) => ""
+				}
+				"  FAILED  ${Output.safe(forge_failure(failure))}${Output.safe(remedy)}"
+			},
+		)
 		diff = match forge.workflow {
-			Ok(workflow) if !workflow
-				.diff
-				.is_empty() => [""].concat(workflow.diff.map(|line| "    ${Output.safe(line)}"))
-			_ => []
+			Ok(workflow) => match workflow.diff {
+				Ok(file) => ["  workflow diff in ${Output.safe(file)}"]
+				Err(Null) => []
+			}
+			Err(Null) => []
 		}
 		[
 			"",
@@ -1280,6 +1315,7 @@ checked_json = |request, path, spec| {
 			required_check: names.required_check,
 			forge_bot: names.forge_bot,
 			source_team: names.source_team,
+			forge_token_secret: names.forge_token_secret,
 			ci_workload_identity: names.ci_workload_identity,
 			artifact_registry: names.artifact_registry,
 			sdk_registry: names.sdk_registry,
@@ -1416,6 +1452,7 @@ checked_text = |request, path, spec| {
 			row("Required app check", names.required_check),
 			row("Forge bot", names.forge_bot),
 			row("Source team", names.source_team),
+			row("Forge token secret", "${names.forge_token_secret} in ${names.gcp_project}, read only by apply"),
 			row(
 				"CI identity",
 				"pool ${
@@ -1773,8 +1810,7 @@ planned_receipt =
 	\\{"kind":"protection","target":"tools/day2-ci","outcome":"unreadable","fields":[],"commit":null},
 	\\{"kind":"workflow","target":"tools/day2-ci","outcome":"change","fields":[],"commit":null}],
 	\\"workflow":{"path":".gitea/scoped_workflows/verification.yml","rendered":"sha256:r","current":"sha256:c",
-	\\"diff":["--- a/.gitea/scoped_workflows/verification.yml","+++ b/.gitea/scoped_workflows/verification.yml",
-	\\"@@ -1,1 +1,1 @@","-name: old","+name: day2"]}},
+	\\"diff":"/o/forge-workflow.diff"}},
 	\\"roots":[{"label":"project","stack":"project","backend":{"bucket":"b","prefix":"foundation"},"new_root":false,
 	\\"inputs":{"path":"gcp/config/project.tfvars","digest":"sha256:i"},"variables":"sha256:v","status":"failed_plan","review":"",
 	\\"changes":[],"plan_digest":"","show_digest":"","logs":"/o/project","release":null,"target":null},
@@ -1845,9 +1881,9 @@ expect match (
 		body = Output.new(Output.Outcome.Ran(request, path, spec, receipt)).body()
 		body.contains("FORGE  /  tools on https://git.example.com, read-only, with the read token")
 			and body.contains("repository tools/go")
-				and body.contains("missing; apply creates it empty, private, on main, with Actions")
-					and body.contains("not readable with the plan's token; instance apply reconciles it")
-						and body.contains("    -name: old\n    +name: day2")
+				and body.contains("missing; apply creates it private, on main, with Actions")
+					and body.contains("missing or not readable with the plan's token; instance apply reconciles it")
+						and body.contains("workflow diff in /o/forge-workflow.diff")
 	}
 	_ => Bool.False
 }
@@ -1862,7 +1898,7 @@ expect match (
 			.replace_first("\"ok\":true,\"token\":\"read\"", "\"ok\":false,\"token\":\"bot\"")
 			.replace_first(
 				"\"failures\":[]",
-				"\"failures\":[{\"step\":\"identity\",\"error\":\"DAY2_FORGE_TOKEN is not set\"}]",
+				"\"failures\":[{\"step\":\"identity\",\"repository\":null,\"error\":\"forge_credential_unreadable\"}]",
 			)
 			.replace_first("\"status\":\"refused_destroy\"", "\"status\":\"skipped\"")
 			.replace_first("\"status\":\"no_changes\"", "\"status\":\"skipped\""),
@@ -1875,7 +1911,7 @@ expect match (
 			== 6
 			and response
 				.body()
-				.contains("the forge step failed at identity (DAY2_FORGE_TOKEN is not set); 0 of 2 roots failed")
+				.contains("the forge step failed at identity (forge_credential_unreadable); 0 of 2 roots failed")
 	}
 	_ => Bool.False
 }

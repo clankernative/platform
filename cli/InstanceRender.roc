@@ -310,6 +310,7 @@ InstanceRender :: [].{
 		org : Str,
 		bot : Str,
 		team : Str,
+		secret : Str,
 		ci_repository : Str,
 		app_repositories : List(Str),
 		workflow : Try(
@@ -324,6 +325,7 @@ InstanceRender :: [].{
 		org: names.forge_org,
 		bot: names.forge_bot,
 		team: names.source_team,
+		secret: names.forge_token_secret,
 		ci_repository: names.ci_repository,
 		app_repositories: names.apps.map(|bound| bound.repository),
 		workflow: workflow.map_ok(
@@ -379,21 +381,27 @@ InstanceRender :: [].{
 
 	## One forge subject, as the forge step reports it: what (`repository`, `protection`, `team`, `workflow`,
 	## `registration` or `required`), which repository, the outcome (a plan's `unchanged`, `create`, `change`,
-	## `unreadable` or `refused`; an apply's `unchanged`, `created`, `changed` or `refused`; `unrendered` without
-	## forge.oidc), the platform-owned fields that differ or changed, and the workflow commit an apply made.
+	## `unreadable` or `refused`; an apply's `unchanged`, `created`, `changed` or `refused`; `failed` when this
+	## repository's step failed and `skipped` after it did; `unrendered` without forge.oidc), the platform-owned fields
+	## that differ or changed, and the workflow commit an apply made.
 	ForgeItem : { kind : Str, target : Str, outcome : Str, fields : List(Str), commit : Try(Str, [Null]) }
 
 	## The forge step's report: its mode, whether it reconciled (an apply) or read (a plan) without a failure, the
-	## token it used (`read`, `none` or the `bot`'s), the bot identity an apply verified, each failed step, every
-	## subject, and the workflow file's rendered and current digests with their diff.
+	## token it used (`read`, `none` or the `bot`'s), the bot identity an apply verified, each failure (a fixed code,
+	## and the app repository it is scoped to, or none when it stopped an apply), every subject, and the workflow
+	## file's rendered and current digests with where its diff was written. The diff holds forge content, so it is
+	## never in the receipt.
 	ForgeReceipt : {
 		mode : Str,
 		ok : Bool,
 		token : Str,
 		identity : Try(Str, [Null]),
-		failures : List({ step : Str, error : Str }),
+		failures : List({ step : Str, repository : Try(Str, [Null]), error : Str }),
 		items : List(ForgeItem),
-		workflow : Try({ path : Str, rendered : Str, current : Try(Str, [Null]), diff : List(Str) }, [Null]),
+		workflow : Try(
+			{ path : Str, rendered : Str, current : Try(Str, [Null]), diff : Try(Str, [Null]) },
+			[Null],
+		),
 	}
 
 	## What the host reports after a run: its mode, the exact stacks and engine, the forge step's report (none for a
@@ -725,7 +733,7 @@ receipt_sample = |status, ok|
 forge_sample : Str, Bool -> Str
 forge_sample = |mode, ok| {
 	failures =
-		if ok "[]" else "[{\"step\":\"team\",\"error\":\"the org team day2-application-sources does not exist\"}]"
+		if ok "[]" else "[{\"step\":\"team\",\"repository\":null,\"error\":\"forge_team_missing\"}]"
 	\\{"mode":"MODE","ok":OK,"token":"read","identity":null,"failures":FAILURES,
 	\\"items":[{"kind":"repository","target":"tools/go","outcome":"unchanged","fields":[],"commit":null}],
 	\\"workflow":null}
@@ -891,6 +899,7 @@ expect match InstanceSpec.from_json(sample) {
 				org: "tools",
 				bot: "day2-instance",
 				team: "day2-application-sources",
+				secret: "day2-forge-token",
 				ci_repository: "tools/day2-ci",
 				app_repositories: ["tools/go", "tools/home"],
 				workflow: Ok({
