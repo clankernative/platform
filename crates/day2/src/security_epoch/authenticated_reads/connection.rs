@@ -2917,21 +2917,24 @@ mod tests {
     }
 
     fn retained_refusal_shape(source: &str) -> bool {
-        let body=parsed_completed_body(source,"CounterConnectionSlot","refuse");
-        same_completed_body(&body,r#"{
+        let body = parsed_completed_body(source, "CounterConnectionSlot", "refuse");
+        same_completed_body(
+            &body,
+            r#"{
             match &mut self.state {
                 CounterConnectionState::Admitted(connection) => connection.valid.set(false),
                 CounterConnectionState::Vacant | CounterConnectionState::Refused => {self.state=CounterConnectionState::Refused;}
             }
-        }"#)
+        }"#,
+        )
     }
 
     #[test]
     fn actual_counter_refusal_retains_admitted_transport_and_credential_owners() {
-        let source=include_str!("connection.rs");
+        let source = include_str!("connection.rs");
         assert!(retained_refusal_shape(source));
-        let body=completed_body("CounterConnectionSlot","refuse");
-        let expected=r#"{
+        let body = completed_body("CounterConnectionSlot", "refuse");
+        let expected = r#"{
             match &mut self.state {
                 CounterConnectionState::Admitted(connection) => connection.valid.set(false),
                 CounterConnectionState::Vacant | CounterConnectionState::Refused => {self.state=CounterConnectionState::Refused;}
