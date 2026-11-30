@@ -168,8 +168,8 @@ fn actual_foreign_packet(original: &mut NativeAcquisition) -> (ChildGuard, Recei
     )
     .unwrap();
     let mut bytes = [0; 1];
-    let packet = net::recv_pidfd_packet(&receiver, &mut [std::io::IoSliceMut::new(&mut bytes)])
-        .unwrap();
+    let packet =
+        net::recv_pidfd_packet(&receiver, &mut [std::io::IoSliceMut::new(&mut bytes)]).unwrap();
     (child, packet)
 }
 
