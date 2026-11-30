@@ -131,7 +131,8 @@ impl ScheduledBackupOfferLoan<'_> {
     ) -> anyhow::Result<crate::security_epoch::scheduled_backup::requester::SubmitOfferData> {
         #[cfg(target_os = "linux")]
         {
-            self.pending.prepare_controller_offer_data(stage, self.original)
+            self.pending
+                .prepare_controller_offer_data(stage, self.original)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -180,7 +181,9 @@ impl ScheduledBackupOfferLoan<'_> {
 const _: () = {
     macro_rules! assert_not_impl {
         ($trait:path) => {{
-            trait Ambiguous<A> { fn check() {} }
+            trait Ambiguous<A> {
+                fn check() {}
+            }
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $trait> Ambiguous<u8> for T {}
             let _ = <ScheduledBackupOfferLoan<'static> as Ambiguous<_>>::check;

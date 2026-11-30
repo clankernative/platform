@@ -1,8 +1,8 @@
 //! Purpose-closed statements from the actual retained key and ORIGINAL stage.
 //! Parsed DATA cannot replace a stage clock, process handle or key owner.
 
-use super::EnrolledStorageStage;
 use super::super::ScheduledBackupOfferLoan;
+use super::EnrolledStorageStage;
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
     NativeRole,
@@ -44,29 +44,29 @@ impl EnrolledStorageStage<'_, '_> {
                 use super::super::protocol::backup_handoff::{
                     CONTROLLER_OFFER_PURPOSE, ControllerOfferData, SignedControllerOfferData,
                 };
-            let data = ControllerOfferData {
-                offer,
-                certificate: self.stage.owner.certificate.clone(),
-                controller_admission: self.stage.owner.admission.clone(),
-            };
-            ensure!(
-                data.certificate == identity.certificate
-                    && data.controller_admission.data.public_key == identity.public_key
-                    && data.controller_admission.data.process == identity.controller
-                    && data.offer.issuer == data.certificate.digest()?
-                    && data.offer.controller
-                        == Digest::of(&(
-                            "day2-scheduled-backup-controller-v1",
-                            &identity.public_key,
-                            &identity.controller,
-                        ))?,
-                "backup_offer_signer_changed"
-            );
-            let signature = self.stage.owner.key.sign(CONTROLLER_OFFER_PURPOSE, &data)?;
-            offer_loan.retain_data(
-                SignedControllerOfferData { data, signature },
-                &self.stage.owner.policy,
-            )
+                let data = ControllerOfferData {
+                    offer,
+                    certificate: self.stage.owner.certificate.clone(),
+                    controller_admission: self.stage.owner.admission.clone(),
+                };
+                ensure!(
+                    data.certificate == identity.certificate
+                        && data.controller_admission.data.public_key == identity.public_key
+                        && data.controller_admission.data.process == identity.controller
+                        && data.offer.issuer == data.certificate.digest()?
+                        && data.offer.controller
+                            == Digest::of(&(
+                                "day2-scheduled-backup-controller-v1",
+                                &identity.public_key,
+                                &identity.controller,
+                            ))?,
+                    "backup_offer_signer_changed"
+                );
+                let signature = self.stage.owner.key.sign(CONTROLLER_OFFER_PURPOSE, &data)?;
+                offer_loan.retain_data(
+                    SignedControllerOfferData { data, signature },
+                    &self.stage.owner.policy,
+                )
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -76,9 +76,8 @@ impl EnrolledStorageStage<'_, '_> {
         }));
         // The actual sender post is independent even if signing errors or
         // unwinds before the value retainer runs. Preserve the first primary.
-        let actor_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            offer_loan.post_actor()
-        }));
+        let actor_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| offer_loan.post_actor()));
         let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check_storage_acquisition(offer_loan.original)
         }));
