@@ -1121,12 +1121,15 @@ mod tests {
             return false;
         }
         let actual = found[0];
+        let signature: syn::Signature = syn::parse_quote!(fn retire_backup_app_native<'retired>(
+            &'retired mut self
+        ) -> Result<RetiredBackupAppNative<'retired, 'role>>);
         let expected: syn::Block = syn::parse_quote!({
             let mut retired = RetiredBackupAppNative {
                 stage: self,
                 original: None,
             };
-            let stage = &mut retired.stage;
+            let stage = &mut *retired.stage;
             stage.require_current_role()?;
             ensure!(
                 stage.owner.role == NativeRole::AppHost,
@@ -1144,7 +1147,8 @@ mod tests {
                 Ok(retired)
             }
         });
-        retirement_layout(&actual.block) == retirement_layout(&expected)
+        retirement_layout(&actual.sig) == retirement_layout(&signature)
+            && retirement_layout(&actual.block) == retirement_layout(&expected)
     }
 
     #[test]
