@@ -1675,7 +1675,7 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
 
 #[test]
 fn actual_offer_loan_retains_only_same_pending_and_original_with_no_parts_factory_or_getter() {
-    use syn::visit_mut::VisitMut;
+    use syn::visit::Visit;
     fn loan_method<'a>(file: &'a mut syn::File, name: &str) -> &'a mut syn::ImplItemFn {
         let methods = file.items.iter_mut().filter_map(|item| match item {
             syn::Item::Impl(item) if item.self_ty.to_token_stream().to_string() == "ScheduledBackupOfferLoan < '_ >" => Some(item),
@@ -1686,29 +1686,21 @@ fn actual_offer_loan_retains_only_same_pending_and_original_with_no_parts_factor
         assert_eq!(methods.len(), 1);
         methods.into_iter().next().unwrap()
     }
-    struct CallCut { receiver: String, method: &'static str, count: usize }
-    impl VisitMut for CallCut {
-        fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
-            if matches!(expr, syn::Expr::MethodCall(call) if call.method == self.method
-                && call.receiver.to_token_stream().to_string() == self.receiver)
-            {
-                self.count += 1;
-                *expr = syn::parse_quote!(unrelated());
-            } else { syn::visit_mut::visit_expr_mut(self, expr); }
+    struct Calls { receiver: String, method: &'static str, found: Vec<syn::ExprMethodCall> }
+    impl<'ast> Visit<'ast> for Calls {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if call.method == self.method && call.receiver.to_token_stream().to_string() == self.receiver {
+                self.found.push(call.clone());
+            }
+            syn::visit::visit_expr_method_call(self, call);
         }
     }
-    struct LiteralCut { member: &'static str, count: usize }
-    impl VisitMut for LiteralCut {
-        fn visit_expr_struct_mut(&mut self, value: &mut syn::ExprStruct) {
-            if value.path.segments.last().is_some_and(|p| p.ident == "ScheduledBackupOfferLoan") {
-                for field in &mut value.fields {
-                    if matches!(&field.member, syn::Member::Named(n) if n == self.member) {
-                        self.count += 1;
-                        field.expr = syn::parse_quote!(&mut unrelated_owner);
-                    }
-                }
-            }
-            syn::visit_mut::visit_expr_struct_mut(self, value);
+    #[derive(Default)]
+    struct Literals(Vec<syn::ExprStruct>);
+    impl<'ast> Visit<'ast> for Literals {
+        fn visit_expr_struct(&mut self, value: &'ast syn::ExprStruct) {
+            if value.path.segments.last().is_some_and(|p| p.ident == "ScheduledBackupOfferLoan") { self.0.push(value.clone()); }
+            syn::visit::visit_expr_struct(self, value);
         }
     }
     let common = include_str!("scheduled_backup_action.rs");
@@ -1737,14 +1729,27 @@ fn actual_offer_loan_retains_only_same_pending_and_original_with_no_parts_factor
                     ("refuse", "self.original", "refuse"),
                 ][cut - 2];
                 let receiver: syn::Expr = syn::parse_str(receiver).unwrap();
-                let mut mutation = CallCut { receiver: receiver.to_token_stream().to_string(), method: target, count: 0 };
-                mutation.visit_block_mut(&mut loan_method(&mut action, method).block);
-                assert_eq!(mutation.count, 1, "actual delegate {method}");
+                let actual = loan_method(&mut action, method);
+                let mut calls = Calls { receiver: receiver.to_token_stream().to_string(), method: target, found: Vec::new() };
+                calls.visit_block(&actual.block);
+                let [call] = calls.found.as_slice() else { panic!("unique actual delegate {method}"); };
+                let body = actual.block.to_token_stream().to_string();
+                let target = call.to_token_stream().to_string();
+                assert_eq!(body.matches(&target).count(), 1);
+                actual.block = syn::parse_str(&body.replacen(&target, "unrelated()", 1)).unwrap();
             }
             8 | 9 => {
-                let mut mutation = LiteralCut { member: if cut == 8 { "pending" } else { "original" }, count: 0 };
-                mutation.visit_file_mut(&mut action);
-                assert_eq!(mutation.count, 1, "actual literal member");
+                let mut found = Literals::default(); found.visit_file(&action);
+                let [literal] = found.0.as_slice() else { panic!("unique actual loan constructor"); };
+                let target = literal.to_token_stream().to_string();
+                let mut changed = literal.clone();
+                let member = if cut == 8 { "pending" } else { "original" };
+                let fields = changed.fields.iter_mut().filter(|f| matches!(&f.member, syn::Member::Named(n) if n == member)).collect::<Vec<_>>();
+                assert_eq!(fields.len(), 1);
+                fields.into_iter().next().unwrap().expr = syn::parse_quote!(&mut unrelated_owner);
+                let whole = action.to_token_stream().to_string();
+                assert_eq!(whole.matches(&target).count(), 1);
+                action = syn::parse_str(&whole.replacen(&target, &changed.to_token_stream().to_string(), 1)).unwrap();
             }
             10 | 11 => {
                 let signer = owner.items.iter_mut().filter_map(|item| match item {
