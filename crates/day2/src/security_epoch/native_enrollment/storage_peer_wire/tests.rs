@@ -4862,7 +4862,7 @@ fn source_terminal_ack_binds_the_exact_stopped_body_and_complete_exchange() -> a
     let stopped = Body::BackupSourceStopped {
         exchange: exchange.digest()?, transfer: Digest::new(b"complete frozen transfer DATA"),
     };
-    let stop = signed(&controller, &key, stopped.clone());
+    let stop = signed(&controller, &key, stopped);
     let stop = decode(&serde_json::to_vec(&stop)?)?;
     stop.verify(&controller)?;
     stop.body.require_backup_source_stopped(&exchange)?;
