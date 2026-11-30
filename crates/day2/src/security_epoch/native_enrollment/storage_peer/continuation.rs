@@ -4615,7 +4615,7 @@ mod backup_disposal_receiver_controls {
                     "delivered . begin (Direction :: Send , Self :: observation (acquisition)",
                     "delivered . delivered (frame , Self :: observation (acquisition)",
                     "self . check_storage_open (stage , acquisition)",
-                    "Ok (super :: FrozenBackupAppDisposedPacket {",
+                    "Ok (FrozenBackupAppDisposedPacket {",
                     "socket : Rc :: clone (& self . socket)",
                     "refused : Rc :: clone (& self . refused)",
                     "bytes",
