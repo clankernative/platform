@@ -49,7 +49,6 @@ pub(in crate::security_epoch) struct SourceCloseSigningLoan<'closed> {
     content: &'closed mut Option<SnapshotContent>,
 }
 
-
 impl SourceCloseSigningState {
     pub(in crate::security_epoch) fn bind_actual(
         &mut self,
@@ -4379,7 +4378,9 @@ mod source_close_controls {
                     && attribute.parse_args::<syn::Path>().is_ok_and(|path| path.is_ident("test"))
             }))
         });
-        assert_eq!(prefix.to_token_stream().to_string(), whole.to_token_stream().to_string());
+        assert_eq!(
+            prefix.to_token_stream().to_string(),
+            whole.to_token_stream().to_string()
+        );
     }
-
 }
