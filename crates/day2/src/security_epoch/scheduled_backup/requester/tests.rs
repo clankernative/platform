@@ -391,10 +391,20 @@ fn hello_is_strict_canonical_bounded_data_and_offer_keeps_its_connection_binding
     offer.require_connection_data(17)?;
     assert!(offer.require_connection_data(18).is_err());
     assert!(offer.require_connection_data(0).is_err());
-    assert!(SubmitOfferData::new_data(
-        offer.controller.clone(), offer.issuer.clone(), offer.job.clone(), 0,
-        (offer.requester_nonce.clone(), offer.controller_nonce.clone()), offer.original.clone(),
-    ).is_err());
+    assert!(
+        SubmitOfferData::new_data(
+            offer.controller.clone(),
+            offer.issuer.clone(),
+            offer.job.clone(),
+            0,
+            (
+                offer.requester_nonce.clone(),
+                offer.controller_nonce.clone()
+            ),
+            offer.original.clone(),
+        )
+        .is_err()
+    );
     let hello = encode_hello_data(offer.requester_nonce.clone())?;
     assert_eq!(decode_hello_data(&hello)?, offer.requester_nonce);
     assert!(hello.len() < MAX_HELLO_BYTES);
@@ -404,19 +414,37 @@ fn hello_is_strict_canonical_bounded_data_and_offer_keeps_its_connection_binding
         json!({"type":"hello_backup_v1"}),
         json!({"type":"hello_backup_v1","requester_nonce":null}),
         json!({"type":"hello_backup_v1","requester_nonce":offer.requester_nonce,"offer":offer}),
-        json!([]), Value::Null,
-    ] { assert!(decode_hello_data(&serde_json::to_vec(&value)?).is_err()); }
+        json!([]),
+        Value::Null,
+    ] {
+        assert!(decode_hello_data(&serde_json::to_vec(&value)?).is_err());
+    }
     let text = String::from_utf8(hello.clone())?;
     assert_eq!(text.matches("\"requester_nonce\":").count(), 1);
-    assert!(decode_hello_data(text.replacen(
-        "\"requester_nonce\":", "\"requester_nonce\":null,\"requester_nonce\":", 1,
-    ).as_bytes()).is_err());
+    assert!(
+        decode_hello_data(
+            text.replacen(
+                "\"requester_nonce\":",
+                "\"requester_nonce\":null,\"requester_nonce\":",
+                1,
+            )
+            .as_bytes()
+        )
+        .is_err()
+    );
     let mut oversized = hello.clone();
     oversized.resize(MAX_HELLO_BYTES + 1, b' ');
     let _: Value = serde_json::from_slice(&oversized)?;
-    assert_eq!(decode_hello_data(&oversized).unwrap_err().to_string(), "backup_hello_bound");
-    let mut trailing = hello.clone(); trailing.push(b'\n');
-    assert_eq!(decode_hello_data(&trailing).unwrap_err().to_string(), "backup_hello_noncanonical");
+    assert_eq!(
+        decode_hello_data(&oversized).unwrap_err().to_string(),
+        "backup_hello_bound"
+    );
+    let mut trailing = hello.clone();
+    trailing.push(b'\n');
+    assert_eq!(
+        decode_hello_data(&trailing).unwrap_err().to_string(),
+        "backup_hello_noncanonical"
+    );
     let unsigned = serde_json::to_vec(&json!({"type":"offer_backup_v1","offer":offer}))?;
     assert!(decode_hello_data(&unsigned).is_err());
     Ok(())

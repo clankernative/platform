@@ -195,9 +195,20 @@ fn controller_offer_codec_requires_its_exact_closed_map_and_complete_lineage() -
         removed["data"].as_object_mut().unwrap().remove(field);
         assert!(decode_controller_offer_data(&serde_json::to_vec(&removed)?).is_err());
     }
-    for field in ["controller", "issuer", "job", "connection", "requester_nonce", "controller_nonce", "original"] {
+    for field in [
+        "controller",
+        "issuer",
+        "job",
+        "connection",
+        "requester_nonce",
+        "controller_nonce",
+        "original",
+    ] {
         let mut removed = value.clone();
-        removed["data"]["offer"].as_object_mut().unwrap().remove(field);
+        removed["data"]["offer"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
         assert!(decode_controller_offer_data(&serde_json::to_vec(&removed)?).is_err());
         let mut null = value.clone();
         null["data"]["offer"][field] = Value::Null;
@@ -251,17 +262,23 @@ fn controller_offer_codec_requires_its_exact_closed_map_and_complete_lineage() -
     let mut oversized = wire.clone();
     oversized.resize(MAX_CONTROLLER_OFFER_BYTES + 1, b' ');
     let _: Value = serde_json::from_slice(&oversized)?;
-    let Err(error) = decode_controller_offer_data(&oversized) else { panic!("oversized Offer accepted"); };
+    let Err(error) = decode_controller_offer_data(&oversized) else {
+        panic!("oversized Offer accepted");
+    };
     assert_eq!(error.to_string(), "backup_offer_proof_bound");
     let mut trailing = wire.clone();
     trailing.push(b'\n');
-    let Err(error) = decode_controller_offer_data(&trailing) else { panic!("noncanonical Offer accepted"); };
+    let Err(error) = decode_controller_offer_data(&trailing) else {
+        panic!("noncanonical Offer accepted");
+    };
     assert_eq!(error.to_string(), "backup_offer_noncanonical");
     let mut reflected = signed.clone();
     reflected.data.offer.controller_nonce = reflected.data.offer.requester_nonce.clone();
     assert!(reflected.encode_data().is_err());
     assert!(decode_controller_offer_data(&serde_json::to_vec(&reflected)?).is_err());
-    let hello = crate::security_epoch::scheduled_backup::requester::encode_hello_data(signed.data.offer.requester_nonce.clone())?;
+    let hello = crate::security_epoch::scheduled_backup::requester::encode_hello_data(
+        signed.data.offer.requester_nonce.clone(),
+    )?;
     assert!(decode_controller_offer_data(&hello).is_err());
     assert!(crate::security_epoch::scheduled_backup::requester::decode_hello_data(&wire).is_err());
     // A former unsigned comparison is not a compatibility input to this frame.
