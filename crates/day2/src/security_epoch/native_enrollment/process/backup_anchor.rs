@@ -380,7 +380,10 @@ impl PendingJobSender {
         );
         self.progress = SenderProgress::Preparing;
         self.packet = Some(received);
-        let received = self.packet.as_ref().expect("installed actual sender packet");
+        let received = self
+            .packet
+            .as_ref()
+            .expect("installed actual sender packet");
         ensure!(
             received.credentials.user == 10001 && received.credentials.group == 10001,
             "backup_submit_sender_user"
@@ -497,11 +500,11 @@ impl PendingJobSender {
     ) -> Result<()> {
         if self.progress == SenderProgress::Transferred {
             let empty = self.packet.is_none()
-                    && self.proc.is_none()
-                    && self.process.is_none()
-                    && self.connector.is_none()
-                    && self.connector_input.is_none()
-                    && self.sender.is_none();
+                && self.proc.is_none()
+                && self.process.is_none()
+                && self.connector.is_none()
+                && self.connector_input.is_none()
+                && self.sender.is_none();
             if !empty {
                 self.refuse();
                 original.refuse();
@@ -509,9 +512,8 @@ impl PendingJobSender {
             }
             return Ok(());
         }
-        let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.post_socket(original)
-        }));
+        let socket_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_socket(original)));
         let proc_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.post_proc(original).map(|_| ())
         }));
@@ -524,12 +526,11 @@ impl PendingJobSender {
         let raw_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.post_connector_input(original).map(|_| ())
         }));
-        let packet_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match &self.packet {
+        let packet_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &self.packet {
                 Some(packet) => super::live_borrowed(packet.process.as_fd(), original),
                 None => Ok(()),
-            }
-        }));
+            }));
         let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
             socket_post,
             proc_post,
