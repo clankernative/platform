@@ -7835,51 +7835,79 @@ mod backup_app_terminal_commit_controls {
         }
     }
 
-    fn terminal_sender(source:&str)->bool {
-        let actual=method(source,"Channel","send_frozen_backup_app_disposed");
-        let expected:syn::Block=syn::parse_quote!({
-            let sent=net::send(&frozen.socket,&frozen.bytes,SendFlags::DONTWAIT|SendFlags::NOSIGNAL);
-            let (errno,short)=match sent {
-                Ok(written) if written==frozen.bytes.len()=>{
-                    self.transcript=Some(frozen.delivered);
+    fn terminal_sender(source: &str) -> bool {
+        let actual = method(source, "Channel", "send_frozen_backup_app_disposed");
+        let expected: syn::Block = syn::parse_quote!({
+            let sent = net::send(
+                &frozen.socket,
+                &frozen.bytes,
+                SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+            );
+            let (errno, short) = match sent {
+                Ok(written) if written == frozen.bytes.len() => {
+                    self.transcript = Some(frozen.delivered);
                     return Ok(());
                 }
-                Ok(written)=>(None,Some(written)),
-                Err(error)=>(Some(error),None),
+                Ok(written) => (None, Some(written)),
+                Err(error) => (Some(error), None),
             };
             self.refuse();
             frozen.refused.set(true);
-            let mut failure=frozen.failure.take().expect("prepared terminal send error");
-            let actual=failure.downcast_mut::<super::BackupAppDisposedSendFailure>()
+            let mut failure = frozen.failure.take().expect("prepared terminal send error");
+            let actual = failure
+                .downcast_mut::<super::BackupAppDisposedSendFailure>()
                 .expect("prepared terminal send cause");
-            actual.errno=errno;
-            actual.short=short;
+            actual.errno = errno;
+            actual.short = short;
             Err(failure)
         });
-        layout(&actual.block)==layout(&expected)
+        layout(&actual.block) == layout(&expected)
     }
 
     #[test]
     fn actual_terminal_sender_attempts_once_without_wait_and_only_full_delivery_publishes_cursor() {
-        let source=include_str!("channel/storage.rs");
+        let source = include_str!("channel/storage.rs");
         assert!(terminal_sender(source));
-        let actual=method(source,"Channel","send_frozen_backup_app_disposed").block.to_token_stream().to_string();
-        for (target,replacement) in [
-            ("SendFlags :: DONTWAIT | SendFlags :: NOSIGNAL","SendFlags :: NOSIGNAL"),
-            ("written == frozen . bytes . len ()","true"),
-            ("self . transcript = Some (frozen . delivered) ;",""),
-            ("self . refuse () ;",""),
-            ("frozen . refused . set (true) ;",""),
-            ("actual . errno = errno ;","actual . errno = None ;"),
+        let actual = method(source, "Channel", "send_frozen_backup_app_disposed")
+            .block
+            .to_token_stream()
+            .to_string();
+        for (target, replacement) in [
+            (
+                "SendFlags :: DONTWAIT | SendFlags :: NOSIGNAL",
+                "SendFlags :: NOSIGNAL",
+            ),
+            ("written == frozen . bytes . len ()", "true"),
+            ("self . transcript = Some (frozen . delivered) ;", ""),
+            ("self . refuse () ;", ""),
+            ("frozen . refused . set (true) ;", ""),
+            ("actual . errno = errno ;", "actual . errno = None ;"),
         ] {
-            assert_eq!(actual.matches(target).count(),1,"{target}");
-            let block=syn::parse_str(&actual.replacen(target,replacement,1)).unwrap();
-            assert!(!terminal_sender(&rewrite(source,"Channel","send_frozen_backup_app_disposed",block)),"{target}");
+            assert_eq!(actual.matches(target).count(), 1, "{target}");
+            let block = syn::parse_str(&actual.replacen(target, replacement, 1)).unwrap();
+            assert!(
+                !terminal_sender(&rewrite(
+                    source,
+                    "Channel",
+                    "send_frozen_backup_app_disposed",
+                    block
+                )),
+                "{target}"
+            );
         }
-        for statement in [syn::parse_quote!(stage.check()?;),syn::parse_quote!(wait()?;),syn::parse_quote!(self.transcript=Some(frozen.delivered);)] {
-            let mut body=method(source,"Channel","send_frozen_backup_app_disposed").block;
-            body.stmts.insert(0,statement);
-            assert!(!terminal_sender(&rewrite(source,"Channel","send_frozen_backup_app_disposed",body)));
+        for statement in [
+            syn::parse_quote!(stage.check()?;),
+            syn::parse_quote!(wait()?;),
+            syn::parse_quote!(self.transcript=Some(frozen.delivered);),
+        ] {
+            let mut body = method(source, "Channel", "send_frozen_backup_app_disposed").block;
+            body.stmts.insert(0, statement);
+            assert!(!terminal_sender(&rewrite(
+                source,
+                "Channel",
+                "send_frozen_backup_app_disposed",
+                body
+            )));
         }
     }
 
