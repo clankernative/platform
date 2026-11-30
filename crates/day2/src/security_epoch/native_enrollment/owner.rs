@@ -3309,6 +3309,34 @@ impl RetainedControllerNative<'_> {
 }
 
 impl<'role> EnrolledRoleStage<'role> {
+    /// The fixed backup terminal alone retires its actual saved request.
+    /// Generic borrowed/App frames still refuse this transition and detachment.
+    pub(in crate::security_epoch::native_enrollment) fn retire_saved_backup_original(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = (|| {
+            self.require_current_role()?;
+            ensure!(
+                self.owner.role == NativeRole::EpochController,
+                "backup_retirement_controller_required"
+            );
+            self.check_serving_acquisition(original)?;
+            #[cfg(not(target_os = "linux"))]
+            anyhow::bail!("backup_retirement_platform_unsupported");
+            #[cfg(target_os = "linux")]
+            {
+                self.acquisition.retire_saved_backup(&mut self.owner.clock, original)
+            }
+        })();
+        if requested.is_err() {
+            self.refuse();
+            original.refuse();
+            self.owner.refused = true;
+        }
+        requested
+    }
+
     /// Exclusively retain the carrier's actual owned App Current stage after
     /// the concrete Source join's final file/counter/OLD posts. Borrowing this
     /// owned stage is not native borrowed-frame detachment. An ordinary finish,
@@ -4441,24 +4469,8 @@ impl EnrolledCurrentRequest {
         original: &mut NativeAcquisition,
     ) -> Result<()> {
         let requested = (|| {
-            {
-                let mut stage = owner.borrow_current_request(self)?;
-                stage.require_current_role()?;
-                ensure!(
-                    stage.owner.role == NativeRole::EpochController,
-                    "backup_retirement_controller_required"
-                );
-                stage.check_serving_acquisition(original)?;
-            }
-            #[cfg(not(target_os = "linux"))]
-            anyhow::bail!("backup_retirement_platform_unsupported");
-            #[cfg(target_os = "linux")]
-            {
-                self.frame_mut()?
-                    .retire_scheduled_backup(&mut owner.clock, original)?;
-                self.finished = true;
-                Ok(())
-            }
+            let mut stage = owner.borrow_saved_backup_request(self)?;
+            stage.retire_saved_backup_original(original)
         })();
         if requested.is_err() {
             self.refuse();
@@ -4667,13 +4679,9 @@ impl EnrolledProcessRoleOwner {
         result
     }
 
-    /// Reborrow the SAME original with no clock factory, entropy or new grant.
-    /// Both input borrows last through the returned stage; neither owner can
-    /// be moved, finalized or concurrently reused while that stage is live.
-    pub(crate) fn borrow_current_request<'request>(
-        &'request mut self,
-        request: &'request mut EnrolledCurrentRequest,
-    ) -> Result<EnrolledRoleStage<'request>> {
+    /// Shared exact owner/request binding checks for ordinary and the closed
+    /// scheduled-backup borrow. No clock, stage or authority is constructed.
+    fn check_saved_request(&mut self, request: &mut EnrolledCurrentRequest) -> Result<Duration> {
         let result = (|| {
             self.check_local()?;
             ensure!(!request.finished, "native_enrollment_request_finished");
@@ -4700,10 +4708,51 @@ impl EnrolledProcessRoleOwner {
                 return Err(error);
             }
         };
+        Ok(deadline)
+    }
+
+    /// Reborrow the SAME original with no clock factory, entropy or new grant.
+    /// Both input borrows last through the returned stage; neither owner can
+    /// be moved, finalized or concurrently reused while that stage is live.
+    pub(crate) fn borrow_current_request<'request>(
+        &'request mut self,
+        request: &'request mut EnrolledCurrentRequest,
+    ) -> Result<EnrolledRoleStage<'request>> {
+        let deadline = self.check_saved_request(request)?;
         let mut stage = EnrolledRoleStage {
             owner: self,
             purpose: StagePurpose::CurrentRole,
             acquisition: EnrolledStageFrame::borrowed(request.frame_mut()?),
+            deadline,
+        };
+        stage.check()?;
+        Ok(stage)
+    }
+
+    /// Only the actual outer scheduled-backup action uses this closed borrow.
+    /// The same checked saved request lends BOTH its own frame and completion
+    /// field; no scalar, independent bool, clock factory or owner getter exists.
+    pub(in crate::security_epoch::native_enrollment) fn borrow_saved_backup_request<'request>(
+        &'request mut self,
+        request: &'request mut EnrolledCurrentRequest,
+    ) -> Result<EnrolledRoleStage<'request>> {
+        if self.role != NativeRole::EpochController {
+            self.refused = true;
+            request.refuse();
+            anyhow::bail!("backup_saved_request_controller_required");
+        }
+        let deadline = self.check_saved_request(request)?;
+        let acquisition = match EnrolledStageFrame::scheduled_backup(request) {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.refused = true;
+                return Err(error);
+            }
+        };
+        let mut stage = EnrolledRoleStage {
+            owner: self,
+            purpose: StagePurpose::CurrentRole,
+            acquisition,
             deadline,
         };
         stage.check()?;
