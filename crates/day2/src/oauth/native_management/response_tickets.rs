@@ -1058,7 +1058,7 @@ mod tests {
             let other_scope = stop_scope(&format!("backup-unaffected-{cut}"));
             let mut actual = ResponseRights::new();
             actual.install_issuance(&scope)?;
-            let mut other = ResponseRights::new();
+            let other = ResponseRights::new();
             other.install_issuance(&other_scope)?;
             let ledger = actual.ledger.clone();
             let mut hold = actual.borrow_backup_exclusion(&scope)?;
