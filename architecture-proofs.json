@@ -12302,11 +12302,23 @@
         },
         {
           "owner": "EnrolledProcessRoleOwner",
+          "signature": "fn check_saved_request (& mut self , request : & mut EnrolledCurrentRequest) -> Result < Duration >"
+        },
+        {
+          "owner": "EnrolledProcessRoleOwner",
           "signature": "pub (crate) fn borrow_current_request < 'request > (& 'request mut self , request : & 'request mut EnrolledCurrentRequest) -> Result < EnrolledRoleStage < 'request > >"
         },
         {
           "owner": "EnrolledProcessRoleOwner",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn borrow_saved_backup_request < 'request > (& 'request mut self , request : & 'request mut EnrolledCurrentRequest) -> Result < EnrolledRoleStage < 'request > >"
+        },
+        {
+          "owner": "EnrolledProcessRoleOwner",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn take_protected_restore_request < 'role > (& 'role mut self , mut request : EnrolledCurrentRequest , turn : & mut ProtectedRestoreTurn < '_ >) -> Result < EnrolledRoleStage < 'role > >"
+        },
+        {
+          "owner": "EnrolledStageFrame < 'a >",
+          "signature": "pub (super) fn scheduled_backup (request : & 'a mut EnrolledCurrentRequest) -> Result < Self >"
         }
       ],
       "proof_uses": [],
@@ -12454,8 +12466,10 @@
         "pub (in crate :: security_epoch) fn begin_storage_metadata_observation_stage (& mut self) -> Result < EnrolledRoleStage < '_ > >",
         "pub (crate) fn bind_shell_request (& mut self , mut start : UnselectedShellRequest) -> Result < EnrolledCurrentRequest >",
         "pub (crate) fn borrow_current_request < 'request > (& 'request mut self , request : & 'request mut EnrolledCurrentRequest) -> Result < EnrolledRoleStage < 'request > >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn borrow_saved_backup_request < 'request > (& 'request mut self , request : & 'request mut EnrolledCurrentRequest) -> Result < EnrolledRoleStage < 'request > >",
         "pub (crate) fn capture_original_clock (& mut self , expected : NativeRole) -> Result < EnrolledOriginalClock >",
         "fn check_local (& mut self) -> Result < () >",
+        "fn check_saved_request (& mut self , request : & mut EnrolledCurrentRequest) -> Result < Duration >",
         "pub (crate) fn enroll_current_thread (scope : & AuthorityScope , role : NativeRole) -> Result < Self >",
         "pub (in crate :: security_epoch) fn historical_incarnation_data (& self) -> Digest",
         "pub (in crate :: security_epoch :: native_enrollment) fn take_protected_restore_request < 'role > (& 'role mut self , mut request : EnrolledCurrentRequest , turn : & mut ProtectedRestoreTurn < '_ >) -> Result < EnrolledRoleStage < 'role > >"
@@ -12489,6 +12503,10 @@
         },
         {
           "owner": "EnrolledProcessRoleOwner",
+          "signature": "fn check_saved_request (& mut self , request : & mut EnrolledCurrentRequest) -> Result < Duration >"
+        },
+        {
+          "owner": "EnrolledProcessRoleOwner",
           "signature": "pub (crate) fn begin_current_request (& mut self) -> Result < EnrolledCurrentRequest >"
         },
         {
@@ -12514,6 +12532,10 @@
         {
           "owner": "EnrolledProcessRoleOwner",
           "signature": "pub (crate) fn capture_original_clock (& mut self , expected : NativeRole) -> Result < EnrolledOriginalClock >"
+        },
+        {
+          "owner": "EnrolledProcessRoleOwner",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn borrow_saved_backup_request < 'request > (& 'request mut self , request : & 'request mut EnrolledCurrentRequest) -> Result < EnrolledRoleStage < 'request > >"
         },
         {
           "owner": "EnrolledProcessRoleOwner",
@@ -12659,6 +12681,10 @@
         },
         {
           "owner": "EnrolledProcessRoleOwner",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn borrow_saved_backup_request < 'request > (& 'request mut self , request : & 'request mut EnrolledCurrentRequest) -> Result < EnrolledRoleStage < 'request > >"
+        },
+        {
+          "owner": "EnrolledProcessRoleOwner",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn take_protected_restore_request < 'role > (& 'role mut self , mut request : EnrolledCurrentRequest , turn : & mut ProtectedRestoreTurn < '_ >) -> Result < EnrolledRoleStage < 'role > >"
         },
         {
@@ -12702,6 +12728,10 @@
         {
           "owner": null,
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn require_protected_restore_guard (stage : & mut EnrolledRoleStage < '_ > , root : & std :: rc :: Rc < std :: cell :: Cell < bool > > , original : & NativeConsumerOrigin , connection : & day2_capabilities :: Digest , sequence : u64) -> Result < () >"
+        },
+        {
+          "owner": null,
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn retire_saved_backup_original (stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < () >"
         },
         {
           "owner": null,
@@ -17357,7 +17387,9 @@
         "pub (super) fn refuse (& mut self)",
         "pub (super) fn require_guard (& mut self , root : & Rc < std :: cell :: Cell < bool > > , origin : & NativeConsumerOrigin , connection : & Digest , sequence : u64) -> Result < () >",
         "pub (super) fn require_guard_slot (& mut self) -> Result < () >",
-        "pub (super) fn retire_owned (& mut self , clock : & mut NativeConnectionClock) -> Result < NativeOriginalRefusal >"
+        "pub (super) fn retire_owned (& mut self , clock : & mut NativeConnectionClock) -> Result < NativeOriginalRefusal >",
+        "pub (super) fn retire_saved_backup (& mut self , clock : & mut NativeConnectionClock , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (super) fn scheduled_backup (request : & 'a mut EnrolledCurrentRequest) -> Result < Self >"
       ],
       "factories": [
         {
@@ -17375,6 +17407,10 @@
         {
           "owner": "EnrolledStageFrame < 'a >",
           "signature": "pub (super) fn owned (frame : EnrolledRequestFrame) -> Self"
+        },
+        {
+          "owner": "EnrolledStageFrame < 'a >",
+          "signature": "pub (super) fn scheduled_backup (request : & 'a mut EnrolledCurrentRequest) -> Result < Self >"
         }
       ],
       "material_uses": [
@@ -17413,6 +17449,10 @@
         {
           "owner": "EnrolledStageFrame < 'a >",
           "signature": "pub (super) fn retire_owned (& mut self , clock : & mut NativeConnectionClock) -> Result < NativeOriginalRefusal >"
+        },
+        {
+          "owner": "EnrolledStageFrame < 'a >",
+          "signature": "pub (super) fn retire_saved_backup (& mut self , clock : & mut NativeConnectionClock , original : & mut NativeAcquisition) -> Result < () >"
         }
       ],
       "proof_uses": [],
