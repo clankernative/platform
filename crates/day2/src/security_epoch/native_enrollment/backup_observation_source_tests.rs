@@ -2856,6 +2856,79 @@ fn outer_selected_function(source: &str, name: &str) -> syn::ItemFn {
     selected.into_iter().next().unwrap()
 }
 
+fn actual_backup_handoff_saved_entry(source: &str) -> bool {
+    let method = outer_selected_method(
+        source,
+        "RetainedScheduledBackupAction < 'controller >",
+        "capture_and_handoff",
+    );
+    let Some(syn::Stmt::Local(local)) = method.block.stmts.first() else {
+        return false;
+    };
+    let Some(syn::LocalInit { expr, .. }) = &local.init else {
+        return false;
+    };
+    let syn::Expr::Call(caught) = &**expr else {
+        return false;
+    };
+    let Some(syn::Expr::Call(asserted)) = caught.args.first() else {
+        return false;
+    };
+    let Some(syn::Expr::Closure(operation)) = asserted.args.first() else {
+        return false;
+    };
+    let syn::Expr::Block(body) = &*operation.body else {
+        return false;
+    };
+    let expected: syn::Block = syn::parse_quote!({
+        self.parent.check()?;
+        let mut stage = Some(
+            self.parent.controller.borrow_saved_backup_request(&mut self.parent.request)?,
+        );
+        let current = stage.as_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_attempt_stage_missing"))?;
+    });
+    let actual = body.block.stmts.iter().take(3)
+        .map(|statement| statement.to_token_stream().to_string()).collect::<Vec<_>>();
+    let expected = expected.stmts.iter()
+        .map(|statement| statement.to_token_stream().to_string()).collect::<Vec<_>>();
+    let whole = method.block.to_token_stream().to_string();
+    actual == expected
+        && whole.matches("borrow_saved_backup_request").count() == 1
+        && !whole.contains("borrow_current_request")
+        && !whole.contains("begin_current_request")
+        && whole.matches("pending . capture_and_handoff (metadata)").count() == 1
+}
+
+#[test]
+fn actual_backup_handoff_lends_its_same_whole_saved_request_before_source_entry() {
+    let source = include_str!("scheduled_backup_action.rs");
+    assert!(actual_backup_handoff_saved_entry(source));
+    for (from, to) in [
+        ("borrow_saved_backup_request", "borrow_current_request"),
+        ("&mut self.parent.request", "&mut foreign_request"),
+        ("self.parent.check()?;", "unrelated()?;"),
+        ("stage.as_mut()", "other_stage.as_mut()"),
+        (
+            "self.parent.check()?;",
+            "self.parent.check()?; effect_or_wait()?;",
+        ),
+        (
+            "pending.capture_and_handoff(metadata)",
+            "unrelated(metadata)",
+        ),
+    ] {
+        let changed = outer_mutate_method(
+            source,
+            "RetainedScheduledBackupAction < 'controller >",
+            "capture_and_handoff",
+            from,
+            to,
+        );
+        assert!(!actual_backup_handoff_saved_entry(&changed), "{from}");
+    }
+}
+
 fn outer_mutate_method(source: &str, owner: &str, name: &str, from: &str, to: &str) -> String {
     let mut file = syn::parse_file(source).unwrap();
     let mut count = 0;
