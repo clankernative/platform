@@ -62,11 +62,15 @@ impl<'de> Deserialize<'de> for PidfsComparisonData {
                     boot: String,
                 }
                 let wire = Wire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-                Ok(PidfsComparisonData {
+                let data = PidfsComparisonData {
                     device: wire.device,
                     inode: wire.inode,
                     boot: wire.boot,
-                })
+                };
+                data.validate_data().map_err(|_| {
+                    serde::de::Error::custom("backup_pidfs_comparison_shape")
+                })?;
+                Ok(data)
             }
         }
         deserializer.deserialize_map(MapOnly)
@@ -1470,6 +1474,8 @@ mod backup_pre_observation_tests {
             br#"{"device":1,"device":1,"inode":2,"boot":"01234567-89ab-cdef-0123-456789abcdef"}"#,
             br#"{"device":1,"inode":2.5,"boot":"01234567-89ab-cdef-0123-456789abcdef"}"#,
             br#"{"device":1,"inode":2,"boot":null}"#,
+            br#"{"device":1,"inode":0,"boot":"01234567-89ab-cdef-0123-456789abcdef"}"#,
+            br#"{"device":1,"inode":2,"boot":"01234567-89AB-cdef-0123-456789abcdef"}"#,
             br#"[1,2,"01234567-89ab-cdef-0123-456789abcdef"]"#,
         ] {
             assert!(crate::json::decode::<PidfsComparisonData>(wire).is_err());
