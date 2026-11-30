@@ -455,7 +455,31 @@ const _: () = {
         std::borrow::Borrow<std::fs::File>
     );
     assert_not_impl!(AppBackupPhysical<'static, 'static>, std::ops::Deref);
-};
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Clone);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Copy);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Default);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::fmt::Debug);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Send);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Sync);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::ops::Deref);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::os::fd::AsFd);
+    assert_not_impl!(
+        AppBackupPhysicalTail<'static, 'static>,
+        std::os::fd::AsRawFd
+    );
+    assert_not_impl!(
+        AppBackupPhysicalTail<'static, 'static>,
+        std::os::fd::IntoRawFd
+    );
+    assert_not_impl!(
+        AppBackupPhysicalTail<'static, 'static>,
+        AsRef<std::fs::File>
+    );
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, serde::Serialize);
+    assert_not_impl!(
+        AppBackupPhysicalTail<'static, 'static>,
+        serde::Deserialize<'static>
+    );};
 
 /// The real first RW keeper and actual installed negative hold stay borrowed
 /// for this exact authenticated Source exchange. No generic Current completion
@@ -773,41 +797,3 @@ impl<'storage, 'ledger> AppBackupPhysical<'storage, 'ledger> {
         self.hold.finish_source(&mut terminal)
     }
 }
-
-const _: () = {
-    macro_rules! assert_not_impl {
-        ($owner:ty,$bound:path) => {{
-            trait Ambiguous<T> {
-                fn check() {}
-            }
-            impl<T: ?Sized> Ambiguous<()> for T {}
-            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
-            let _ = <$owner as Ambiguous<_>>::check;
-        }};
-    }
-    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Clone);
-    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Copy);
-    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Default);
-    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::fmt::Debug);
-    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Send);
-    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Sync);
-    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::ops::Deref);
-    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::os::fd::AsFd);
-    assert_not_impl!(
-        AppBackupPhysicalTail<'static, 'static>,
-        std::os::fd::AsRawFd
-    );
-    assert_not_impl!(
-        AppBackupPhysicalTail<'static, 'static>,
-        std::os::fd::IntoRawFd
-    );
-    assert_not_impl!(
-        AppBackupPhysicalTail<'static, 'static>,
-        AsRef<std::fs::File>
-    );
-    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, serde::Serialize);
-    assert_not_impl!(
-        AppBackupPhysicalTail<'static, 'static>,
-        serde::Deserialize<'static>
-    );
-};
