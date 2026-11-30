@@ -54,14 +54,19 @@ impl ControllerRootData {
 }
 
 impl<'de> Deserialize<'de> for ControllerRootData {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
         struct MapOnly;
         impl<'de> serde::de::Visitor<'de> for MapOnly {
             type Value = ControllerRootData;
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 formatter.write_str("a Controller root comparison map")
             }
-            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> std::result::Result<Self::Value, M::Error> {
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> std::result::Result<Self::Value, M::Error> {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Wire {
@@ -75,7 +80,9 @@ impl<'de> Deserialize<'de> for ControllerRootData {
                     hello_message: wire.hello_message,
                     hello_connection: wire.hello_connection,
                 };
-                data.validate_data().map_err(|_| serde::de::Error::custom("backup_offer_root_comparison_changed"))?;
+                data.validate_data().map_err(|_| {
+                    serde::de::Error::custom("backup_offer_root_comparison_changed")
+                })?;
                 Ok(data)
             }
         }

@@ -178,7 +178,11 @@ impl UnadmittedScheduledBackupClient {
         // Retain a successful packet before any metadata, parsing or post.
         self.offer_packet = Some(packet);
         self.offer_root_data = Some(root_data(
-            self.offer_packet.as_ref().expect("retained Offer packet").process.as_fd(),
+            self.offer_packet
+                .as_ref()
+                .expect("retained Offer packet")
+                .process
+                .as_fd(),
             &mut self.original,
         )?);
         self.check_offer_packet()?;
@@ -217,12 +221,16 @@ impl UnadmittedScheduledBackupClient {
             "backup_client_offer_packet_bound"
         );
         let actual = root_data(packet.process.as_fd(), &mut self.original)?;
-        ensure!(self.offer_root_data.as_ref() == Some(&actual), "backup_client_offer_root_changed");
+        ensure!(
+            self.offer_root_data.as_ref() == Some(&actual),
+            "backup_client_offer_root_changed"
+        );
         if let Some(offer) = &self.offer {
             offer.data.roots.validate_data()?;
             ensure!(
                 offer.data.roots.controller_self == actual
-                    && self.connection_root_data.as_ref() == Some(&offer.data.roots.controller_self)
+                    && self.connection_root_data.as_ref()
+                        == Some(&offer.data.roots.controller_self)
                     && self.self_root_data.as_ref() == Some(&offer.data.roots.hello_message)
                     && self.self_root_data.as_ref() == Some(&offer.data.roots.hello_connection),
                 "backup_client_offer_roots_changed"
@@ -267,7 +275,10 @@ impl UnadmittedScheduledBackupClient {
             rustix::process::PidfdFlags::empty(),
         )?));
         self.self_root_data = Some(root_data(
-            self.self_root.as_ref().expect("installed actual self root").as_fd(),
+            self.self_root
+                .as_ref()
+                .expect("installed actual self root")
+                .as_fd(),
             &mut self.original,
         )?);
         self.connection_root = Some(File::from(nix::sys::socket::getsockopt(
@@ -277,7 +288,8 @@ impl UnadmittedScheduledBackupClient {
         self.connection_root_data = Some(root_data(
             self.connection_root
                 .as_ref()
-                .expect("installed actual connection root").as_fd(),
+                .expect("installed actual connection root")
+                .as_fd(),
             &mut self.original,
         )?);
         ensure!(

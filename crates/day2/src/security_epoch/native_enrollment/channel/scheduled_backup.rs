@@ -10,8 +10,10 @@ use crate::security_epoch::{
         issuer_peer::IssuerReceipt,
         owner::BackupSubmitOriginal,
         process::{backup_anchor::ScheduledJobSender, pidfs_data},
-        protocol::{BackupObserverIdentityData, SignedBackupObservation,
-            backup_handoff::{ControllerRootData, PreparedControllerOfferData}},
+        protocol::{
+            BackupObserverIdentityData, SignedBackupObservation,
+            backup_handoff::{ControllerRootData, PreparedControllerOfferData},
+        },
         storage_socket_directory::ScheduledBackupSocketDirectory,
     },
     scheduled_backup::requester,
@@ -22,7 +24,13 @@ use rustix::{
     fs::{Mode, OFlags},
     net::{self, AddressFamily, SendFlags, SocketFlags, SocketType},
 };
-use std::{cell::Cell, fs::File, io::IoSliceMut, os::{fd::AsFd, unix::fs::MetadataExt}, rc::Rc};
+use std::{
+    cell::Cell,
+    fs::File,
+    io::IoSliceMut,
+    os::{fd::AsFd, unix::fs::MetadataExt},
+    rc::Rc,
+};
 
 const PATH: &str = "/run/day2-native-enrollment/scheduled-backup/request.sock";
 const MAX_SUBMIT: usize = crate::security_epoch::scheduled_backup::requester::MAX_SUBMIT_BYTES;
@@ -430,7 +438,8 @@ impl PendingBackupSubmit {
         self.controller_self_data = Some(pidfs_data(
             self.controller_self
                 .as_ref()
-                .expect("installed actual Controller self root").as_fd(),
+                .expect("installed actual Controller self root")
+                .as_fd(),
             original,
         )?);
         let mut hello_bytes = [0_u8; requester::MAX_HELLO_BYTES];
@@ -669,7 +678,10 @@ impl PendingBackupSubmit {
             .controller_self_data
             .take()
             .expect("prevalidated actual Controller self data");
-        let prepared_roots = self.prepared_roots.take().expect("prevalidated actual root comparisons");
+        let prepared_roots = self
+            .prepared_roots
+            .take()
+            .expect("prevalidated actual root comparisons");
         let hello_sender = self
             .hello_sender
             .take()
@@ -841,19 +853,40 @@ impl PendingBackupSubmit {
         self.post_hello(original)?;
         stage.check_serving_acquisition(original)?;
         let controller_self = pidfs_data(
-            self.controller_self.as_ref().ok_or_else(|| anyhow::anyhow!("backup_controller_self_root_missing"))?.as_fd(), original,
+            self.controller_self
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_controller_self_root_missing"))?
+                .as_fd(),
+            original,
         )?;
-        ensure!(self.controller_self_data.as_ref() == Some(&controller_self), "backup_controller_self_root_changed");
-        let [hello_message, hello_connection] = self.hello_sender.as_mut()
-            .ok_or_else(|| anyhow::anyhow!("backup_hello_sender_missing"))?.pidfs_comparison_data(original)?;
-        let roots = ControllerRootData { controller_self, hello_message, hello_connection };
+        ensure!(
+            self.controller_self_data.as_ref() == Some(&controller_self),
+            "backup_controller_self_root_changed"
+        );
+        let [hello_message, hello_connection] = self
+            .hello_sender
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_hello_sender_missing"))?
+            .pidfs_comparison_data(original)?;
+        let roots = ControllerRootData {
+            controller_self,
+            hello_message,
+            hello_connection,
+        };
         roots.validate_data()?;
         self.prepared_roots = Some(roots);
-        Ok(PreparedControllerOfferData { offer: self
-            .offer
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("backup_offer_missing"))?
-            .clone(), roots: self.prepared_roots.as_ref().expect("retained actual root comparisons").clone() })
+        Ok(PreparedControllerOfferData {
+            offer: self
+                .offer
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_offer_missing"))?
+                .clone(),
+            roots: self
+                .prepared_roots
+                .as_ref()
+                .expect("retained actual root comparisons")
+                .clone(),
+        })
     }
 
     /// The signer prevalidates this empty one-shot slot before crypto. The
@@ -889,11 +922,22 @@ impl PendingBackupSubmit {
         &mut self,
         original: &mut NativeAcquisition,
     ) -> Result<()> {
-        let hello = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_hello(original).map(|_| ())));
-        let controller = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_controller_self(original).map(|_| ())));
-        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([hello, controller]);
-        if !matches!(&posts, Ok(Ok(()))) { self.refuse(); original.refuse(); }
-        match posts { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result }
+        let hello = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_hello(original).map(|_| ())
+        }));
+        let controller = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_controller_self(original).map(|_| ())
+        }));
+        let posts =
+            crate::security_epoch::bootstrap::settle_scheduled_backup_posts([hello, controller]);
+        if !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            original.refuse();
+        }
+        match posts {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
     }
 
     fn post_resources(&mut self) -> Result<()> {
@@ -921,7 +965,13 @@ impl PendingBackupSubmit {
             None => self.prepared_roots.as_ref(),
         };
         if let Some(expected) = expected {
-            ensure!(pair == [expected.hello_message.clone(), expected.hello_connection.clone()], "backup_hello_roots_changed");
+            ensure!(
+                pair == [
+                    expected.hello_message.clone(),
+                    expected.hello_connection.clone()
+                ],
+                "backup_hello_roots_changed"
+            );
         }
         Ok(SubmitPostData::ActorChecked)
     }
@@ -1123,7 +1173,8 @@ impl CapturedScheduledBackupSubmit {
             self.original.check(original)?;
             let root = pidfs_data(self.controller_self.as_fd(), original)?;
             ensure!(
-                root == self.controller_self_data && root == self.prepared_roots.controller_self
+                root == self.controller_self_data
+                    && root == self.prepared_roots.controller_self
                     && self.offer_proof.data.roots == self.prepared_roots,
                 "backup_controller_self_root_changed"
             );

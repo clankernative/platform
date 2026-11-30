@@ -1668,13 +1668,16 @@ fn controller_offer_producer_contract(
                 "self.offer_proof_wire = Some(proof.encode_data()?);",
             ],
         )
-        && ordered(sender_post, &[
-            "let hello = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_hello(original).map(|_| ())));",
-            "let controller = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_controller_self(original).map(|_| ())));",
-            "settle_scheduled_backup_posts([hello, controller])",
-            "self.refuse(); original.refuse();",
-            "match posts { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result }",
-        ])
+        && ordered(
+            sender_post,
+            &[
+                "let hello = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_hello(original).map(|_| ())));",
+                "let controller = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_controller_self(original).map(|_| ())));",
+                "settle_scheduled_backup_posts([hello, controller])",
+                "self.refuse(); original.refuse();",
+                "match posts { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result }",
+            ],
+        )
         && ![signer, prepare, retain, sender_post]
             .iter()
             .any(|body| body.contains(&fragment("NativeAcquisition::begin")))
@@ -1684,25 +1687,74 @@ fn controller_offer_producer_contract(
 fn actual_offer_root_cache_cannot_be_substituted_at_prepare_sign_retain_or_actor_post() {
     let socket = include_str!("channel/scheduled_backup.rs");
     let storage = include_str!("owner/storage.rs");
-    let signer = selected_method(storage, "EnrolledStorageStage < '_ , '_ >", "sign_backup_controller_offer");
-    let prepare = selected_method(socket, "PendingBackupSubmit", "prepare_controller_offer_data");
-    let retain = selected_method(socket, "PendingBackupSubmit", "retain_controller_offer_data");
-    let post = selected_method(socket, "PendingBackupSubmit", "post_controller_offer_sender");
-    assert!(controller_offer_producer_contract(&signer, &prepare, &retain, &post));
+    let signer = selected_method(
+        storage,
+        "EnrolledStorageStage < '_ , '_ >",
+        "sign_backup_controller_offer",
+    );
+    let prepare = selected_method(
+        socket,
+        "PendingBackupSubmit",
+        "prepare_controller_offer_data",
+    );
+    let retain = selected_method(
+        socket,
+        "PendingBackupSubmit",
+        "retain_controller_offer_data",
+    );
+    let post = selected_method(
+        socket,
+        "PendingBackupSubmit",
+        "post_controller_offer_sender",
+    );
+    assert!(controller_offer_producer_contract(
+        &signer, &prepare, &retain, &post
+    ));
     for (part, from, to) in [
         (0, "roots: offer.roots", "roots: unrelated_roots()"),
-        (1, "controller_self_data.as_ref() == Some(&controller_self)", "controller_self_data.as_ref() != Some(&controller_self)"),
-        (1, "ControllerRootData { controller_self, hello_message, hello_connection }", "ControllerRootData { controller_self: hello_message.clone(), hello_message, hello_connection }"),
-        (1, "self.prepared_roots = Some(roots);", "self.prepared_roots = Some(unrelated_roots());"),
-        (2, "self.prepared_roots.as_ref() == Some(&proof.data.roots)", "true"),
-        (3, "self.post_controller_self(original).map(|_| ())", "Ok(())"),
+        (
+            1,
+            "controller_self_data.as_ref() == Some(&controller_self)",
+            "controller_self_data.as_ref() != Some(&controller_self)",
+        ),
+        (
+            1,
+            "ControllerRootData { controller_self, hello_message, hello_connection }",
+            "ControllerRootData { controller_self: hello_message.clone(), hello_message, hello_connection }",
+        ),
+        (
+            1,
+            "self.prepared_roots = Some(roots);",
+            "self.prepared_roots = Some(unrelated_roots());",
+        ),
+        (
+            2,
+            "self.prepared_roots.as_ref() == Some(&proof.data.roots)",
+            "true",
+        ),
+        (
+            3,
+            "self.post_controller_self(original).map(|_| ())",
+            "Ok(())",
+        ),
         (3, "[hello, controller]", "[hello]"),
     ] {
-        let mut parts = [signer.clone(), prepare.clone(), retain.clone(), post.clone()];
+        let mut parts = [
+            signer.clone(),
+            prepare.clone(),
+            retain.clone(),
+            post.clone(),
+        ];
         let from = fragment(from);
-        assert_eq!(parts[part].matches(&from).count(), 1, "unique actual root join target");
+        assert_eq!(
+            parts[part].matches(&from).count(),
+            1,
+            "unique actual root join target"
+        );
         parts[part] = parts[part].replacen(&from, &fragment(to), 1);
-        assert!(!controller_offer_producer_contract(&parts[0], &parts[1], &parts[2], &parts[3]));
+        assert!(!controller_offer_producer_contract(
+            &parts[0], &parts[1], &parts[2], &parts[3]
+        ));
     }
 }
 

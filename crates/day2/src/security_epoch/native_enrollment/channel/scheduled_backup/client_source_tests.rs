@@ -736,7 +736,11 @@ fn bounded_offer_receive(source: &str) -> bool {
             .first()
             .is_some_and(|s| s.to_token_stream().to_string() == entry.to_token_stream().to_string())
         && single_offer_receive(&function)
-        && e.methods.iter().filter(|name| *name == "check_offer_packet").count() == 2
+        && e.methods
+            .iter()
+            .filter(|name| *name == "check_offer_packet")
+            .count()
+            == 2
         && ordered(
             &e.ordered,
             &[
@@ -774,7 +778,14 @@ fn single_offer_receive(function: &syn::ImplItemFn) -> bool {
         self.original.remaining()?;
         let packet = net::recv_pidfd_packet(socket, &mut [IoSliceMut::new(&mut bytes)])?;
         self.offer_packet = Some(packet);
-        self.offer_root_data = Some(root_data(self.offer_packet.as_ref().expect("retained Offer packet").process.as_fd(), &mut self.original)?);
+        self.offer_root_data = Some(root_data(
+            self.offer_packet
+                .as_ref()
+                .expect("retained Offer packet")
+                .process
+                .as_fd(),
+            &mut self.original,
+        )?);
         self.check_offer_packet()?;
         let count = self
             .offer_packet
@@ -821,8 +832,13 @@ fn packet_resource_only(source: &str) -> bool {
     }"#).unwrap();
     let actual = root_tokens(function.block.to_token_stream());
     let expected = root_tokens(expected.to_token_stream());
-    let signature: syn::ImplItemFn = syn::parse_quote!(fn check_offer_packet(&mut self) -> Result<()> { unreachable!() });
-    root_tokens(function.sig.to_token_stream()) == root_tokens(signature.sig.to_token_stream()) && actual == expected
+    let signature: syn::ImplItemFn = syn::parse_quote!(
+        fn check_offer_packet(&mut self) -> Result<()> {
+            unreachable!()
+        }
+    );
+    root_tokens(function.sig.to_token_stream()) == root_tokens(signature.sig.to_token_stream())
+        && actual == expected
 }
 
 #[test]
@@ -837,11 +853,23 @@ fn actual_received_packet_check_is_zero_time_resource_observation_never_creator_
         // Zero-time/CLOEXEC/empty-event mutations remain in the shared actual
         // inspector controls below; this caller must borrow THIS packet root.
         ("packet . process", "foreign_packet . process"),
-        ("self . offer_root_data . as_ref () == Some (& actual)", "true"),
+        (
+            "self . offer_root_data . as_ref () == Some (& actual)",
+            "true",
+        ),
         ("offer . data . roots . controller_self == actual", "true"),
-        ("self . connection_root_data . as_ref () == Some (& offer . data . roots . controller_self)", "true"),
-        ("self . self_root_data . as_ref () == Some (& offer . data . roots . hello_message)", "true"),
-        ("self . self_root_data . as_ref () == Some (& offer . data . roots . hello_connection)", "true"),
+        (
+            "self . connection_root_data . as_ref () == Some (& offer . data . roots . controller_self)",
+            "true",
+        ),
+        (
+            "self . self_root_data . as_ref () == Some (& offer . data . roots . hello_message)",
+            "true",
+        ),
+        (
+            "self . self_root_data . as_ref () == Some (& offer . data . roots . hello_connection)",
+            "true",
+        ),
         (
             "packet . bytes <= backup_handoff :: MAX_CONTROLLER_OFFER_BYTES",
             "true",
@@ -1428,7 +1456,10 @@ fn actual_pidfs_inspection_is_full_width_fresh_zero_time_and_bound_to_the_held_f
             "rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC)",
             "true",
         ),
-        ("rustix::fs::fstat(file)?", "std::fs::metadata(\"/proc/self\")?"),
+        (
+            "rustix::fs::fstat(file)?",
+            "std::fs::metadata(\"/proc/self\")?",
+        ),
         ("metadata.st_ino != 0", "true"),
         ("tv_sec: 0", "tv_sec: 1"),
         ("tv_nsec: 0", "tv_nsec: 1"),
