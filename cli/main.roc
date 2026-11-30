@@ -94,8 +94,8 @@ main! = |args| {
 	emit!(Output.new(outcome))
 }
 
-## Validate and render the spec here, then plan or apply its core roots through the platform host, which checks the
-## request again before it runs OpenTofu.
+## Validate and render the spec here, then plan or apply its forge org and core roots through the platform host, which
+## checks the request again before it reads the forge or runs OpenTofu.
 ran! : Cli.Roots => Output.Outcome
 ran! = |roots| {
 	parts = roots.parts()
@@ -111,6 +111,7 @@ ran! = |roots| {
 					checkout: parts.checkout.to_str(),
 					output: parts.output.to_str(),
 				},
+				ci_workflow!(spec),
 			)
 			# The request can exceed an argument's size, so it travels as a private temporary file.
 			ran = Env.with_temp_dir!(
@@ -134,6 +135,34 @@ ran! = |roots| {
 		}
 		Err(problem) => failed(problem)
 	}
+}
+
+## App CI's workflow file for the forge step of a plan or an apply, rendered exactly as `instance ci-workflow` renders
+## it, from the same host inputs; none without forge.oidc, which app CI needs. When its inputs cannot be read, the forge
+## step reports why, so a plan still plans its roots and the host still validates the request first.
+ci_workflow! : InstanceSpec => Try(Try(Str, Str), [Null])
+ci_workflow! = |spec| match spec.derived().forge_oidc {
+	Err(Null) => Err(Null)
+	Ok(_) => Ok(rendered_ci_workflow!(spec))
+}
+
+rendered_ci_workflow! : InstanceSpec => Try(Str, Str)
+rendered_ci_workflow! = |spec| {
+	ran = Env.with_temp_dir!(
+		|directory| {
+			file = Path.join(directory, "request.json")
+			Path.write_utf8!(file, InstanceCiWorkflow.request(spec))
+				.map_err(|_| "cannot write the ci-workflow request")?
+			Host.instance_ci_workflow!(Path.to_str(file).map_err(|_| "the temporary directory is not UTF-8")?)
+		},
+	)
+	raw = match ran {
+		Ok(text) => text
+		Err(CallbackErr(error)) => return Err("its inputs could not be read: ${error}")
+		Err(_) => return Err("cannot use a private temporary directory")
+	}
+	given = InstanceCiWorkflow.inputs(raw).map_err(|_| "the platform host returned unreadable workflow inputs")?
+	InstanceCiWorkflow.render(spec, given).map_err(|Unrendered(detail)| detail)
 }
 
 ## Validate the spec and derive its bucket and registry here, then publish or fetch the release through the platform

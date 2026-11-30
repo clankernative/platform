@@ -137,6 +137,8 @@ Nothing below can be configured, restated or overridden.
 | Instance repository | `<org>/day2-instance` |
 | CI repository | `<org>/day2-ci` |
 | Required app check | `<org>/day2-ci: day2 / verification (pull_request)` |
+| Forge bot | `day2-instance`, the forge user `instance apply` reconciles the org as (see [Forge](#forge)) |
+| Source team | `day2-application-sources`, the org team every platform repository is in |
 | App CI workload identity | pool `day2-ci` with providers `gitea` (push runs on main) and `gitea-pr` (pull request runs), in the `project` root when `forge.oidc` is set; the store step's audience is `https://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/day2-ci/providers/<provider>`, the run event's provider |
 | App CI principal | push runs: `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/day2-ci/attribute.repository_id/<forge ID of <org>/<id>>`; pull request runs: the same with `attribute.pull_request_repository_id` |
 | App CI token request | `<forge.oidc>/token?v=1&repository=<org>/<id>`, rendered into the store step when `forge.oidc` is set |
@@ -179,14 +181,107 @@ can post a status could satisfy it. Through the registration, Gitea counts the
 status only when its Actions user produced it for that source workflow, so
 neither an app's own workflow nor an API caller can satisfy it. The gate
 applies to every branch in the org that has a protection rule, even one with
-its own status checks off; a branch with no rule is not gated. Gitea exposes
-scoped-workflow registration only in its web settings, so until it has an API,
-apply cannot set or read the registration and it is a manual precondition.
+its own status checks off; a branch with no rule is not gated. `instance
+apply` sets the registration through the forge's scoped-workflow API (see
+[Forge](#forge)); the derived name is the registration's one required pattern,
+so changing the pattern is a change to that one derivation in
+[InstanceSpec.roc](../cli/InstanceSpec.roc).
 
 The forge org belongs to the instance: its repositories are exactly
 `day2-instance`, `day2-ci` and one repository per app. Every repository the
 platform owns is named `day2-<name>`, and no app ID starts with `day2`, so an
 app can never take a platform name.
+
+## Forge
+
+`instance plan` and `instance apply` run a forge step before any root: the
+project root and each app edge read their repositories' IDs, so those
+repositories must exist first. The desired state is derived from `day2.json`
+alone, rendered into the plan or apply request by
+[InstanceRender.roc](../cli/InstanceRender.roc), validated again by the host
+against the roots it renders, and reconciled by
+[InstanceForge.roc](../ops/InstanceForge.roc) step by step:
+
+1. **identity** (apply only): the token must belong to the forge bot,
+   `day2-instance` (`GET /user`).
+2. **repositories**: `<org>/day2-ci` and `<org>/<id>` for every app, exactly
+   under those names in the org (a redirect is never followed), private, on
+   `main`, neither archived nor a mirror, with Actions enabled. Apply creates
+   a missing one empty (`POST /orgs/<org>/repos`: private, no initial commit,
+   default branch `main`) and enables Actions where they are off. A repository
+   that is public, on another default branch, archived or a mirror is
+   `refused`: apply never changes it, and the step fails until an operator
+   does. There is no template yet; the closed world (roadmap step 5) adds the
+   scaffold.
+3. **protection**: one canonical rule, `main`, on every repository: direct
+   push disabled, the branch's own status checks off (the scoped workflow's
+   gate needs only a rule to exist), no required approvals,
+   `block_admin_merge_override`, and every other field at Gitea's default. On
+   `<org>/day2-ci` the bot alone may push (a push allowlist of exactly that
+   user), because apply commits the workflow there. Apply creates a missing
+   rule and sends the whole canonical rule when any platform-owned field
+   differs. A rule decodes exactly: a field the platform does not know fails
+   the step rather than being left unreviewed.
+4. **team**: every repository is in the org team `day2-application-sources`,
+   whose read access the [deploy reads](#deploy-reads) need. The team must
+   already exist; the step fails if it does not, and apply never changes its
+   units or members. No other team is touched.
+5. **workflow**: with `forge.oidc`, `.gitea/scoped_workflows/verification.yml`
+   on `<org>/day2-ci`'s `main` is exactly what `instance ci-workflow` renders.
+   The CLI renders it with the same renderer and host inputs before it starts
+   the plan or apply. Apply commits it through the contents API when it
+   differs, as the bot, with the fixed message `Render app CI's workflow from
+   day2.json`, straight to `main`: there is no pull request. If the CLI could
+   not read the workflow's inputs, the request says why and this step fails
+   with it.
+6. **registration**: with `forge.oidc`, `<org>/day2-ci` is a registered
+   scoped-workflow source of the org and `verification.yml` is required with
+   exactly the [required app check](#derived-names) as its pattern
+   (`/orgs/<org>/actions/scoped-workflows`). Other sources, and the source's
+   other workflows, are left alone. The workflow is committed first, because
+   the forge requires it before its registration.
+
+Without `forge.oidc` the workflow and its registration are `unrendered`, and
+the other steps still run.
+
+- **Apply** reconciles as the bot, with the token in `DAY2_FORGE_TOKEN`. The
+  bot owns the org; only an instance's main-branch apply job may hold its
+  token, never a pull request job. The token is held in memory, sent only to
+  `forge.server`, and never reaches OpenTofu, gcloud or the output. Apply stops
+  at the first step that fails, and then runs no root: every root is
+  `skipped` and the apply exits 6. It never deletes, renames, transfers or
+  archives anything, and it is not bound to the reviewed plan: the desired
+  state is the committed `day2.json`'s (apply already requires it at `HEAD`),
+  and a plan cannot read everything apply writes.
+- **Writes** go through one POST, PUT and PATCH transport, and the host admits
+  each one first against the desired state: only a declared repository, only
+  the canonical rule, only the one team, only the workflow's path and rendered
+  content, only the one source and workflow. A write is never retried; one
+  that went unanswered may have happened, and the next apply reads the forge
+  before it writes again.
+- **Plan** never reads `DAY2_FORGE_TOKEN` and never writes. It reads with the
+  same token as app CI's forge IDs (`AUTODEPLOY_SOURCE_TOKEN`, else
+  `GITEA_TOKEN`) and reports what that token can see: each repository's
+  existence and settings, team membership when the team is readable, and the
+  workflow file's diff. What it cannot read is `unreadable`, never guessed: a
+  protection rule needs repository admin and the registration needs an org
+  owner, so apply reconciles them. Without any read token a plan reads
+  nothing. A failed step fails the plan (exit 6), and the next steps and every
+  root still plan.
+- **Receipt.** The roots receipt's `forge`: the mode, whether every step ran
+  without a failure (`ok`), the token (`read`, `none` or the `bot`'s), the
+  bot identity apply verified, each failed step, every subject (`repository`,
+  `protection`, `team`, `workflow`, `registration` and `required`, each with
+  its repository and outcome) and the workflow file's rendered and current
+  digests with a unified diff. A plan's outcomes are `unchanged`, `create`,
+  `change`, `unreadable` and `refused`; an apply's are `unchanged`,
+  `created`, `changed` and `refused`, with the fields that differed and the
+  workflow commit apply made. Failures name status codes and derived names,
+  never a forge value or the token.
+- **Not reconciled yet:** `<org>/day2-instance` (the live instance repository
+  has not been renamed to its derived name), webhooks, and rejecting a
+  repository `day2.json` does not declare, which is the closed world of
+  roadmap step 5.
 
 ## Rendered inputs
 
@@ -327,9 +422,9 @@ before the root's init:
 ## Plan
 
 `instance plan DIRECTORY PLATFORM NEW_DIRECTORY` validates `day2.json`, renders
-its inputs and runs a read-only OpenTofu plan of every root in apply order:
-`project`, `cluster`, `tenancy`, then `app-edge` per app, then `day2-app` per
-app.
+its inputs, reports the [forge](#forge) org's differences read-only and runs a
+read-only OpenTofu plan of every root in apply order: `project`, `cluster`,
+`tenancy`, then `app-edge` per app, then `day2-app` per app.
 
 - **Platform.** `PLATFORM` is a git repository that contains the `platform`
   commit. Each root plans a private copy of `deploy/gke/stacks/<stack>` read
@@ -370,7 +465,9 @@ app.
     digest of its changes that a later `instance apply` must match.
   - Each root's `plan.txt` is the plan as OpenTofu prints it, with sensitive
     values masked: what an operator reviews before an apply.
-  - The receipt (format 2) also records each day2-app root's `release`: where
+  - The receipt (format 3) records the [forge](#forge) step's report as
+    `forge`.
+  - It also records each day2-app root's `release`: where
     it was read (`selection`, the record's URI, generation, status and digest),
     the candidate record's digest, its source commit, image, artifact, tooling
     image and qualified release, and the digest of its `release.tfvars.json`.
@@ -382,7 +479,8 @@ app.
     a root whose cluster or DNS credentials could not be read, and a project or
     app-edge root whose app CI repository could not be read from the forge
     (`failed_forge`).
-  - The command exits 6 if any root failed, or if the plan could not start.
+  - The command exits 6 if any root or the forge step failed, or if the plan
+    could not start.
   - A plan with changes exits 0; its receipt lists every changed resource,
     pending move, import and output change.
 - **Not planned:** instances with OAuth workload inputs
@@ -398,10 +496,10 @@ app.
 
 ## Apply
 
-`instance apply DIRECTORY PLATFORM PLAN_DIRECTORY NEW_DIRECTORY` runs the same
-roots with the same platform, engine, inputs, credentials and output rules as
-`instance plan`, and applies them as reviewed. Only operators apply by hand; app
-owners never do.
+`instance apply DIRECTORY PLATFORM PLAN_DIRECTORY NEW_DIRECTORY` reconciles the
+[forge](#forge) org as the forge bot, then runs the same roots with the same
+platform, engine, inputs, credentials and output rules as `instance plan`, and
+applies them as reviewed. Only operators apply by hand; app owners never do.
 
 - **Reviewed.** `PLAN_DIRECTORY` is a prior `instance plan` output whose
   `plan.txt` files an operator has read. Its receipt records a digest of each
@@ -439,8 +537,10 @@ owners never do.
   resource is never applied; the root reports `refused_destroy` and lists those
   resources. Output removals do not count. Destructive changes need a reviewed
   operator path outside this command.
-- **Order.** `project`, `cluster` and `tenancy` are shared: every later root
-  reads their state. The host runs no root until each shared root before it has
+- **Order.** The forge step runs first, before any credential is read: unless
+  it reconciled the forge, no root runs and every root reports `skipped`.
+  `project`, `cluster` and `tenancy` are shared: every later root reads their
+  state. The host runs no root until each shared root before it has
   applied, so a failed or refused shared root stops the apply and the roots
   after it report `skipped`. An `app-edge` root reads only the shared roots, so
   its failure stops only itself and its own app's `day2-app` root, which reads
@@ -947,7 +1047,10 @@ The bucket and the federation it trusts are rendered roots' resources (see
 ([InstanceCiWorkflow.roc](../cli/InstanceCiWorkflow.roc)). The host reads two
 inputs for it, with the ambient Google credentials. `--agent` returns the file in
 `result.workflow`. [cli/fixtures/ci-workflow.yml](../cli/fixtures/ci-workflow.yml)
-pins the fixture instance's file.
+pins the fixture instance's file. `instance apply` renders the same file with
+the same inputs and commits it to `<org>/day2-ci` whenever it differs, and
+`instance plan` shows the diff (see [Forge](#forge)), so the rollout
+constraints below hold for the `day2.json` an apply runs.
 
 - **Inputs.** The project's number (`gcloud projects describe`), which the
   provider audience names. Each app's tooling image and tooling distribution:
@@ -1020,8 +1123,8 @@ pins the fixture instance's file.
   writes.
 - **Rollout.** The workflow runs `ci reuse` and `ci check --reuse` from each
   app's tooling image, the one its selected SDK release (`apps.<id>.sdk`)
-  pins. Render and commit this workflow only once every app's selected SDK
-  carries those commands; an app on an older SDK fails its reuse step, and so
+  pins. Apply this workflow only once every app's selected SDK carries those
+  commands; an app on an older SDK fails its reuse step, and so
   its required check, on every run. Afterwards no app can select an SDK below
   them without failing its CI until the workflow is rendered from an older
   platform again, which drops reuse for every app. The renderer does not
@@ -1672,7 +1775,10 @@ promotion decision.
    the check.
 4. **Fixed forge layout (started: [app CI](#app-ci)'s `ci check`, `ci fetch` and
    `ci store`, its rendered workflow, `instance ci-workflow`, and its federation and results buckets in the
-   rendered roots).** Apply reconciles the forge org: the fixed
+   rendered roots; the [forge](#forge) step of `instance apply`, which creates the fixed repositories, sets each
+   one's `main` rule and team access, commits app CI's workflow to `<org>/day2-ci` and registers it as the
+   required scoped workflow, and its read-only report in `instance plan`; not yet `<org>/day2-instance` or
+   webhooks).** Apply reconciles the forge org: the fixed
    repositories, a protection rule on every app's default branch (which is what
    subjects it to the required org workflow) and webhooks. App CI is the required org-scoped workflow in `<org>/day2-ci`, so an
    app repository can neither edit, skip nor impersonate it. App repositories

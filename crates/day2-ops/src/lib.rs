@@ -10,6 +10,7 @@ pub mod ci_workflow;
 pub mod infra;
 pub mod instance_candidate;
 pub mod instance_deploy;
+pub mod instance_forge;
 pub mod instance_release;
 pub mod instance_roots;
 pub mod instance_selection;

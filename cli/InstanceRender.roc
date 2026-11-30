@@ -1,5 +1,7 @@
 import InstanceSpec
+import InstanceCiWorkflow
 import "InstanceSpec.roc" as instance_spec_source : Str
+import "InstanceCiWorkflow.roc" as instance_ci_workflow_source : Str
 import "InstanceRender.roc" as instance_render_source : Str
 import "Names.roc" as names_source : Str
 import "JsonValue.roc" as json_value_source : Str
@@ -17,6 +19,10 @@ import "JsonValue.roc" as json_value_source : Str
 ##
 ## App CI's federation (project) and results buckets (app-edge) render only when day2.json sets forge.oidc; without it
 ## no root renders app CI's variable.
+##
+## A plan's or an apply's request also carries the forge org day2.json derives (`forge`), which the forge step reports
+## or reconciles before the roots: the repositories, the bot and team names, and with forge.oidc app CI's rendered
+## workflow file and its registration's required patterns.
 InstanceRender :: [].{
 
 	## `app_ci_repository` is the forge repository whose IDs the root's app CI variables need, which plan and apply
@@ -278,14 +284,60 @@ InstanceRender :: [].{
 		}
 	}
 
-	## The request `instance plan` or `apply` hands its recipe: every root, in apply order. The host validates every
-	## field again, and refuses a request whose mode differs from the command that started it.
-	request : InstanceSpec, Mode, { instance : Str, checkout : Str, output : Str } -> Str
-	request = |spec, mode, paths| {
+	## The request `instance plan` or `apply` hands its recipe: every root, in apply order, and the forge org. The host
+	## validates every field again, and refuses a request whose mode differs from the command that started it.
+	## `workflow` is app CI's workflow file as `instance ci-workflow` renders it, or why it could not be rendered (its
+	## host inputs could not be read), which the forge step then reports; none without forge.oidc, which app CI needs.
+	request : InstanceSpec, Mode, { instance : Str, checkout : Str, output : Str }, Try(Try(Str, Str), [Null]) -> Str
+	request = |spec, mode, paths, workflow| {
 		names = spec.derived()
 		no_candidate : Try(Str, [Null])
 		no_candidate = Err(Null)
-		rendered(spec, mode, paths, roots(spec).map(|root| root.as_request(names)), no_candidate)
+		rendered(
+			spec,
+			mode,
+			paths,
+			roots(spec).map(|root| root.as_request(names)),
+			no_candidate,
+			Ok(forge(names, workflow)),
+		)
+	}
+
+	## The forge org a plan reports and an apply reconciles, every name derived: `<org>/day2-ci` and every app's
+	## repository, the bot and the team, and app CI's workflow with the registration's required patterns.
+	Forge : {
+		server : Str,
+		org : Str,
+		bot : Str,
+		team : Str,
+		ci_repository : Str,
+		app_repositories : List(Str),
+		workflow : Try(
+			{ path : Str, id : Str, text : Try(Str, [Null]), error : Try(Str, [Null]), patterns : List(Str) },
+			[Null],
+		),
+	}
+
+	forge : InstanceSpec.Derived, Try(Try(Str, Str), [Null]) -> Forge
+	forge = |names, workflow| {
+		server: names.forge_server,
+		org: names.forge_org,
+		bot: names.forge_bot,
+		team: names.source_team,
+		ci_repository: names.ci_repository,
+		app_repositories: names.apps.map(|bound| bound.repository),
+		workflow: workflow.map_ok(
+			|outcome| {
+				path: InstanceCiWorkflow.path,
+				id: InstanceCiWorkflow.workflow_id,
+				text: outcome.map_err(|_| Null),
+				error: match outcome {
+					Ok(_) => Err(Null)
+					Err(reason) => Ok(reason)
+				},
+				patterns: [names.required_check],
+			},
+		),
 	}
 
 	## The request a deploy (`instance deploy`) hands the roots recipe: only the app `id`'s day2-app root, rendered
@@ -300,7 +352,9 @@ InstanceRender :: [].{
 	deploy_request = |spec, id, candidate, paths| {
 		names = spec.derived()
 		match names.apps.keep_if(|bound| bound.id == id).first() {
-			Ok(bound) => Ok(rendered(spec, Mode.Deploy, paths, [Root.Day2App(bound).as_request(names)], Ok(candidate)))
+			Ok(bound) => Ok(
+				rendered(spec, Mode.Deploy, paths, [Root.Day2App(bound).as_request(names)], Ok(candidate), Err(Null)),
+			)
 			Err(_) => Err(UnknownApp(id))
 		}
 	}
@@ -323,9 +377,28 @@ InstanceRender :: [].{
 		variables : Str,
 	}
 
-	## What the host reports after a run: its mode, the exact stacks and engine, and every root's backend, inputs,
-	## status and changed resources; a day2-app root's release, and a deploy's target. `instance_commit` is empty
-	## when the instance is not a git checkout.
+	## One forge subject, as the forge step reports it: what (`repository`, `protection`, `team`, `workflow`,
+	## `registration` or `required`), which repository, the outcome (a plan's `unchanged`, `create`, `change`,
+	## `unreadable` or `refused`; an apply's `unchanged`, `created`, `changed` or `refused`; `unrendered` without
+	## forge.oidc), the platform-owned fields that differ or changed, and the workflow commit an apply made.
+	ForgeItem : { kind : Str, target : Str, outcome : Str, fields : List(Str), commit : Try(Str, [Null]) }
+
+	## The forge step's report: its mode, whether it reconciled (an apply) or read (a plan) without a failure, the
+	## token it used (`read`, `none` or the `bot`'s), the bot identity an apply verified, each failed step, every
+	## subject, and the workflow file's rendered and current digests with their diff.
+	ForgeReceipt : {
+		mode : Str,
+		ok : Bool,
+		token : Str,
+		identity : Try(Str, [Null]),
+		failures : List({ step : Str, error : Str }),
+		items : List(ForgeItem),
+		workflow : Try({ path : Str, rendered : Str, current : Try(Str, [Null]), diff : List(Str) }, [Null]),
+	}
+
+	## What the host reports after a run: its mode, the exact stacks and engine, the forge step's report (none for a
+	## deploy), and every root's backend, inputs, status and changed resources; a day2-app root's release, and a
+	## deploy's target. `instance_commit` is empty when the instance is not a git checkout.
 	Receipt : {
 		format : U64,
 		mode : Str,
@@ -337,6 +410,7 @@ InstanceRender :: [].{
 		instance_commit : Str,
 		instance_clean : Bool,
 		engine : { version : Str, digest : Str },
+		forge : Try(ForgeReceipt, [Null]),
 		roots : List(
 			{
 				label : Str,
@@ -358,8 +432,9 @@ InstanceRender :: [].{
 		directory : Str,
 	}
 
-	## A receipt is accepted only in format 2, for the mode that was run, with that mode's statuses and an `ok`
-	## that agrees with them. Only an apply has skipped roots, and a root is skipped only after a failure. An app
+	## A receipt is accepted only in format 3, for the mode that was run, with that mode's statuses and an `ok`
+	## that agrees with them and with the forge step's. A plan and an apply report their forge step, a deploy none.
+	## Only an apply has skipped roots, and a root is skipped only after a failure, the forge step's included. An app
 	## with no release selection is unreleased in a plan or an apply; a deploy's root is not applied when the deploy
 	## stopped before its apply.
 	receipt : Str, Mode -> Try(Receipt, [InvalidReceipt])
@@ -400,15 +475,22 @@ InstanceRender :: [].{
 		}
 		failed = decoded.roots.any(|root| root.status.starts_with("failed_") or root.status.starts_with("refused_"))
 		skipped = decoded.roots.any(|root| root.status == "skipped")
+		(forge_reported, forge_failed) = match (mode, decoded.forge) {
+			(Mode.Deploy, Err(Null)) => (Bool.True, Bool.False)
+			(Mode.Deploy, Ok(_)) => (Bool.False, Bool.False)
+			(_, Ok(reported)) => (reported.mode == mode.name(), !reported.ok)
+			(_, Err(Null)) => (Bool.False, Bool.False)
+		}
 		if
 			decoded.format
-				== 2
+				== 3
 				and decoded.mode
 					== mode.name()
-					and decoded.roots.all(|root| known.contains(root.status))
-						and decoded.ok
-							== !failed
-							and (failed or !skipped)
+					and forge_reported
+						and decoded.roots.all(|root| known.contains(root.status))
+							and decoded.ok
+								== !(failed or forge_failed)
+								and (failed or forge_failed or !skipped)
 				{
 					Ok(decoded)
 				} else {
@@ -426,15 +508,17 @@ InstanceRender :: [].{
 	}
 }
 
-## The request for `roots` in `mode`, with the CLI's own rendering sources and the instance's releases.
+## The request for `roots` in `mode`, with the CLI's own rendering sources, the instance's releases and, for a plan or
+## an apply, the forge org.
 rendered :
 	InstanceSpec,
 	InstanceRender.Mode,
 	{ instance : Str, checkout : Str, output : Str },
 	List(InstanceRender.RootRequest),
-	Try(Str, [Null]) ->
+	Try(Str, [Null]),
+	Try(InstanceRender.Forge, [Null]) ->
 		Str
-rendered = |spec, mode, paths, selected, candidate| {
+rendered = |spec, mode, paths, selected, candidate, reconciled| {
 	names = spec.derived()
 	Json.to_str({
 		mode: mode.name(),
@@ -452,6 +536,7 @@ rendered = |spec, mode, paths, selected, candidate| {
 			{ path: "cli/InstanceRender.roc", text: instance_render_source },
 			{ path: "cli/Names.roc", text: names_source },
 			{ path: "cli/JsonValue.roc", text: json_value_source },
+			{ path: "cli/InstanceCiWorkflow.roc", text: instance_ci_workflow_source },
 		],
 		roots: selected,
 		# Where a day2-app root's release selection, candidate and SDK release are read and admitted.
@@ -461,6 +546,7 @@ rendered = |spec, mode, paths, selected, candidate| {
 			forge: { server: names.forge_server, org: names.forge_org },
 		},
 		candidate,
+		forge: reconciled,
 	})
 }
 
@@ -625,20 +711,40 @@ expect InstanceRender.Value.Fields([("a\"b", Text("c\\d"))]).json() == "{\"a\\\"
 
 receipt_sample : Str, Bool -> Str
 receipt_sample = |status, ok|
-	\\{"format":2,"mode":"plan","ok":OK,"commit":"c","stacks_tree":"t","checkout":"/p","instance":"/i",
-	\\"instance_commit":"","instance_clean":false,"engine":{"version":"1.12.3","digest":"sha256:e"},
+	\\{"format":3,"mode":"plan","ok":OK,"commit":"c","stacks_tree":"t","checkout":"/p","instance":"/i",
+	\\"instance_commit":"","instance_clean":false,"engine":{"version":"1.12.3","digest":"sha256:e"},"forge":FORGE,
 	\\"roots":[{"label":"project","stack":"project","backend":{"bucket":"b","prefix":"foundation"},"new_root":false,
 	\\"inputs":{"path":"gcp/config/project.tfvars","digest":"sha256:i"},"variables":"sha256:v","status":"STATUS","review":"",
 	\\"changes":[],"plan_digest":"sha256:p","show_digest":"sha256:s","logs":"/o/project","release":null,"target":null}],
 	\\"directory":"/o"}
 		.replace_first("OK", if ok "true" else "false")
 		.replace_first("STATUS", status)
+		.replace_first("FORGE", forge_sample("plan", Bool.True))
+
+## A forge step's report in `mode`, reconciled (or read) or failed at its team step.
+forge_sample : Str, Bool -> Str
+forge_sample = |mode, ok| {
+	failures =
+		if ok "[]" else "[{\"step\":\"team\",\"error\":\"the org team day2-application-sources does not exist\"}]"
+	\\{"mode":"MODE","ok":OK,"token":"read","identity":null,"failures":FAILURES,
+	\\"items":[{"kind":"repository","target":"tools/go","outcome":"unchanged","fields":[],"commit":null}],
+	\\"workflow":null}
+		.replace_first("MODE", mode)
+		.replace_first("OK", if ok "true" else "false")
+		.replace_first("FAILURES", failures)
+}
 
 apply_sample : Str, Bool -> Str
-apply_sample = |status, ok| receipt_sample(status, ok).replace_first("\"mode\":\"plan\"", "\"mode\":\"apply\"")
+apply_sample = |status, ok|
+	receipt_sample(status, ok)
+		.replace_first("\"mode\":\"plan\"", "\"mode\":\"apply\"")
+		.replace_first("\"mode\":\"plan\"", "\"mode\":\"apply\"")
 
 deploy_sample : Str, Bool -> Str
-deploy_sample = |status, ok| receipt_sample(status, ok).replace_first("\"mode\":\"plan\"", "\"mode\":\"deploy\"")
+deploy_sample = |status, ok|
+	receipt_sample(status, ok)
+		.replace_first("\"mode\":\"plan\"", "\"mode\":\"deploy\"")
+		.replace_first(forge_sample("plan", Bool.True), "null")
 
 # A day2-app root's release, as the host records it.
 release_sample : Str
@@ -686,10 +792,54 @@ expect InstanceRender.receipt(deploy_sample("applied", Bool.True), InstanceRende
 # A receipt of the earlier format is refused.
 expect
 	InstanceRender.receipt(
-		receipt_sample("no_changes", Bool.True).replace_first("\"format\":2", "\"format\":1"),
+		receipt_sample("no_changes", Bool.True).replace_first("\"format\":3", "\"format\":2"),
 		InstanceRender.Mode.Plan,
 	)
 		.is_err()
+# A plan and an apply report their forge step, and its failure fails them; a deploy has none.
+expect InstanceRender.receipt(
+	deploy_sample("applied", Bool.True)
+		.replace_first("\"forge\":null", "\"forge\":${forge_sample("deploy", Bool.True)}"),
+	InstanceRender.Mode.Deploy,
+)
+	.is_err()
+expect InstanceRender.receipt(
+	receipt_sample("no_changes", Bool.True).replace_first(forge_sample("plan", Bool.True), "null"),
+	InstanceRender.Mode.Plan,
+)
+	.is_err()
+expect InstanceRender.receipt(
+	receipt_sample("no_changes", Bool.True)
+		.replace_first(forge_sample("plan", Bool.True), forge_sample("apply", Bool.True)),
+	InstanceRender.Mode.Plan,
+)
+	.is_err()
+# A plan whose forge read failed still plans its roots, and fails.
+expect InstanceRender.receipt(
+	receipt_sample("no_changes", Bool.False)
+		.replace_first(forge_sample("plan", Bool.True), forge_sample("plan", Bool.False)),
+	InstanceRender.Mode.Plan,
+)
+	.is_ok()
+expect InstanceRender.receipt(
+	receipt_sample("no_changes", Bool.True)
+		.replace_first(forge_sample("plan", Bool.True), forge_sample("plan", Bool.False)),
+	InstanceRender.Mode.Plan,
+)
+	.is_err()
+# An apply whose forge step failed runs no root: every root is skipped.
+expect InstanceRender.receipt(
+	apply_sample("skipped", Bool.False)
+		.replace_first(forge_sample("apply", Bool.True), forge_sample("apply", Bool.False)),
+	InstanceRender.Mode.Apply("/r"),
+)
+	.is_ok()
+expect InstanceRender.receipt(
+	apply_sample("skipped", Bool.True)
+		.replace_first(forge_sample("apply", Bool.True), forge_sample("apply", Bool.False)),
+	InstanceRender.Mode.Apply("/r"),
+)
+	.is_err()
 # A day2-app root's release decodes with its selection.
 expect match InstanceRender.receipt(released_sample, InstanceRender.Mode.Plan) {
 	Ok(receipt) => match receipt.roots.first() {
@@ -702,7 +852,7 @@ expect match InstanceRender.receipt(released_sample, InstanceRender.Mode.Plan) {
 	Err(_) => Bool.False
 }
 
-# The request carries its mode and the CLI's own rendering sources.
+# The request carries its mode, the CLI's own rendering sources and the forge org.
 expect match InstanceSpec.from_json(sample) {
 	Ok(spec) => {
 		request =
@@ -710,11 +860,69 @@ expect match InstanceSpec.from_json(sample) {
 				spec,
 				InstanceRender.Mode.Apply("/reviewed"),
 				{ instance: "i", checkout: "p", output: "o" },
+				Err(Null),
 			)
 		request.contains("\"path\":\"cli/InstanceRender.roc\"")
-			and request.contains("\"mode\":\"apply\"")
-				and request.contains("\"reviewed\":\"/reviewed\"")
-					and request.contains("\"candidate\":null")
+			and request.contains("\"path\":\"cli/InstanceCiWorkflow.roc\"")
+				and request.contains("\"mode\":\"apply\"")
+					and request.contains("\"reviewed\":\"/reviewed\"")
+						and request.contains("\"candidate\":null")
+							and request.contains("\"workflow\":null")
+	}
+	Err(_) => Bool.False
+}
+
+forge_summary : Str -> Try({ forge : InstanceRender.Forge }, Str)
+forge_summary = |request| Json.parse(request).map_err(|_| "invalid forge request")
+
+# The forge org is derived: day2-ci and every app's repository, the bot and team, and with a rendered workflow its
+# path, registration ID and the required check as its one pattern.
+expect match InstanceSpec.from_json(sample) {
+	Ok(spec) => {
+		request = InstanceRender.request(
+			spec,
+			InstanceRender.Mode.Plan,
+			{ instance: "i", checkout: "p", output: "o" },
+			Ok(Ok("name: day2\n")),
+		)
+		match forge_summary(request) {
+			Ok(decoded) => decoded.forge == {
+				server: "https://git.example.com",
+				org: "tools",
+				bot: "day2-instance",
+				team: "day2-application-sources",
+				ci_repository: "tools/day2-ci",
+				app_repositories: ["tools/go", "tools/home"],
+				workflow: Ok({
+					path: ".gitea/scoped_workflows/verification.yml",
+					id: "verification.yml",
+					text: Ok("name: day2\n"),
+					error: Err(Null),
+					patterns: ["tools/day2-ci: day2 / verification (pull_request)"],
+				}),
+			}
+			Err(_) => Bool.False
+		}
+	}
+	Err(_) => Bool.False
+}
+
+# A workflow whose inputs could not be read says why, for the forge step to report.
+expect match InstanceSpec.from_json(sample) {
+	Ok(spec) => {
+		request = InstanceRender.request(
+			spec,
+			InstanceRender.Mode.Plan,
+			{ instance: "i", checkout: "p", output: "o" },
+			Ok(Err("no project number")),
+		)
+		match forge_summary(request) {
+			Ok(decoded) => match decoded.forge.workflow {
+				Ok(workflow) => workflow.text == Err(Null) and workflow.error == Ok("no project number")
+				Err(_) => Bool.False
+			}
+			Err(_) => Bool.False
+		}
 	}
 	Err(_) => Bool.False
 }
@@ -736,7 +944,13 @@ request_summary = |request| Json.parse(request).map_err(|_| "invalid app root re
 # Plan and apply run every root, the day2-app roots last, with where the instance's releases live.
 expect match InstanceSpec.from_json(sample) {
 	Ok(spec) => {
-		request = InstanceRender.request(spec, InstanceRender.Mode.Plan, { instance: "i", checkout: "p", output: "o" })
+		request =
+			InstanceRender.request(
+				spec,
+				InstanceRender.Mode.Plan,
+				{ instance: "i", checkout: "p", output: "o" },
+				Err(Null),
+			)
 		match request_summary(request) {
 			Ok(decoded) => match decoded.roots.last() {
 				Ok(home) =>
@@ -764,6 +978,7 @@ expect match InstanceSpec.from_json(sample) {
 				Ok(decoded) => decoded.mode == "deploy" and decoded.reviewed == Err(Null)
 					and decoded.roots.map(|root| root.label) == ["day2-app/go"]
 						and decoded.candidate == Ok("/c/candidate.json")
+							and request.contains("\"forge\":null")
 				Err(_) => Bool.False
 			}
 			Err(_) => Bool.False

@@ -114,7 +114,18 @@ InstanceSpec :: {
 		apply_identity : Str,
 		instance_repository : Str,
 		ci_repository : Str,
+
+		## The required pattern of app CI's scoped-workflow registration, the one place it is derived: instance apply
+		## registers `<org>/day2-ci`'s workflow as required with exactly this pattern.
 		required_check : Str,
+
+		## The forge user instance apply reconciles the forge org as, an owner of the org. Only the main-branch apply
+		## job holds its token. It is also the only user that may push to `<org>/day2-ci`'s main.
+		forge_bot : Str,
+
+		## The org team every platform repository is in; its read access serves the deploy reads. The team must exist,
+		## and apply never changes its units or members.
+		source_team : Str,
 
 		## The workload identity pool and providers app CI's store step federates through: Google STS exchanges the
 		## git-oidc token for a provider's audience, which also needs the project's number, discovered when the workflow
@@ -181,6 +192,8 @@ InstanceSpec :: {
 			instance_repository: "${spec.org}/day2-instance",
 			ci_repository: "${spec.org}/day2-ci",
 			required_check: "${spec.org}/day2-ci: ${required_context}",
+			forge_bot,
+			source_team,
 			ci_workload_identity: { pool: "day2-ci", provider: "gitea", pull_request_provider: "gitea-pr" },
 			ci_token_request: spec.oidc.map_ok(|oidc| "${oidc}/token?v=1"),
 			artifact_registry: registry,
@@ -208,6 +221,14 @@ platform_state_prefixes = {
 	app_edge: "platform/app",
 	day2: "day2",
 }
+
+## The forge user every instance's apply runs as. Platform-owned names start with `day2-`, which no app ID may.
+forge_bot : Str
+forge_bot = "day2-instance"
+
+## The org team whose read access every platform repository grants the deploy reads.
+source_team : Str
+source_team = "day2-application-sources"
 
 ## The one GKE cluster every instance runs.
 cluster_name : Str
@@ -715,45 +736,52 @@ expect match InstanceSpec.from_json(sample) {
 				== "tools/day2-ci"
 				and names.required_check
 					== "tools/day2-ci: day2 / verification (pull_request)"
-					and names.sdk_registry
-						== "us-central1-docker.pkg.dev/exampleco-tools/day2"
-						and names.tofu_state_bucket
-							== "exampleco-tools-tofu-state"
-							and first
-								== Ok({
-									id: "go",
-									delivery: "automatic",
-									sdk: "sha256:98fb0ae80067840dd056a3c71ddfb482c756ce9475ec34a572cd8698c733f848",
-									owners: ["lin@example.com"],
-									admins: ["lin@example.com", "tools-infra@exampleco-tools.iam.gserviceaccount.com"],
-									size: "standard",
-									verification: 4,
-									schedules: "enabled",
-									extension: Ok({
-										id: "jldmikbinomhomcbmeppagennfohakni",
-										crx: "go.crx",
-										update_url: "https://go.apps.example.com/downloads/updates.xml",
-										downloads: ["/downloads/go.crx", "/downloads/updates.xml"],
-										signing_secret: "go-chrome-extension-signing-key",
-									}),
-									repository: "tools/go",
-									hostname: "go.apps.example.com",
-									namespace: "app-go",
-									image: "us-central1-docker.pkg.dev/exampleco-tools/go/go",
-									state_bucket: "exampleco-tools-go-state",
-									state_prefix: "day2-app/go",
-									edge_state_prefix: "platform/app/go",
-									backup_bucket: "exampleco-tools-go-backups",
-									ci_bucket: "exampleco-tools-go-ci",
-									runtime_resources: {
-										memory_mib: 512,
-										cpu_millis: 1000,
-										process_limit: 1024,
-										http_concurrency: 4,
-										shutdown_seconds: 30,
-									},
-									sqlite_storage_gb: 5,
-								})
+					and names.forge_bot
+						== "day2-instance"
+						and names.source_team
+							== "day2-application-sources"
+							and names.sdk_registry
+								== "us-central1-docker.pkg.dev/exampleco-tools/day2"
+								and names.tofu_state_bucket
+									== "exampleco-tools-tofu-state"
+									and first
+										== Ok({
+											id: "go",
+											delivery: "automatic",
+											sdk: "sha256:98fb0ae80067840dd056a3c71ddfb482c756ce9475ec34a572cd8698c733f848",
+											owners: ["lin@example.com"],
+											admins: [
+												"lin@example.com",
+												"tools-infra@exampleco-tools.iam.gserviceaccount.com",
+											],
+											size: "standard",
+											verification: 4,
+											schedules: "enabled",
+											extension: Ok({
+												id: "jldmikbinomhomcbmeppagennfohakni",
+												crx: "go.crx",
+												update_url: "https://go.apps.example.com/downloads/updates.xml",
+												downloads: ["/downloads/go.crx", "/downloads/updates.xml"],
+												signing_secret: "go-chrome-extension-signing-key",
+											}),
+											repository: "tools/go",
+											hostname: "go.apps.example.com",
+											namespace: "app-go",
+											image: "us-central1-docker.pkg.dev/exampleco-tools/go/go",
+											state_bucket: "exampleco-tools-go-state",
+											state_prefix: "day2-app/go",
+											edge_state_prefix: "platform/app/go",
+											backup_bucket: "exampleco-tools-go-backups",
+											ci_bucket: "exampleco-tools-go-ci",
+											runtime_resources: {
+												memory_mib: 512,
+												cpu_millis: 1000,
+												process_limit: 1024,
+												http_concurrency: 4,
+												shutdown_seconds: 30,
+											},
+											sqlite_storage_gb: 5,
+										})
 	}
 	Err(_) => Bool.False
 }

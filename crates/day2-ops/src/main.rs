@@ -2,8 +2,8 @@
 use anyhow::{Context, Result, ensure};
 use day2_ops::{
     backup, chrome_extension, ci_check, ci_fetch, ci_reuse, ci_store, ci_workflow, infra,
-    instance_candidate, instance_deploy, instance_release, instance_roots, instance_selection,
-    instance_source, local_dev, maintenance, process, projection,
+    instance_candidate, instance_deploy, instance_forge, instance_release, instance_roots,
+    instance_selection, instance_source, local_dev, maintenance, process, projection,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -717,6 +717,37 @@ impl Operations {
                 let summary = session.summary();
                 self.instance_session = Some(session);
                 Ok(summary)
+            }
+            // A plan's or an apply's forge step, after the roots are prepared and before their credentials. The
+            // roots session's mode fixes the forge's: a plan gets the read token and no write transport, an apply
+            // the forge bot's token; a deploy has no forge step.
+            "instance-forge-prepare" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {}
+                input::<Input>(&request)?;
+                let mode = match self.instance_mode {
+                    Some(instance_roots::Mode::Plan) => instance_forge::Mode::Plan,
+                    Some(instance_roots::Mode::Apply) => instance_forge::Mode::Apply,
+                    _ => anyhow::bail!("only day2 instance plan or apply runs the forge step"),
+                };
+                let session = self
+                    .instance_session
+                    .as_mut()
+                    .context("instance session required")?;
+                session.forge_prepare(instance_forge::Effects::native(mode)?)
+            }
+            "instance-forge-step" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Input {
+                    name: String,
+                }
+                let name = input::<Input>(&request)?.name;
+                self.instance_session
+                    .as_mut()
+                    .context("instance session required")?
+                    .forge_step(&name)
             }
             "instance-roots-credentials" => self
                 .instance_session

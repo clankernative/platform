@@ -19,8 +19,11 @@ import "fixtures/ci-workflow.yml" as golden_workflow : Str
 ## the push provider and a pull request run as the pull request provider, which creates results only below `pr/`.
 InstanceCiWorkflow :: [].{
 
+	## The workflow's ID in the org's scoped-workflow registration: its file name.
+	workflow_id = "verification.yml"
+
 	## Where the rendered file lives in <org>/day2-ci.
-	path = ".gitea/scoped_workflows/verification.yml"
+	path = ".gitea/scoped_workflows/${workflow_id}"
 
 	## One app's selected SDK release, as the host read it: its tooling image and its precompiled tooling distribution,
 	## the SDK identity a checked artifact's receipt records.
