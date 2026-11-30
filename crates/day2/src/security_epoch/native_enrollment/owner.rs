@@ -2953,12 +2953,15 @@ struct ControllerNativeRetirement<'role> {
 /// ACK or a Known publication. There is intentionally no successful-disposal
 /// or owner/stage getter: the concrete consuming storage join must supply it.
 /// Dropping this owner, including after real retirement, poisons its actual App.
-pub(in crate::security_epoch) struct RetiredBackupAppNative<'role> {
-    stage: EnrolledRoleStage<'role>,
+pub(in crate::security_epoch) struct RetiredBackupAppNative<'retired, 'role> {
+    // The owning App carrier retains the actual stage. This exclusive loan
+    // prevents any other access until disposition; the native frame itself
+    // must still be Request(Owned), never a detached saved/restore borrow.
+    stage: &'retired mut EnrolledRoleStage<'role>,
     original: Option<NativeOriginalRefusal>,
 }
 
-impl Drop for RetiredBackupAppNative<'_> {
+impl Drop for RetiredBackupAppNative<'_, '_> {
     fn drop(&mut self) {
         self.stage.owner.refused = true;
         self.stage.acquisition.refuse();
@@ -3013,19 +3016,20 @@ impl RetainedControllerNative<'_> {
 }
 
 impl<'role> EnrolledRoleStage<'role> {
-    /// Consume the actual App-owned Current original after the concrete Source
-    /// join's final file/counter/OLD posts. An ordinary finish, borrowed request
-    /// or Controller/restore turn cannot supply this terminal native owner.
+    /// Exclusively retain the carrier's actual owned App Current stage after
+    /// the concrete Source join's final file/counter/OLD posts. Borrowing this
+    /// owned stage is not native borrowed-frame detachment. An ordinary finish,
+    /// saved/restore frame or Controller turn cannot supply this native loan.
     /// Nothing after retire_owned may sample the old original or do I/O.
-    pub(in crate::security_epoch) fn retire_backup_app_native(
-        self,
-    ) -> Result<RetiredBackupAppNative<'role>> {
+    pub(in crate::security_epoch) fn retire_backup_app_native<'retired>(
+        &'retired mut self,
+    ) -> Result<RetiredBackupAppNative<'retired, 'role>> {
         // Install whole-owner negative cleanup BEFORE any fallible check.
         let mut retired = RetiredBackupAppNative {
             stage: self,
             original: None,
         };
-        let stage = &mut retired.stage;
+        let stage = &mut *retired.stage;
         stage.require_current_role()?;
         ensure!(
             stage.owner.role == NativeRole::AppHost,
@@ -3985,7 +3989,7 @@ const _: () = {
             let _ = <PreparedRestoredAppConfirmation as Ambiguous<_>>::check;
             let _ = <InstalledRestoredAppConfirmation as Ambiguous<_>>::check;
             let _ = <RetainedControllerNative<'static> as Ambiguous<_>>::check;
-            let _ = <RetiredBackupAppNative<'static> as Ambiguous<_>>::check;
+            let _ = <RetiredBackupAppNative<'static, 'static> as Ambiguous<_>>::check;
             let _ = <RestoredControllerRequestAttempt<'static,'static,'static> as Ambiguous<_>>::check;
             let _ = <RestoredControllerPeerInputs<'static> as Ambiguous<_>>::check;
             let _ = <RestoredControllerPeerAttempt<'static, 'static, 'static, 'static, 'static> as Ambiguous<_,>>::check;
