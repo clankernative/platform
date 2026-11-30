@@ -537,77 +537,29 @@ impl RetainedScheduledBackupAction<'_> {
     }
 }
 
+/// Whole actual outer attempt, installed before any capture work. Its negative
+/// duty is independent of every child retirement field. No successful disarm,
+/// detached marker, native getter or accepting completion exists in this slice.
+struct ScheduledBackupCaptureAttempt<'controller, 'input> {
+    action: RetainedScheduledBackupAction<'controller>,
+    storage: &'input mut crate::security_epoch::bootstrap::ActiveControllerStorageContinuity,
+    root: &'input mut crate::security_epoch::bootstrap::KnownScheduledBackupRoot,
+    metadata: &'input crate::store::InitialStoreMetadata,
+}
+
 impl<'controller> RetainedScheduledBackupAction<'controller> {
     pub(in crate::security_epoch) fn capture_and_handoff(
-        mut self,
+        self,
         storage: &mut crate::security_epoch::bootstrap::ActiveControllerStorageContinuity,
         root: &mut crate::security_epoch::bootstrap::KnownScheduledBackupRoot,
         metadata: &crate::store::InitialStoreMetadata,
     ) -> Result<RetiredScheduledBackupAction<'controller>> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (storage, root, metadata);
-            self.refuse();
-            anyhow::bail!("native_scheduled_backup_platform_unsupported");
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.parent.check()?;
-                // Keep the exact lexical stage in this unmoved local while the
-                // callee verifies the input seal; only then may it consume it.
-                let mut stage = Some(
-                    self.parent
-                        .controller
-                        .borrow_saved_backup_request(&mut self.parent.request)?,
-                );
-                let current = stage
-                    .as_mut()
-                    .ok_or_else(|| anyhow::anyhow!("backup_attempt_stage_missing"))?;
-                let intent = self
-                    .requester
-                    .frozen_intent_data(current, &mut self.parent.original)?;
-                let action = self
-                    .requester
-                    .source_action_data(current, &mut self.parent.original)?;
-                let original = std::ptr::from_ref(&self.parent.original);
-                let mut requester = ScheduledBackupRequesterLoan {
-                    requester: &mut self.requester,
-                    original: &mut self.parent.original,
-                    local: std::marker::PhantomData,
-                };
-                let permit = RootAttemptActionPermit {
-                    parent_refused: &mut self.parent.refused,
-                    stage: std::ptr::from_ref(current),
-                    requester: std::ptr::from_ref(&requester),
-                    original,
-                    intent: day2_capabilities::Digest::new(&intent),
-                    action: action.clone(),
-                    transfer_resources: std::ptr::from_ref(&self.parent.transfer_resources),
-                };
-                let pending = storage.begin_pending_scheduled_capture(
-                    &mut stage,
-                    &mut requester,
-                    root,
-                    crate::security_epoch::bootstrap::FrozenBackupAttemptData {
-                        intent: &intent,
-                        action: &action,
-                    },
-                    permit,
-                    &mut self.parent.transfer_resources,
-                )?;
-                pending.capture_and_handoff(metadata)
-            }));
-            // Even successful intermediate native completion cannot replace this
-            // actual saved request's independent requester + native post.
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
-            if !matches!(&requested, Ok(Ok(_))) || !matches!(&checked, Ok(Ok(()))) {
-                self.refuse();
-                storage.refuse();
-                root.refuse();
-            }
-            settle(requested, checked).map(|unavailable| match unavailable {})
-        }
+        ScheduledBackupCaptureAttempt {
+            action: self,
+            storage,
+            root,
+            metadata,
+        }.capture_fixed()
     }
 
     /// Final native-only retirement, not capture-ready or handoff completion.
@@ -624,6 +576,88 @@ impl<'controller> RetainedScheduledBackupAction<'controller> {
         // actual sample. The whole requester/socket/frame ownership moves.
         self.parent.retired = true;
         Ok(RetiredScheduledBackupAction { _action: self })
+    }
+}
+
+impl<'controller> ScheduledBackupCaptureAttempt<'controller, '_> {
+    fn capture_fixed(mut self) -> Result<RetiredScheduledBackupAction<'controller>> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (&self.storage, &self.root, self.metadata);
+            self.action.refuse();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.action.parent.check()?;
+                // Keep the exact lexical stage in this unmoved local while the
+                // callee verifies the input seal; only then may it consume it.
+                let mut stage = Some(
+                    self.action.parent
+                        .controller
+                        .borrow_saved_backup_request(&mut self.action.parent.request)?,
+                );
+                let current = stage
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("backup_attempt_stage_missing"))?;
+                let intent = self
+                    .action
+                    .requester
+                    .frozen_intent_data(current, &mut self.action.parent.original)?;
+                let action = self
+                    .action
+                    .requester
+                    .source_action_data(current, &mut self.action.parent.original)?;
+                let original = std::ptr::from_ref(&self.action.parent.original);
+                let mut requester = ScheduledBackupRequesterLoan {
+                    requester: &mut self.action.requester,
+                    original: &mut self.action.parent.original,
+                    local: std::marker::PhantomData,
+                };
+                let permit = RootAttemptActionPermit {
+                    parent_refused: &mut self.action.parent.refused,
+                    stage: std::ptr::from_ref(current),
+                    requester: std::ptr::from_ref(&requester),
+                    original,
+                    intent: day2_capabilities::Digest::new(&intent),
+                    action: action.clone(),
+                    transfer_resources: std::ptr::from_ref(&self.action.parent.transfer_resources),
+                };
+                let pending = self.storage.begin_pending_scheduled_capture(
+                    &mut stage,
+                    &mut requester,
+                    &mut *self.root,
+                    crate::security_epoch::bootstrap::FrozenBackupAttemptData {
+                        intent: &intent,
+                        action: &action,
+                    },
+                    permit,
+                    &mut self.action.parent.transfer_resources,
+                )?;
+                pending.capture_and_handoff(self.metadata)
+            }));
+            // Even successful intermediate native completion cannot replace this
+            // actual saved request's independent requester + native post.
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.action.check()));
+            if !matches!(&requested, Ok(Ok(_))) || !matches!(&checked, Ok(Ok(()))) {
+                self.action.refuse();
+                self.storage.refuse();
+                self.root.refuse();
+            }
+            settle(requested, checked).map(|unavailable| match unavailable {})
+        }
+    }
+
+}
+
+impl Drop for ScheduledBackupCaptureAttempt<'_, '_> {
+    fn drop(&mut self) {
+        // Memory-only refusal, even after partial child retirement. The whole
+        // action/resources stay owned until all entered posts have settled.
+        self.action.refuse();
+        self.storage.refuse();
+        self.root.refuse();
     }
 }
 
@@ -682,6 +716,7 @@ const _: () = {
     }
     closed!(PendingScheduledBackupAction<'static>);
     closed!(RetainedScheduledBackupAction<'static>);
+    closed!(ScheduledBackupCaptureAttempt<'static, 'static>);
     closed!(RetiredScheduledBackupAction<'static>);
     closed!(RootAttemptActionPermit<'static>);
     closed!(ScheduledBackupRequesterLoan<'static>);
@@ -762,12 +797,12 @@ mod requester_loan_source_tests {
         }
         let (owner, method, value) = &values[0];
         let expected: syn::ExprStruct = syn::parse_quote!(ScheduledBackupRequesterLoan {
-            requester: &mut self.requester,
-            original: &mut self.parent.original,
+            requester: &mut self.action.requester,
+            original: &mut self.action.parent.original,
             local: std::marker::PhantomData,
         });
-        owner.as_deref() == Some("RetainedScheduledBackupAction < 'controller >")
-            && method.as_deref() == Some("capture_and_handoff")
+        owner.as_deref() == Some("ScheduledBackupCaptureAttempt < 'controller , '_ >")
+            && method.as_deref() == Some("capture_fixed")
             && value.to_token_stream().to_string() == expected.to_token_stream().to_string()
     }
 
@@ -776,9 +811,9 @@ mod requester_loan_source_tests {
         let source = include_str!("scheduled_backup_action.rs");
         assert!(actual_factory(source));
         for (old, new) in [
-            ("requester: &mut self.requester", "requester: other"),
+            ("requester: &mut self.action.requester", "requester: other"),
             (
-                "original: &mut self.parent.original",
+                "original: &mut self.action.parent.original",
                 "original: &mut other",
             ),
         ] {
@@ -1065,8 +1100,8 @@ pub(in crate::security_epoch) fn linux_source_body(
             anyhow::bail!("native_scheduled_backup_platform_unsupported");
         }),
         syn::parse_quote!({
-            let _ = (storage, root, metadata);
-            self.refuse();
+            let _ = (&self.storage, &self.root, self.metadata);
+            self.action.refuse();
             anyhow::bail!("native_scheduled_backup_platform_unsupported");
         }),
     ];
