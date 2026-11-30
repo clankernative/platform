@@ -389,33 +389,45 @@ mod source_close_controls {
     }
 
     fn fixed_signer_guard(source: &str) -> bool {
-        let real=method(source, "EnrolledStorageStage", "sign_backup_source_closed");
+        let real = method(source, "EnrolledStorageStage", "sign_backup_source_closed");
         let body = normalized(&real.block);
-        let syn::Stmt::Local(local)=&real.block.stmts[0] else{return false;};
-        let Some(init)=&local.init else{return false;};
-        let syn::Expr::Call(catch)=&*init.expr else{return false;};
-        let syn::Expr::Call(assert)=&catch.args[0] else{return false;};
-        let syn::Expr::Closure(closure)=&assert.args[0] else{return false;};
-        let syn::Expr::Block(block)=&*closure.body else{return false;};
-        let expected:syn::Stmt=syn::parse_quote!(closing.begin_signing()?;);
-        normalized(&block.block.stmts[0])==normalized(&expected)
-        && body.matches("closing . begin_signing ()").count()==1
-        && ordered(
-            &body,
-            &[
-                "closing . begin_signing () ?",
-                "require_current_role",
-                "NativeRole :: EpochController",
-                "storage_statement_data",
-                "closing . check (self . stage , & sender , exchange) ?",
-                "Body :: BackupSourceClosed",
-                "self . stage . check () ?",
-                ". key . sign",
-                "self . stage . check () ?",
-                "let post = std :: panic :: catch_unwind",
-                "closing . check (self . stage , & sender , exchange)",
-            ],
-        )
+        let syn::Stmt::Local(local) = &real.block.stmts[0] else {
+            return false;
+        };
+        let Some(init) = &local.init else {
+            return false;
+        };
+        let syn::Expr::Call(catch) = &*init.expr else {
+            return false;
+        };
+        let syn::Expr::Call(assert) = &catch.args[0] else {
+            return false;
+        };
+        let syn::Expr::Closure(closure) = &assert.args[0] else {
+            return false;
+        };
+        let syn::Expr::Block(block) = &*closure.body else {
+            return false;
+        };
+        let expected: syn::Stmt = syn::parse_quote!(closing.begin_signing()?;);
+        normalized(&block.block.stmts[0]) == normalized(&expected)
+            && body.matches("closing . begin_signing ()").count() == 1
+            && ordered(
+                &body,
+                &[
+                    "closing . begin_signing () ?",
+                    "require_current_role",
+                    "NativeRole :: EpochController",
+                    "storage_statement_data",
+                    "closing . check (self . stage , & sender , exchange) ?",
+                    "Body :: BackupSourceClosed",
+                    "self . stage . check () ?",
+                    ". key . sign",
+                    "self . stage . check () ?",
+                    "let post = std :: panic :: catch_unwind",
+                    "closing . check (self . stage , & sender , exchange)",
+                ],
+            )
     }
 
     #[test]
@@ -427,7 +439,10 @@ mod source_close_controls {
             normalized(&method(source, "EnrolledStorageStage", "sign_backup_source_closed").block);
         for (old, new) in [
             ("closing . begin_signing () ? ;", ""),
-            ("closing . begin_signing () ? ;", "closing . begin_signing () ? ; closing . begin_signing () ? ;"),
+            (
+                "closing . begin_signing () ? ;",
+                "closing . begin_signing () ? ; closing . begin_signing () ? ;",
+            ),
             (
                 "closing . check (self . stage , & sender , exchange) ? ;",
                 "",
@@ -461,83 +476,144 @@ mod source_close_controls {
         // signer exists here. Only the actual negative reducer is exercised;
         // these empty fixtures cannot pass the real source check.
         for cut in 0..3 {
-            let mut state=super::SourceCloseSigningState {same:None,statement:None,exchange:None,attempted:false,key_attempted:false,refused:false};
-            let mut content=None;
+            let mut state = super::SourceCloseSigningState {
+                same: None,
+                statement: None,
+                exchange: None,
+                attempted: false,
+                key_attempted: false,
+                refused: false,
+            };
+            let mut content = None;
             {
-                let mut loan=super::SourceCloseSigningLoan {state:&mut state,content:&mut content};
+                let mut loan = super::SourceCloseSigningLoan {
+                    state: &mut state,
+                    content: &mut content,
+                };
                 loan.spend().unwrap();
                 loan.begin_signing().unwrap();
                 match cut {
-                    1=>loan.refuse(),
-                    2=>{
-                        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||std::panic::panic_any(7_u8))).is_err());
+                    1 => loan.refuse(),
+                    2 => {
+                        assert!(
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                std::panic::panic_any(7_u8)
+                            }))
+                            .is_err()
+                        );
                         loan.refuse();
                     }
-                    _=>{}
+                    _ => {}
                 }
                 assert!(loan.begin_signing().is_err());
             }
-            assert!(state.attempted && state.key_attempted && state.refused && state.same.is_none());
-            let mut loan=super::SourceCloseSigningLoan {state:&mut state,content:&mut content};
+            assert!(
+                state.attempted && state.key_attempted && state.refused && state.same.is_none()
+            );
+            let mut loan = super::SourceCloseSigningLoan {
+                state: &mut state,
+                content: &mut content,
+            };
             assert!(loan.spend().is_err());
             assert!(loan.begin_signing().is_err());
         }
-        let mut state=super::SourceCloseSigningState {same:None,statement:None,exchange:None,attempted:false,key_attempted:false,refused:false};
-        let mut content=None;
-        let mut loan=super::SourceCloseSigningLoan {state:&mut state,content:&mut content};
+        let mut state = super::SourceCloseSigningState {
+            same: None,
+            statement: None,
+            exchange: None,
+            attempted: false,
+            key_attempted: false,
+            refused: false,
+        };
+        let mut content = None;
+        let mut loan = super::SourceCloseSigningLoan {
+            state: &mut state,
+            content: &mut content,
+        };
         assert!(loan.begin_signing().is_err());
         assert!(loan.spend().is_err());
         assert!(loan.begin_signing().is_err());
         assert!(state.attempted && state.key_attempted && state.refused);
-        let source=include_str!("source.rs");
-        let expected:syn::Block=syn::parse_quote!({
-            let spent=std::mem::replace(&mut self.state.key_attempted,true);
+        let source = include_str!("source.rs");
+        let expected: syn::Block = syn::parse_quote!({
+            let spent = std::mem::replace(&mut self.state.key_attempted, true);
             if spent || !self.state.attempted || self.state.refused {
                 self.refuse();
                 anyhow::bail!("backup_source_close_key_spent");
             }
             Ok(())
         });
-        let actual=normalized(&method(source,"SourceCloseSigningLoan","begin_signing").block);
-        assert_eq!(actual,normalized(&expected));
-        for(old,new)in[("std :: mem :: replace (& mut self . state . key_attempted , true)","false"),("spent || ! self . state . attempted || self . state . refused","false")] {
-            assert_eq!(actual.matches(old).count(),1);
-            assert_ne!(actual.replacen(old,new,1),normalized(&expected));
+        let actual = normalized(&method(source, "SourceCloseSigningLoan", "begin_signing").block);
+        assert_eq!(actual, normalized(&expected));
+        for (old, new) in [
+            (
+                "std :: mem :: replace (& mut self . state . key_attempted , true)",
+                "false",
+            ),
+            (
+                "spent || ! self . state . attempted || self . state . refused",
+                "false",
+            ),
+        ] {
+            assert_eq!(actual.matches(old).count(), 1);
+            assert_ne!(actual.replacen(old, new, 1), normalized(&expected));
         }
     }
 
-    fn closed_owner_guard(source:&str)->bool {
-        let expected:syn::Block=syn::parse_quote!({
+    fn closed_owner_guard(source: &str) -> bool {
+        let expected: syn::Block = syn::parse_quote!({
             let result = (|| {
                 ensure!(
-                    self.state.attempted && self.state.key_attempted && !self.state.refused
+                    self.state.attempted
+                        && self.state.key_attempted
+                        && !self.state.refused
                         && self.content.is_some()
                         && self.state.statement.as_ref() == Some(statement)
                         && self.state.exchange.as_ref() == Some(exchange),
                     "backup_source_close_signer_changed"
                 );
-                self.state.same.as_mut().ok_or_else(||anyhow::anyhow!("backup_source_close_owner_missing"))?.check(stage)
+                self.state
+                    .same
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("backup_source_close_owner_missing"))?
+                    .check(stage)
             })();
-            if result.is_err() { self.refuse(); stage.refuse_serving(); }
+            if result.is_err() {
+                self.refuse();
+                stage.refuse_serving();
+            }
             result
         });
-        normalized(&method(source,"SourceCloseSigningLoan","check").block)==normalized(&expected)
+        normalized(&method(source, "SourceCloseSigningLoan", "check").block)
+            == normalized(&expected)
     }
 
     #[test]
-    fn source_closed_actual_owner_and_original_join_cannot_be_replaced_by_data_or_plain_stage_check() {
-        let source=include_str!("source.rs");
+    fn source_closed_actual_owner_and_original_join_cannot_be_replaced_by_data_or_plain_stage_check()
+     {
+        let source = include_str!("source.rs");
         assert!(closed_owner_guard(source));
-        let body=normalized(&method(source,"SourceCloseSigningLoan","check").block);
-        for(old,new)in[
-            ("self . state . same . as_mut ()","replacement . as_mut ()"),
-            ("self . state . statement . as_ref () == Some (statement)","true"),
-            ("self . state . exchange . as_ref () == Some (exchange)","true"),
-            ("self . content . is_some ()","true"),
-            ("self . state . key_attempted","true"),
+        let body = normalized(&method(source, "SourceCloseSigningLoan", "check").block);
+        for (old, new) in [
+            ("self . state . same . as_mut ()", "replacement . as_mut ()"),
+            (
+                "self . state . statement . as_ref () == Some (statement)",
+                "true",
+            ),
+            (
+                "self . state . exchange . as_ref () == Some (exchange)",
+                "true",
+            ),
+            ("self . content . is_some ()", "true"),
+            ("self . state . key_attempted", "true"),
         ] {
-            assert_eq!(body.matches(old).count(),1);
-            assert!(!closed_owner_guard(&replace_body(source,"SourceCloseSigningLoan","check",&body.replacen(old,new,1))));
+            assert_eq!(body.matches(old).count(), 1);
+            assert!(!closed_owner_guard(&replace_body(
+                source,
+                "SourceCloseSigningLoan",
+                "check",
+                &body.replacen(old, new, 1)
+            )));
         }
     }
 }
