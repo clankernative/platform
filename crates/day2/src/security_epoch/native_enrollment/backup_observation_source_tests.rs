@@ -925,14 +925,6 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
     ));
     for (before, after) in [
         (
-            "stage.storage()?.sign_backup_controller_offer(self, original)?;",
-            "",
-        ),
-        (
-            "self.offer_proof_wire.as_ref().expect(\"retained fixed Controller offer proof\")",
-            "unrelated_wire",
-        ),
-        (
             "let captured = BackupSubmitOriginal::capture(original)?;",
             "let captured = untrusted_original();",
         ),
@@ -962,6 +954,14 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
         &sender_check
     ));
     for (from, to) in [
+        (
+            "stage.storage()?.sign_backup_controller_offer(self, original)?;",
+            "",
+        ),
+        (
+            "self.offer_proof_wire.as_ref().expect(\"retained fixed Controller offer proof\")",
+            "unrelated_wire",
+        ),
         (
             "let original = connection.original.take();",
             "let original = Some(untrusted_original());",
