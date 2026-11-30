@@ -24,6 +24,8 @@ use serde_json::Value;
 use std::{cell::Cell, fs::File, io::Read, rc::Rc};
 
 mod scheduled_backup;
+use scheduled_backup::PendingBackupOperationBirth;
+pub(in crate::security_epoch) use scheduled_backup::PendingBackupOperationLock;
 pub(in crate::security_epoch) use scheduled_backup::PendingBackupRoot;
 mod authentication_store;
 pub(crate) use authentication_store::AuthenticationStoreFiles;
@@ -301,8 +303,76 @@ pub(super) fn spend_counter_entry(spent: &mut bool) -> Result<()> {
 }
 
 impl<'volume, 'role> PendingCurrentVolume<'volume, 'role> {
+    /// Owed post through this actual retained stage, including partial failure.
+    /// No file/disposition precheck, stage getter or replacement owner is used.
+    pub(super) fn post_scheduled_backup_source(
+        &mut self,
+        source_post: &mut crate::security_epoch::bootstrap::ScheduledBackupSourcePostLoan<
+            '_,
+            '_,
+            '_,
+            '_,
+        >,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.post_scheduled_backup_source(source_post)
+            } else if let Some(reader) = &mut self.request.reader {
+                source_post.post(&mut reader.stage)
+            } else {
+                let stage = self
+                    .request
+                    .stage
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("storage_native_input_stage_missing"))?;
+                source_post.post(stage)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            source_post.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     /// Fixed counter-before-physical preparation, using only this root's
     /// actually held input stage and retained selection. No stage escapes.
+    /// Fixed selection/requester/counter preparation through this root's
+    /// actual retained input stage. Shares the old counter-entry spend gate.
+    pub(super) fn prepare_scheduled_backup_source(
+        &mut self,
+        source: &mut crate::security_epoch::bootstrap::ScheduledBackupSourcePrepareLoan<'_, '_, '_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            spend_counter_entry(&mut self.counter_entry_spent)?;
+            ensure!(
+                self.state == ProviderRequestState::Fresh
+                    && self.resources.is_some()
+                    && self.phase.is_none()
+                    && self.request.state == ProviderRequestState::Fresh
+                    && self.request.reader.is_none(),
+                "retained_counter_physical_preparation_spent"
+            );
+            let stage = self
+                .request
+                .stage
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("storage_native_input_stage_missing"))?;
+            source.prepare(stage)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) {
+            source.refuse();
+            self.refuse();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     pub(super) fn prepare_counter(
         &mut self,
         counter: &mut PendingCounterRequest<'_>,
@@ -522,6 +592,7 @@ impl Drop for PendingCurrentVolume<'_, '_> {
 }
 
 struct NativeVolumeResources {
+    backup_operation_birth: Option<PendingBackupOperationBirth>,
     directory: File,
     identity: DirectoryIdentity,
     block: File,
@@ -1380,8 +1451,40 @@ impl<'role> NativeVolumeObservation<'role> {
         &mut self,
     ) -> Result<(File, DirectoryIdentity, NativeAcquisition)> {
         self.check_current()?;
-        #[cfg(not(target_os = "linux"))]
-        anyhow::bail!("storage_native_platform_unsupported");
+        use rustix::fs::Mode;
+        self.reader
+            .stage
+            .check_for(&self.reader.policy.scope, NativeRole::EpochController)?;
+        let operation = self
+            .reader
+            .stage
+            .storage()?
+            .scheduled_backup_operation_selection_data()?;
+        if let Some((scope, name)) = &operation {
+            ensure!(
+                *scope == self.reader.store.scope
+                    && *scope == self.reader.policy.scope
+                    && *name == crate::deployment::operation_file_name_data(scope.app.as_str())?,
+                "backup_operation_birth_scope_changed"
+            );
+        }
+        let directory = self.create_private_initial_directory()?;
+        if let Some((scope, name)) = operation {
+            self.create_initial_backup_operation(&directory, scope, name)?;
+        } else {
+            // Do not inherit an fsGroup setgid bit into the private anchor.
+            rustix::fs::fchmod(&directory, Mode::from_raw_mode(0o700))?;
+        }
+        let identity = directory_identity(&directory)?;
+        self.check_directory(&directory, &identity)?;
+        let acquisition = self.reader.acquisition.narrow(
+            self.reader.store.max_lease_seconds,
+            std::time::Duration::MAX,
+        )?;
+        Ok((directory, identity, acquisition))
+    }
+
+    fn create_private_initial_directory(&mut self) -> Result<File> {
         #[cfg(target_os = "linux")]
         {
             use rustix::fs::{Mode, OFlags, ResolveFlags};
@@ -1393,7 +1496,7 @@ impl<'role> NativeVolumeObservation<'role> {
                 Mode::from_raw_mode(0o700),
             )?;
             self.check_current()?;
-            let directory = File::from(rustix::fs::openat2(
+            Ok(File::from(rustix::fs::openat2(
                 &self.resources.directory,
                 PRIVATE_DIRECTORY,
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -1402,16 +1505,80 @@ impl<'role> NativeVolumeObservation<'role> {
                     | ResolveFlags::NO_SYMLINKS
                     | ResolveFlags::NO_MAGICLINKS
                     | ResolveFlags::NO_XDEV,
-            )?);
-            // Do not inherit an fsGroup setgid bit into the private anchor.
-            rustix::fs::fchmod(&directory, Mode::from_raw_mode(0o700))?;
-            let identity = directory_identity(&directory)?;
-            self.check_directory(&directory, &identity)?;
-            let acquisition = self.reader.acquisition.narrow(
-                self.reader.store.max_lease_seconds,
-                std::time::Duration::MAX,
-            )?;
-            Ok((directory, identity, acquisition))
+            )?))
+        }
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("storage_native_platform_unsupported")
+    }
+
+    fn create_initial_backup_operation(
+        &mut self,
+        directory: &File,
+        scope: day2_capabilities::security_epoch::AuthorityScope,
+        name: String,
+    ) -> Result<()> {
+        ensure!(
+            self.resources.backup_operation_birth.is_none(),
+            "backup_operation_birth_already_entered"
+        );
+        // The whole actual volume owns the empty slot BEFORE clone/open/stat/
+        // sync. Every successful File remains rooted across independent posts.
+        self.resources.backup_operation_birth =
+            Some(PendingBackupOperationBirth::capture(scope, name));
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.resources
+                .backup_operation_birth
+                .as_mut()
+                .expect("installed actual operation birth")
+                .prepare_directory(directory, &mut self.reader.acquisition)?;
+            // Actual native mount/name/profile check, before CREATE; the
+            // mechanical directory identity alone grants no native admission.
+            self.check_directory(directory, &directory_identity(directory)?)?;
+            let birth = self
+                .resources
+                .backup_operation_birth
+                .as_mut()
+                .expect("installed actual operation birth");
+            birth.create_file(directory, &mut self.reader.acquisition)?;
+            birth.require_ready(directory)
+        }));
+        let directory_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.resources
+                .backup_operation_birth
+                .as_ref()
+                .expect("installed actual operation birth")
+                .post_directory_data(directory)
+        }));
+        let file_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.resources
+                .backup_operation_birth
+                .as_ref()
+                .expect("installed actual operation birth")
+                .post_file_data()
+        }));
+        let private_directory_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_directory(directory, &directory_identity(directory)?)
+        }));
+        let native_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_current()));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            directory_post,
+            file_post,
+            private_directory_post,
+            native_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            self.resources
+                .backup_operation_birth
+                .as_mut()
+                .expect("installed actual operation birth")
+                .refuse();
+            self.resources.admission = VolumeAdmission::Refused;
+            self.reader.acquisition.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
         }
     }
 
@@ -1479,6 +1646,7 @@ impl<'role> NativeVolumeObservation<'role> {
             let mut owner = Self {
                 reader,
                 resources: NativeVolumeResources {
+                    backup_operation_birth: None,
                     directory,
                     identity,
                     block,
@@ -1783,6 +1951,29 @@ fn ext4_internal_journal(bytes: &[u8]) -> Result<()> {
 }
 
 impl NativeVolumeContinuity {
+    /// Owed same-owner post on actual captured inputs before a stage has moved
+    /// into PendingCurrentVolume. No reader, file grant or child is invented.
+    pub(super) fn post_retained_input_owner(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let posted =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.owner.check(stage)));
+        if !matches!(&posted, Ok(Ok(()))) {
+            self.refuse_retained_inputs();
+            stage.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(super) fn refuse_retained_inputs(&mut self) {
+        self.resources.admission = VolumeAdmission::Refused;
+        self.profile_file.valid.set(false);
+    }
+
     pub(super) fn begin_authenticated<'volume, 'role>(
         &'volume mut self,
         mut stage: EnrolledRoleStage<'role>,
@@ -1918,6 +2109,30 @@ impl NativeVolumeContinuity {
 }
 
 impl CurrentVolumePhase<'_, '_> {
+    /// Owed post through this actual retained stage, including partial failure.
+    /// No file/disposition precheck, stage getter or replacement owner is used.
+    pub(super) fn post_scheduled_backup_source(
+        &mut self,
+        source_post: &mut crate::security_epoch::bootstrap::ScheduledBackupSourcePostLoan<
+            '_,
+            '_,
+            '_,
+            '_,
+        >,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            source_post.post(&mut self.reader.stage)
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            source_post.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     pub(super) fn post_controller_peer(
         &mut self,
         peer: &mut crate::security_epoch::native_enrollment::ControllerHolderPeerContinuity,
@@ -3439,7 +3654,7 @@ mod tests {
         let Some(requested) = retained_capture(&method, "requested") else {
             return false;
         };
-        if requested.stmts.len() != 11
+        if requested.stmts.len() != 12
             || method.stmts.len() != 6
             || !retained_checked_tail(
                 &method,
@@ -3455,31 +3670,35 @@ mod tests {
         );
         let inputs = syn::parse_quote!(self.inputs.is_some() && self.phase.is_none());
         if !retained_ensure(&requested.stmts[0], &initial)
-            || !retained_ensure(&requested.stmts[5], &inputs)
+            || !retained_ensure(&requested.stmts[6], &inputs)
         {
             return false;
         }
-        let fixed: [(usize, syn::Stmt); 9] = [
+        let fixed: [(usize, syn::Stmt); 10] = [
             (
                 1,
                 syn::parse_quote!(self.state = PhysicalAcquisitionState::Entered;),
             ),
             (
                 2,
+                syn::parse_quote!(self.inputs.as_ref().expect("actual retained physical inputs").disposition.require_entry()?;),
+            ),
+            (
+                3,
                 syn::parse_quote!(self.inputs.as_ref().expect("actual retained physical inputs").disposition.check()?;),
             ),
-            (3, syn::parse_quote!(self.volume.prepare()?;)),
-            (4, syn::parse_quote!(self.volume.require_checked()?;)),
+            (4, syn::parse_quote!(self.volume.prepare()?;)),
+            (5, syn::parse_quote!(self.volume.require_checked()?;)),
             (
-                6,
+                7,
                 syn::parse_quote!(let inputs = self.inputs.take().expect("prevalidated physical inputs");),
             ),
             (
-                7,
+                8,
                 syn::parse_quote!(let phase = self.volume.move_checked();),
             ),
             (
-                8,
+                9,
                 syn::parse_quote!(self.phase = Some(CurrentPhysicalFilePhase { inner: CurrentPreparedFilePhase {
                 phase, selection: inputs.selection, directory: inputs.directory, anchor: inputs.anchor,
                 file: inputs.file, identity: inputs.identity, layout: inputs.layout,
@@ -3487,11 +3706,11 @@ mod tests {
             } });),
             ),
             (
-                9,
+                10,
                 syn::parse_quote!(self.state = PhysicalAcquisitionState::Assembled;),
             ),
             (
-                10,
+                11,
                 syn::Stmt::Expr(
                     syn::parse_quote!(
                         self.phase
@@ -3647,25 +3866,28 @@ mod tests {
             });
             assert!(!retained_physical_shape(&bypass));
         }
-        for mutation in 0..5 {
+        for mutation in 0..6 {
             let changed = retained_mutated_capture(
                 source,
                 "PendingPhysicalAcquisition",
                 "requested",
                 |body| match mutation {
                     0 => {
-                        body.stmts.swap(7, 10);
+                        body.stmts.swap(8, 11);
                     }
                     1 => body
                         .stmts
-                        .insert(7, syn::parse_quote!(self.volume.prepare()?;)),
-                    2 => body.stmts[4] = syn::parse_quote!(Ok::<_, anyhow::Error>(())?;),
+                        .insert(8, syn::parse_quote!(self.volume.prepare()?;)),
+                    2 => body.stmts[5] = syn::parse_quote!(Ok::<_, anyhow::Error>(())?;),
                     3 => {
-                        body.stmts[7] = syn::parse_quote!(let phase = self.volume.move_checked()?;)
+                        body.stmts[8] = syn::parse_quote!(let phase = self.volume.move_checked()?;)
+                    }
+                    4 => {
+                        let install = body.stmts.remove(9);
+                        body.stmts.push(install);
                     }
                     _ => {
-                        let install = body.stmts.remove(8);
-                        body.stmts.push(install);
+                        body.stmts.remove(2);
                     }
                 },
             );

@@ -343,6 +343,11 @@ pub(crate) enum StoragePeerRequest {
         cohort: SqliteCohort,
         action: AdminReadAction,
     },
+    ScheduledBackupSource {
+        binding: Digest,
+        cohort: SqliteCohort,
+        action: Digest,
+    },
 }
 
 /// Captured request DATA, distinct from authentication and authority. Restore
@@ -389,7 +394,8 @@ impl AdminReadAction {
 
 /// Cross-process identity DATA for the actual retained SQLite cohort. File
 /// descriptor numbers are deliberately absent: they are local to each process.
-/// Only an authenticated, live admin-read loan may use this comparison data.
+/// Only a dedicated authenticated live loan may use this comparison DATA;
+/// the value itself creates no native reader, source or keeper.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SqliteCohort {
@@ -479,6 +485,7 @@ impl StoragePeerRequest {
             Self::BootstrapComplete { .. } => StoragePeerPurpose::BootstrapComplete,
             Self::CurrentServing { .. } => StoragePeerPurpose::CurrentServing,
             Self::AdminRead { .. } => StoragePeerPurpose::AdminRead,
+            Self::ScheduledBackupSource { .. } => StoragePeerPurpose::ScheduledBackupSource,
         }
     }
 
@@ -487,7 +494,8 @@ impl StoragePeerRequest {
             Self::BootstrapCreate { binding }
             | Self::BootstrapComplete { binding }
             | Self::CurrentServing { binding }
-            | Self::AdminRead { binding, .. } => binding,
+            | Self::AdminRead { binding, .. }
+            | Self::ScheduledBackupSource { binding, .. } => binding,
         }
     }
 
@@ -499,6 +507,9 @@ impl StoragePeerRequest {
             StoragePeerPurpose::BootstrapComplete => Self::BootstrapComplete { binding },
             StoragePeerPurpose::CurrentServing => Self::CurrentServing { binding },
             StoragePeerPurpose::AdminRead => anyhow::bail!("storage_admin_cohort_required"),
+            StoragePeerPurpose::ScheduledBackupSource => {
+                anyhow::bail!("storage_backup_source_context_required")
+            }
         })
     }
 
@@ -516,6 +527,16 @@ impl StoragePeerRequest {
         };
         Ok(action)
     }
+
+    /// Complete authenticated-cohort comparison only. As with admin reads,
+    /// preactivation opened-member checks alone do not admit an active source.
+    pub(crate) fn backup_source_data(&self) -> Result<(&SqliteCohort, &Digest)> {
+        let Self::ScheduledBackupSource { cohort, action, .. } = self else {
+            anyhow::bail!("storage_backup_source_purpose_required");
+        };
+        cohort.validate()?;
+        Ok((cohort, action))
+    }
 }
 
 /// Request selection DATA; actual peer authentication is still mandatory.
@@ -523,6 +544,10 @@ pub(super) enum CurrentExpectation<'a> {
     Serving,
     Exact(&'a StoragePeerRequest),
     AdminRead(&'a Digest),
+    ScheduledBackupSource {
+        binding: &'a Digest,
+        action: &'a Digest,
+    },
 }
 impl CurrentExpectation<'_> {
     pub(super) fn purpose(&self) -> StoragePeerPurpose {
@@ -530,14 +555,21 @@ impl CurrentExpectation<'_> {
             Self::Serving => StoragePeerPurpose::CurrentServing,
             Self::Exact(request) => request.purpose(),
             Self::AdminRead(_) => StoragePeerPurpose::AdminRead,
+            Self::ScheduledBackupSource { .. } => StoragePeerPurpose::ScheduledBackupSource,
         }
     }
     fn matches(&self, request: &StoragePeerRequest) -> bool {
         match self {
             Self::Serving => matches!(request, StoragePeerRequest::CurrentServing { .. }),
-            Self::Exact(expected) => request == *expected,
+            Self::Exact(expected) => {
+                !matches!(expected, StoragePeerRequest::ScheduledBackupSource { .. })
+                    && request == *expected
+            }
             Self::AdminRead(binding) => {
                 matches!(request, StoragePeerRequest::AdminRead { binding: actual, cohort, .. } if actual == *binding && cohort.validate().is_ok())
+            }
+            Self::ScheduledBackupSource { binding, action } => {
+                matches!(request, StoragePeerRequest::ScheduledBackupSource { binding: actual, cohort, action: actual_action } if actual == *binding && actual_action == *action && cohort.validate().is_ok())
             }
         }
     }
@@ -547,7 +579,9 @@ impl StoragePeerPurpose {
     pub(in crate::security_epoch) fn stage_purpose(self) -> StagePurpose {
         match self {
             Self::BootstrapCreate | Self::BootstrapComplete => StagePurpose::StorageBootstrap,
-            Self::CurrentServing | Self::AdminRead => StagePurpose::CurrentRole,
+            Self::CurrentServing | Self::AdminRead | Self::ScheduledBackupSource => {
+                StagePurpose::CurrentRole
+            }
         }
     }
 }
@@ -621,6 +655,16 @@ pub(in crate::security_epoch::native_enrollment) enum Body {
         initial: Digest,
         sequence: u64,
         nonce: Digest,
+    },
+    /// Selection DATA from the actual authenticated Controller. It is not
+    /// native source admission or an App original; generic readiness rejects it.
+    BackupSourceBeginReady {
+        controller: Box<StageStatement>,
+        initial: Digest,
+        sequence: u64,
+        nonce: Digest,
+        binding: Digest,
+        action: Digest,
     },
     CurrentHello {
         app: Box<StageStatement>,
@@ -715,7 +759,8 @@ impl Body {
             Self::Confirm { .. } => (Protocol::InitialStorage, Step::Confirm, None),
             Self::Complete { .. } => (Protocol::InitialStorage, Step::Complete, None),
             Self::Accepted { .. } => (Protocol::InitialStorage, Step::Accepted, None),
-            Self::CurrentBeginReady { sequence, .. } => {
+            Self::CurrentBeginReady { sequence, .. }
+            | Self::BackupSourceBeginReady { sequence, .. } => {
                 (Protocol::CurrentStorage, Step::BeginReady, Some(*sequence))
             }
             Self::CurrentHello { sequence, .. } => {
@@ -796,6 +841,14 @@ impl Body {
                     "storage_peer_stage_purpose"
                 );
             }
+            Self::BackupSourceBeginReady { controller, .. } => {
+                ensure!(
+                    expected == StagePurpose::CurrentRole
+                        && controller.original.purpose == StagePurpose::CurrentRole
+                        && controller.stage.data.purpose == StagePurpose::CurrentRole,
+                    "backup_source_current_role_required"
+                );
+            }
             Self::CurrentBeginReady { controller, .. } => {
                 current()?;
                 ensure!(
@@ -848,6 +901,7 @@ impl Body {
             | Self::Offer { .. }
             | Self::Complete { .. }
             | Self::CurrentBeginReady { .. }
+            | Self::BackupSourceBeginReady { .. }
             | Self::CurrentOffer { .. }
             | Self::CurrentReady { .. }
             | Self::CurrentResult { .. }
@@ -868,6 +922,39 @@ pub(in crate::security_epoch::native_enrollment) struct Message {
 }
 
 impl Message {
+    /// Comparison DATA only. The native receiver must FIRST authenticate the
+    /// same retained Controller enrollment and actual SCM peer, keep its old
+    /// interval/current checks, and capture its App original BEFORE waiting.
+    /// Neither this projection nor verify(supplied_statement) supplies those
+    /// owners. The action is echoed later and independently matched by Controller.
+    pub(super) fn backup_source_begin_data(
+        &self,
+        expected_initial: &Digest,
+        expected_sequence: u64,
+        expected_binding: &Digest,
+    ) -> Result<(&StageStatement, &Digest, &Digest)> {
+        match &self.body {
+            Body::BackupSourceBeginReady {
+                controller,
+                initial,
+                sequence,
+                nonce,
+                binding,
+                action,
+            } => {
+                self.body.require_stage_purpose(StagePurpose::CurrentRole)?;
+                ensure!(
+                    initial == expected_initial
+                        && *sequence == expected_sequence
+                        && binding == expected_binding,
+                    "backup_source_begin_selection_changed"
+                );
+                Ok((controller, nonce, action))
+            }
+            _ => anyhow::bail!("backup_source_begin_required"),
+        }
+    }
+
     /// Closed current-request selection DATA. Actual sender, signature and
     /// original-role validation remain mandatory in the native receiver.
     pub(super) fn current_hello(
@@ -1005,7 +1092,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Message> {
         .pointer("/body/step")
         .and_then(serde_json::Value::as_str)
     {
-        Some("initial_ready" | "current_begin_ready") => {
+        Some("initial_ready" | "current_begin_ready" | "backup_source_begin_ready") => {
             require_stage_objects(&value, "/body/controller")?
         }
         Some("hello") => require_stage_objects(&value, "/body/app")?,
@@ -1105,13 +1192,18 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Message> {
 
 fn require_request_object(value: &serde_json::Value, path: &str) -> Result<()> {
     require_object(value, path)?;
-    if value
+    match value
         .pointer(&format!("{path}/purpose"))
         .and_then(serde_json::Value::as_str)
-        == Some("admin_read")
     {
-        require_object(value, &format!("{path}/cohort"))?;
-        require_object(value, &format!("{path}/action"))?;
+        Some("admin_read") => {
+            require_object(value, &format!("{path}/cohort"))?;
+            require_object(value, &format!("{path}/action"))?;
+        }
+        Some("scheduled_backup_source") => {
+            require_object(value, &format!("{path}/cohort"))?;
+        }
+        _ => (),
     }
     Ok(())
 }

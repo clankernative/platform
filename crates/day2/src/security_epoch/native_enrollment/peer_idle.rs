@@ -12,6 +12,7 @@ pub(super) const MAX_BYTES: usize = 256;
 pub(super) enum PeerChannel {
     Storage,
     Serving,
+    BackupSourceWake,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -65,10 +66,18 @@ mod tests {
     #[test]
     fn idle_data_is_bound_to_its_channel_original_and_next_sequence() {
         let initial = Digest::new(b"retained peer");
-        for channel in [PeerChannel::Storage, PeerChannel::Serving] {
+        for channel in [
+            PeerChannel::Storage,
+            PeerChannel::Serving,
+            PeerChannel::BackupSourceWake,
+        ] {
             let bytes = IdleRequest::encode(channel, &initial, u64::MAX).unwrap();
             IdleRequest::require(&bytes, channel, &initial, u64::MAX).unwrap();
-            for other in [PeerChannel::Storage, PeerChannel::Serving] {
+            for other in [
+                PeerChannel::Storage,
+                PeerChannel::Serving,
+                PeerChannel::BackupSourceWake,
+            ] {
                 if other != channel {
                     assert!(IdleRequest::require(&bytes, other, &initial, u64::MAX).is_err());
                 }

@@ -740,6 +740,38 @@ impl PendingEpochRead {
         }
     }
 
+    /// Fixed epoch/artifact DATA only. The actual counter wrapper first runs
+    /// its complete request/selection/initial-lineage validation, then calls
+    /// this without intervening I/O. No Snapshot or native owner escapes.
+    pub(super) fn initial_source_selection_data(
+        &mut self,
+    ) -> Result<(day2_capabilities::security_epoch::SecurityEpoch, Digest)> {
+        let result = (|| {
+            ensure!(
+                self.state == PendingEpochReadState::Ready && self.budget.is_none(),
+                "security_epoch_retained_read_not_ready"
+            );
+            let observed = self
+                .observation
+                .as_ref()
+                .filter(|observed| observed.valid)
+                .ok_or_else(|| anyhow::anyhow!("security_epoch_observation_refused"))?;
+            let root = observed
+                .snapshot
+                .root
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_source_authority_missing"))?;
+            Ok((
+                root.value.epoch,
+                root.value.bootstrap.manifest.artifact.clone(),
+            ))
+        })();
+        if result.is_err() {
+            self.refuse();
+        }
+        result
+    }
+
     pub(super) fn refuse(&mut self) {
         self.state = PendingEpochReadState::Refused;
         if let Some(observed) = &mut self.observation {
@@ -1312,6 +1344,14 @@ mod budget_tests {
             let address = std::ptr::from_ref(pending.observation.as_ref().unwrap());
             let result = pending.check_initial_snapshot_data(&selected, request, &expected);
             assert_eq!(result.is_ok(), change == 0);
+            let projected = pending.initial_source_selection_data();
+            if change == 0 {
+                let (epoch, artifact) = projected?;
+                assert_eq!(epoch.value(), 1);
+                assert_eq!(artifact, completion.bootstrap().manifest.artifact);
+            } else {
+                assert!(projected.is_err());
+            }
             assert!(pending.observation.is_some() && pending.budget.is_none());
             assert_eq!(
                 address,

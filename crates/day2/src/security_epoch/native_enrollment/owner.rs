@@ -3049,6 +3049,84 @@ pub(crate) struct EnrolledRoleStage<'a> {
     deadline: Duration,
 }
 
+impl EnrolledRoleStage<'_> {
+    /// Compare public Pending DATA with THIS retained Controller's actual key,
+    /// certificate and policy. This exposes no key, issuer or role getter.
+    pub(in crate::security_epoch::native_enrollment) fn require_scheduled_backup_pending_data(
+        &mut self,
+        pending: &super::ScheduledBackupPendingData,
+        envelope: [u8; day2_completion_page::FRAME_BYTES],
+    ) -> Result<()> {
+        self.require_current_role()?;
+        let scope = self.storage()?.scheduled_backup_root_selection()?.scope;
+        self.check_for(&scope, NativeRole::EpochController)?;
+        pending.verify_data(
+            &self.owner.policy,
+            &self.owner.certificate,
+            &self.owner.key.public(),
+            &super::protocol::backup_handoff::EnvelopeData::from_bytes_data(envelope),
+        )
+    }
+
+    /// Fixed Pending-only signing inside the whole live Source continuation.
+    /// Both material inputs are genuine retained borrows; the state has no
+    /// public constructor or page/image getter. Signed bytes are still DATA.
+    pub(in crate::security_epoch) fn sign_scheduled_backup_pending(
+        &mut self,
+        requester: &mut super::ScheduledBackupRequesterLoan<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.require_current_role()?;
+            let scope = self.storage()?.scheduled_backup_root_selection()?.scope;
+            self.check_for(&scope, NativeRole::EpochController)?;
+            requester.check(self)?;
+            let intent = requester.frozen_intent_data(self)?;
+            let issuer = self.owner.certificate.digest()?;
+            crate::security_epoch::scheduled_backup::requester::require_issuer_cohort_data(
+                &intent, &issuer,
+            )?;
+            let envelope = transfer.signing_envelope_data(&intent)?;
+            let data = super::protocol::backup_handoff::PendingData {
+                issuer,
+                policy: self.owner.policy.digest()?,
+                controller_key: self.owner.key.public(),
+                envelope: super::protocol::backup_handoff::EnvelopeData::from_bytes_data(envelope),
+            };
+            // The one opportunity was spent before crypto. Keep the actual
+            // signed value in its owning transfer before independent posts.
+            let signature = self
+                .owner
+                .key
+                .sign(super::protocol::backup_handoff::PENDING_PURPOSE, &data)?;
+            transfer.retain_pending_data(super::protocol::backup_handoff::SignedPendingData {
+                data,
+                signature,
+            })
+        }));
+        let requester_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| requester.check(self)));
+        let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            requester_post,
+            native_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            requester.refuse();
+            self.refuse_serving();
+            transfer.refuse_data();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(())) => match posts {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result,
+            },
+        }
+    }
+}
+
 /// The actual closed issuer exchange and kernel message handles. This only
 /// excludes new enrollments/cold-peer grants from THIS same issuer; it cannot
 /// attest that business/remote rights drained or construct a new writer.
@@ -3940,6 +4018,42 @@ impl EnrolledCurrentRequest {
         }
         self.finished = true;
         Ok(())
+    }
+
+    /// Only the fixed consuming scheduled-backup parent calls this after its
+    /// final requester/native posts. Keep the actual frame/resources in place
+    /// for the later inert DATA hold; ordinary finish is not clock retirement.
+    pub(in crate::security_epoch::native_enrollment) fn retire_scheduled_backup(
+        &mut self,
+        owner: &mut EnrolledProcessRoleOwner,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = (|| {
+            {
+                let mut stage = owner.borrow_current_request(self)?;
+                stage.require_current_role()?;
+                ensure!(
+                    stage.owner.role == NativeRole::EpochController,
+                    "backup_retirement_controller_required"
+                );
+                stage.check_serving_acquisition(original)?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            anyhow::bail!("backup_retirement_platform_unsupported");
+            #[cfg(target_os = "linux")]
+            {
+                self.frame_mut()?
+                    .retire_scheduled_backup(&mut owner.clock, original)?;
+                self.finished = true;
+                Ok(())
+            }
+        })();
+        if requested.is_err() {
+            self.refuse();
+            original.refuse();
+            owner.refused = true;
+        }
+        requested
     }
 
     pub(crate) fn refuse(&mut self) {

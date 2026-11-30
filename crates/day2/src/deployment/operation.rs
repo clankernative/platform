@@ -3,6 +3,7 @@
 //! file description to its children. A child therefore retains exclusion even
 //! if the helper dies. Socket responses and environment strings grant no
 //! business authority; callers still perform ordinary store/operator admission.
+use crate::deployment::operation_file_name_data;
 use anyhow::{Context, Result, bail, ensure};
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
@@ -35,12 +36,12 @@ pub struct OperationLease {
 }
 
 fn lock_file(state: &Path, app: &str) -> Result<(File, PathBuf)> {
-    day2_contracts::names::identifier(app)?;
+    let name = operation_file_name_data(app)?;
     ensure!(
         fs::symlink_metadata(state)?.is_dir(),
         "operation_state_directory_required"
     );
-    let path = state.canonicalize()?.join(format!("{app}.operation.lock"));
+    let path = state.canonicalize()?.join(name);
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -87,6 +88,13 @@ impl OperationLease {
             selection.apps.contains_key(app),
             "operation_app_not_installed"
         );
+        // This operator-only path has no genuine native parent or physical
+        // alias proof. Refuse BEFORE creating/acquiring a different .state
+        // lock; native actions must retain their actual admitted domain.
+        ensure!(
+            selection.native_bootstrap_for(app)?.is_none(),
+            "native_operation_exclusion_owner_required"
+        );
         let lease = Self::acquire(
             &instance
                 .parent()
@@ -94,13 +102,12 @@ impl OperationLease {
                 .join(".state"),
             app,
         )?;
-        // This inspection is only for ordinary RWO stores. Native bootstrap
-        // must retain its protected constructor before any SQLite access.
+        // This inspection remains the ordinary RWO path only. Native selection
+        // was already refused before any operation-file acquisition.
         if selection.apps[app]
             .runtime
             .as_ref()
             .is_some_and(|profile| profile.rolling())
-            && selection.native_bootstrap_for(app)?.is_none()
         {
             require_no_runtime_handoff(&instance, app)?;
         }
@@ -108,8 +115,8 @@ impl OperationLease {
     }
 
     pub fn check(&self, state: &Path, app: &str) -> Result<()> {
-        day2_contracts::names::identifier(app)?;
-        let path = state.canonicalize()?.join(format!("{app}.operation.lock"));
+        let name = operation_file_name_data(app)?;
+        let path = state.canonicalize()?.join(name);
         let current = fs::symlink_metadata(&path)?;
         let owned = self.file.metadata()?;
         ensure!(
@@ -284,6 +291,12 @@ mod tests {
 
     #[test]
     fn migration_excludes_even_a_draining_server_and_blocks_new_serving() -> Result<()> {
+        run_lock_lifetime_child("deployment::operation::tests::migration_lock_singleton_child")
+    }
+
+    #[test]
+    #[ignore = "exec'd singleton for original operation-lock assertions"]
+    fn migration_lock_singleton_child() -> Result<()> {
         let state = tempfile::tempdir()?;
         let serving = super::super::serving_lock(state.path(), "reports", true)?;
         assert!(super::super::migration_exclusion(state.path(), "reports").is_err());
@@ -308,16 +321,26 @@ mod tests {
 
     #[test]
     fn a_real_guard_death_cannot_release_a_borrowing_childs_exclusion() -> Result<()> {
-        struct Child(std::process::Child);
-        impl Drop for Child {
+        // Only the exec'd singleton and guard can open this lock. Concurrent
+        // forks in this broad harness therefore cannot inherit either OFD.
+        // The harness directly owns BOTH children so every failure can kill
+        // and reap both, without grandchildren or recycled group/PID authority.
+        struct ChildOwner(Option<std::process::Child>);
+        impl Drop for ChildOwner {
             fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
+                if let Some(child) = &mut self.0 {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
             }
         }
         let state = tempfile::tempdir()?;
         let socket = state.path().join("op.sock");
-        let mut child = Child(
+        let control_path = state.path().join("stop.sock");
+        let control = UnixListener::bind(&control_path)?;
+        fs::set_permissions(&control_path, fs::Permissions::from_mode(0o600))?;
+        control.set_nonblocking(true)?;
+        let mut guard = ChildOwner(Some(
             std::process::Command::new(std::env::current_exe()?)
                 .args(["--exact", "deployment::operation::tests::guard_child"])
                 .env("DAY2_TEST_OPERATION_CHILD_STATE", state.path())
@@ -325,34 +348,286 @@ mod tests {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()?,
+        ));
+        let case = "deployment::operation::tests::guard_death_singleton_child";
+        let mut child = ChildOwner(Some(
+            std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", case, "--ignored", "--nocapture"])
+                .env("DAY2_TEST_OPERATION_CHILD_STATE", state.path())
+                .env("DAY2_TEST_OPERATION_CHILD_SOCKET", &socket)
+                .env("DAY2_TEST_OPERATION_CONTROL", &control_path)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()?,
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut stopped = false;
+        loop {
+            match control.accept() {
+                Ok((mut stream, _)) => {
+                    // Darwin can inherit the listener's NONBLOCK flag. This
+                    // private one-byte test IPC uses its explicit IO timeout.
+                    stream.set_nonblocking(false)?;
+                    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+                    stream.set_write_timeout(Some(IO_TIMEOUT))?;
+                    let mut request = [0; 1];
+                    stream
+                        .read_exact(&mut request)
+                        .context("guard singleton stop request read")?;
+                    ensure!(request == *b"K" && !stopped, "guard_singleton_stop_request");
+                    let helper = guard.0.as_mut().context("guard_helper_missing")?;
+                    helper.kill()?;
+                    helper.wait()?;
+                    guard.0 = None;
+                    // The child proceeds only AFTER the actual helper reaped.
+                    stream.write_all(b"D")?;
+                    stopped = true;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error.into()),
+            }
+            if child
+                .0
+                .as_mut()
+                .context("guard_singleton_missing")?
+                .try_wait()?
+                .is_some()
+            {
+                break;
+            }
+            ensure!(Instant::now() < deadline, "guard_singleton_deadline");
+            std::thread::yield_now();
+        }
+        ensure!(stopped, "guard_singleton_did_not_stop_helper");
+        let output = child
+            .0
+            .take()
+            .context("guard_singleton_missing")?
+            .wait_with_output()?;
+        let stdout = std::str::from_utf8(&output.stdout)?;
+        ensure!(
+            output.status.success()
+                && stdout
+                    .lines()
+                    .filter(|line| *line == format!("test {case} ... ok"))
+                    .count()
+                    == 1
+                && stdout
+                    .lines()
+                    .filter(
+                        |line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")
+                    )
+                    .count()
+                    == 1,
+            "guard_singleton_failed"
         );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "exec'd singleton for actual borrowed operation-lock exclusion"]
+    fn guard_death_singleton_child() -> Result<()> {
+        let state = PathBuf::from(
+            std::env::var_os("DAY2_TEST_OPERATION_CHILD_STATE").context("child state")?,
+        );
+        let socket = PathBuf::from(
+            std::env::var_os("DAY2_TEST_OPERATION_CHILD_SOCKET").context("child socket")?,
+        );
+        let control = std::env::var_os("DAY2_TEST_OPERATION_CONTROL").context("child control")?;
         let started = Instant::now();
         while ping(&socket).is_err() {
             ensure!(
                 started.elapsed() < Duration::from_secs(5),
                 "guard child did not start"
             );
-            ensure!(child.0.try_wait()?.is_none(), "guard child exited early");
             std::thread::sleep(Duration::from_millis(10));
         }
         // Readiness itself does not reserve the operation domain.
-        drop(OperationLease::acquire(state.path(), "reports")?);
+        drop(
+            OperationLease::acquire(&state, "reports")
+                .context("readiness does not claim exclusion")?,
+        );
         let borrower = OperationLease {
             file: loan(&UnixStream::connect(&socket)?)?,
-            path: state.path().canonicalize()?.join("reports.operation.lock"),
+            path: state.canonicalize()?.join("reports.operation.lock"),
         };
         assert!(rustix::io::fcntl_getfd(&borrower.file)?.contains(rustix::io::FdFlags::CLOEXEC));
-        child.0.kill()?;
-        child.0.wait()?;
-        assert!(OperationLease::acquire(state.path(), "reports").is_err());
-        borrower.check(state.path(), "reports")?;
+        let mut stream = UnixStream::connect(control)?;
+        stream.set_read_timeout(Some(IO_TIMEOUT))?;
+        stream.set_write_timeout(Some(IO_TIMEOUT))?;
+        stream.write_all(b"K")?;
+        let mut reply = [0; 1];
+        stream.read_exact(&mut reply)?;
+        ensure!(reply == *b"D", "guard_helper_not_reaped");
+        assert!(OperationLease::acquire(&state, "reports").is_err());
+        borrower.check(&state, "reports")?;
         drop(borrower);
-        drop(OperationLease::acquire(state.path(), "reports")?);
+        drop(
+            OperationLease::acquire(&state, "reports")
+                .context("last borrower releases exclusion")?,
+        );
+        Ok(())
+    }
+
+    fn singleton_cleanup_contract(source: &str) -> bool {
+        use quote::ToTokens;
+        let file = syn::parse_file(source).unwrap();
+        let items = file
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                syn::Item::Mod(m) if m.ident == "tests" => m.content.map(|(_, items)| items),
+                _ => None,
+            })
+            .unwrap();
+        let actual = items
+            .into_iter()
+            .filter_map(|item| match item {
+                syn::Item::Fn(f)
+                    if f.sig.ident
+                        == "a_real_guard_death_cannot_release_a_borrowing_childs_exclusion" =>
+                {
+                    Some(f)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [f] = actual.as_slice() else { return false };
+        let b = f.block.to_token_stream().to_string();
+        let mut rest = b.as_str();
+        for expected in [
+            "struct ChildOwner (Option < std :: process :: Child >)",
+            "impl Drop for ChildOwner",
+            "child . kill ()",
+            "child . wait ()",
+            "let mut guard = ChildOwner (Some",
+            "let mut child = ChildOwner (Some",
+            "control . accept ()",
+            "helper . kill () ?",
+            "helper . wait () ?",
+            "guard . 0 = None",
+            "stream . write_all (b\"D\") ?",
+            "guard_singleton_deadline",
+            ". take ()",
+            ". wait_with_output ()",
+        ] {
+            let Some((_, tail)) = rest.split_once(expected) else {
+                return false;
+            };
+            rest = tail;
+        }
+        b.matches(". spawn ()").count() == 2
+            && !b.contains("process_group")
+            && !b.contains("waitid")
+            && !b.contains(". id ()")
+    }
+
+    #[test]
+    fn singleton_timeout_and_abnormal_exit_keep_both_direct_children_owned_until_cleanup() {
+        let prefix = include_str!("operation.rs")
+            .split("    fn singleton_cleanup_contract")
+            .next()
+            .unwrap();
+        let source = format!("{prefix}\n}}");
+        assert!(singleton_cleanup_contract(&source));
+        for (old, new) in [
+            (
+                "let mut guard = ChildOwner(Some(",
+                "let mut guard = unrelated(Some(",
+            ),
+            (
+                "let mut child = ChildOwner(Some(",
+                "let mut child = unrelated(Some(",
+            ),
+            (
+                "let _ = child.kill();",
+                "let _ = Ok::<(), anyhow::Error>(());",
+            ),
+            (
+                "let _ = child.wait();",
+                "let _ = Ok::<(), anyhow::Error>(());",
+            ),
+            ("helper.wait()?;", "Ok::<(), anyhow::Error>(())?;"),
+        ] {
+            assert_eq!(
+                source.matches(old).count(),
+                1,
+                "actual cleanup target {old}"
+            );
+            assert!(
+                !singleton_cleanup_contract(&source.replacen(old, new, 1)),
+                "removed {old}"
+            );
+        }
+    }
+
+    // These three fixed child cases contain no process spawning. Only their
+    // exec'd processes open locks, so unrelated broad-harness forks cannot
+    // inherit the descriptions whose last-close semantics they assert.
+    fn run_lock_lifetime_child(case: &str) -> Result<()> {
+        struct ChildOwner(Option<std::process::Child>);
+        impl Drop for ChildOwner {
+            fn drop(&mut self) {
+                if let Some(child) = &mut self.0 {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+        let mut child = ChildOwner(Some(
+            std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", case, "--ignored", "--nocapture"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()?,
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if child
+                .0
+                .as_mut()
+                .context("operation_singleton_missing")?
+                .try_wait()?
+                .is_some()
+            {
+                break;
+            }
+            ensure!(Instant::now() < deadline, "operation_singleton_deadline");
+            std::thread::yield_now();
+        }
+        let output = child
+            .0
+            .take()
+            .context("operation_singleton_missing")?
+            .wait_with_output()?;
+        let stdout = std::str::from_utf8(&output.stdout)?;
+        ensure!(
+            output.status.success()
+                && stdout
+                    .lines()
+                    .filter(|line| *line == format!("test {case} ... ok"))
+                    .count()
+                    == 1
+                && stdout
+                    .lines()
+                    .filter(
+                        |line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")
+                    )
+                    .count()
+                    == 1,
+            "operation_singleton_failed"
+        );
         Ok(())
     }
 
     #[test]
     fn exclusion_is_per_app_and_releases_only_after_the_last_native_owner() -> Result<()> {
+        run_lock_lifetime_child("deployment::operation::tests::last_owner_singleton_child")
+    }
+
+    #[test]
+    #[ignore = "exec'd singleton for original operation-lock assertions"]
+    fn last_owner_singleton_child() -> Result<()> {
         let state = tempfile::tempdir()?;
         let first = OperationLease::acquire(state.path(), "reports")?;
         assert!(OperationLease::acquire(state.path(), "reports").is_err());
@@ -383,6 +658,12 @@ mod tests {
 
     #[test]
     fn replaced_lock_symlink_and_malformed_loan_refuse() -> Result<()> {
+        run_lock_lifetime_child("deployment::operation::tests::invalid_loan_singleton_child")
+    }
+
+    #[test]
+    #[ignore = "exec'd singleton for original operation-lock assertions"]
+    fn invalid_loan_singleton_child() -> Result<()> {
         let state = tempfile::tempdir()?;
         let lease = OperationLease::acquire(state.path(), "reports")?;
         let lock = state.path().join("reports.operation.lock");
@@ -401,6 +682,66 @@ mod tests {
         });
         assert!(loan(&receiver).is_err());
         worker.join().unwrap();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod native_operation_domain_tests {
+    use super::{OperationLease, operation_file_name_data};
+    use anyhow::{Result, ensure};
+
+    #[test]
+    fn native_operator_selection_refuses_before_any_separate_state_lock_is_created() -> Result<()> {
+        // Reuse the existing complete, strictly decoded native configuration
+        // DATA fixture. It constructs no role, process, grant or native owner.
+        let selection =
+            crate::security_epoch::serving::native_admission_tests::selected_profile_instance()?;
+        let app = "workspace";
+        let bytes = serde_json::to_vec(&selection)?;
+        ensure!(
+            selection.native_bootstrap_for(app)?.is_some(),
+            "fixture must select a validated native profile"
+        );
+        let root = tempfile::tempdir()?;
+        let instance = root.path().join("instance.json");
+        std::fs::write(&instance, &bytes)?;
+        let state = root.path().join(".state");
+        std::fs::create_dir(&state)?;
+        let error = OperationLease::for_instance(&instance, app)
+            .err()
+            .expect("operator metadata cannot acquire native exclusion");
+        assert_eq!(
+            error.to_string(),
+            "native_operation_exclusion_owner_required"
+        );
+        assert_eq!(std::fs::read_dir(&state)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn one_canonical_operation_name_keeps_app_identity_and_rejects_path_selection() -> Result<()> {
+        for app in ["reports", "oauthcalendar", "example_app"] {
+            assert_eq!(
+                operation_file_name_data(app)?,
+                format!("{app}.operation.lock")
+            );
+        }
+        for app in [
+            "",
+            ".",
+            "..",
+            "reports/other",
+            "../reports",
+            "reports.operation.lock",
+            "/reports",
+            "reports\\other",
+        ] {
+            assert!(
+                operation_file_name_data(app).is_err(),
+                "invalid app identity"
+            );
+        }
         Ok(())
     }
 }

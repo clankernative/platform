@@ -1,13 +1,17 @@
 //! Fallback CREATE comparison DATA only. No authenticated control-plane tap,
 //! journal writer, clock, native owner or ProtectedScheduledCreate is supplied.
 //! A valid signature cannot fill in provenance absent from the actual input.
-use super::{EnrollmentPolicy, IssuerCertificate, verify};
+use super::{
+    BackupObserverIdentityData, BackupPreObservationBindingData, EnrollmentPolicy,
+    IssuerCertificate, verify,
+};
 use crate::security_epoch::scheduled_backup::{ScheduledSlot, WorkloadUid};
 use anyhow::{Result, ensure};
 use day2_capabilities::Digest;
 use serde::{Deserialize, Serialize};
 
 const PURPOSE: &str = "scheduled-backup-create-comparison-v1";
+const PRE_OBSERVATION_PURPOSE: &str = "scheduled-backup-create-preobservation-comparison-v1";
 const MAX_DATA_BYTES: usize = 8192;
 
 #[cfg(test)]
@@ -134,6 +138,43 @@ impl CreateEventData {
     }
 }
 
+struct CreatePairExpectedData<'a> {
+    cron_job_uid: &'a WorkloadUid,
+    job_uid: &'a WorkloadUid,
+    pod_uid: &'a WorkloadUid,
+    job_spec: &'a Digest,
+    pod_spec: &'a Digest,
+}
+
+/// One predicate for the actual immutable birth projections in both purposes.
+/// Challenges belong to the later signed wrapper, never to these old events.
+fn require_create_pair_data(
+    job: &CreateEventData,
+    pod: &CreateEventData,
+    expected: CreatePairExpectedData<'_>,
+    selected: &crate::security_epoch::scheduled_backup::requester::RequesterPolicy,
+) -> Result<()> {
+    job.require_data(
+        CreateResourceData::BatchV1Job,
+        expected.job_uid,
+        expected.cron_job_uid,
+        expected.job_spec,
+        &selected.cron_controller,
+    )?;
+    pod.require_data(
+        CreateResourceData::CoreV1Pod,
+        expected.pod_uid,
+        expected.job_uid,
+        expected.pod_spec,
+        &selected.job_controller,
+    )?;
+    ensure!(
+        job.audit_id != pod.audit_id && job.journal_sequence < pod.journal_sequence,
+        "backup_create_attestation_pair"
+    );
+    Ok(())
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CreateAttestationData {
@@ -187,25 +228,18 @@ impl SignedCreateAttestationData {
                 && self.data.binding.admission == selected.admission_generation_data()?,
             "backup_create_attestation_data_changed"
         );
-        self.data.job.require_data(
-            CreateResourceData::BatchV1Job,
-            &self.data.binding.job_uid,
-            &self.data.binding.cron_job_uid,
-            &self.data.binding.job_spec,
-            &selected.cron_controller,
+        require_create_pair_data(
+            &self.data.job,
+            &self.data.pod,
+            CreatePairExpectedData {
+                cron_job_uid: &self.data.binding.cron_job_uid,
+                job_uid: &self.data.binding.job_uid,
+                pod_uid: &self.data.binding.pod_uid,
+                job_spec: &self.data.binding.job_spec,
+                pod_spec: &self.data.binding.pod_spec,
+            },
+            selected,
         )?;
-        self.data.pod.require_data(
-            CreateResourceData::CoreV1Pod,
-            &self.data.binding.pod_uid,
-            &self.data.binding.job_uid,
-            &self.data.binding.pod_spec,
-            &selected.job_controller,
-        )?;
-        ensure!(
-            self.data.job.audit_id != self.data.pod.audit_id
-                && self.data.job.journal_sequence < self.data.pod.journal_sequence,
-            "backup_create_attestation_pair"
-        );
         verify(
             &held_issuer.data.public_key,
             PURPOSE,
@@ -228,5 +262,140 @@ impl SignedCreateAttestationData {
         // happens first. No provider field/error string survives a refusal.
         ensure!(value.encode_data()? == bytes, "backup_create_data_encoding");
         Ok(value)
+    }
+}
+
+/// Source-free birth and request comparison DATA. This is intentionally not a
+/// CreateBindingData: that final purpose still commits the complete Intent.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CreatePreObservationBindingData {
+    pub namespace_uid: WorkloadUid,
+    pub cron_job_uid: WorkloadUid,
+    pub service_account_uid: WorkloadUid,
+    pub job_uid: WorkloadUid,
+    pub pod_uid: WorkloadUid,
+    pub slot: ScheduledSlot,
+    pub cron_spec: Digest,
+    pub job_spec: Digest,
+    pub pod_spec: Digest,
+    pub admission: Digest,
+    pub policy: Digest,
+    pub pre_observation: BackupPreObservationBindingData,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CreatePreObservationAttestationData {
+    pub tap: TapSelectionData,
+    pub issuer: Digest,
+    pub binding: CreatePreObservationBindingData,
+    pub job: CreateEventData,
+    pub pod: CreateEventData,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SignedCreatePreObservationData {
+    pub data: CreatePreObservationAttestationData,
+    pub signature: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum CreatePreObservationWireData {
+    #[serde(rename = "preobserve_backup_create_v1")]
+    Create {
+        record: SignedCreatePreObservationData,
+    },
+}
+
+/// Independently retained comparison inputs, not packet-selected expectations
+/// or a native witness. The closed supplier still owes real provenance,
+/// registry/feed continuity, native postchecks and the final full Intent join.
+pub(super) struct CreatePreObservationExpectedData<'a> {
+    pub identity: &'a BackupObserverIdentityData,
+    pub base_offer: &'a crate::security_epoch::scheduled_backup::requester::SubmitOfferData,
+    pub nonces: (&'a Digest, &'a Digest),
+    pub tap: &'a TapSelectionData,
+    pub binding: &'a CreatePreObservationBindingData,
+}
+
+impl SignedCreatePreObservationData {
+    pub(super) fn verify_data(
+        &self,
+        expected: &CreatePreObservationExpectedData<'_>,
+    ) -> Result<()> {
+        self.data.binding.pre_observation.require_context_data(
+            expected.identity,
+            expected.base_offer,
+            expected.nonces,
+        )?;
+        let policy = &expected.identity.policy;
+        let selected = policy
+            .scheduled_backup
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("backup_requester_disabled"))?;
+        selected.validate_data()?;
+        ensure!(
+            self.data.tap == *expected.tap
+                && self.data.tap.cluster_incarnation == selected.cluster
+                && self.data.issuer == expected.identity.certificate.digest()?
+                && self.data.binding == *expected.binding
+                && self.data.binding.policy == policy.digest()?
+                && self.data.binding.namespace_uid
+                    == WorkloadUid::try_from(selected.namespace.uid.clone())?
+                && self.data.binding.cron_job_uid
+                    == WorkloadUid::try_from(selected.cron_job.uid.clone())?
+                && self.data.binding.service_account_uid
+                    == WorkloadUid::try_from(selected.service_account.uid.clone())?
+                && self.data.binding.cron_spec == selected.cron_spec
+                && self.data.binding.admission == selected.admission_generation_data()?,
+            "backup_create_preobserve_context_changed"
+        );
+        require_create_pair_data(
+            &self.data.job,
+            &self.data.pod,
+            CreatePairExpectedData {
+                cron_job_uid: &self.data.binding.cron_job_uid,
+                job_uid: &self.data.binding.job_uid,
+                pod_uid: &self.data.binding.pod_uid,
+                job_spec: &self.data.binding.job_spec,
+                pod_spec: &self.data.binding.pod_spec,
+            },
+            selected,
+        )?;
+        verify(
+            &expected.identity.certificate.data.public_key,
+            PRE_OBSERVATION_PURPOSE,
+            &self.data,
+            &self.signature,
+        )
+    }
+
+    pub(super) fn encode_data(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(&CreatePreObservationWireData::Create {
+            record: self.clone(),
+        })?;
+        ensure!(
+            bytes.len() <= MAX_DATA_BYTES,
+            "backup_create_preobserve_bound"
+        );
+        Ok(bytes)
+    }
+
+    pub(super) fn decode_data(bytes: &[u8]) -> Result<Self> {
+        ensure!(
+            bytes.len() <= MAX_DATA_BYTES,
+            "backup_create_preobserve_bound"
+        );
+        let value: CreatePreObservationWireData = crate::json::decode(bytes)
+            .map_err(|_| anyhow::anyhow!("backup_create_preobserve_encoding"))?;
+        ensure!(
+            serde_json::to_vec(&value)? == bytes,
+            "backup_create_preobserve_encoding"
+        );
+        let CreatePreObservationWireData::Create { record } = value;
+        Ok(record)
     }
 }

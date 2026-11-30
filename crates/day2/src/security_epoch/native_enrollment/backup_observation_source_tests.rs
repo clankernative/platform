@@ -152,11 +152,16 @@ fn socket_resource_contract(socket: &str, directory: &str, birth: &str) -> bool 
         if !found { eprintln!("socket required index {index}"); }
         found
     })
-        && socket.matches(&fragment("finish_checked(requested, checked)")).count() == 3
+        && socket.matches(&fragment("finish_checked(requested, checked)")).count() == 2
         && socket.matches(&fragment("stage.storage()?.scheduled_backup_root_selection()?;")).count() == 3
-        // Three original outer boundaries plus the new independent Offer posts.
-        && socket.matches(&fragment("stage.refuse_serving(); original.refuse();")).count() == 4
-        && socket.matches(&fragment("let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) })); ")).count() == 3
+        // Listener/accept keep their two original wrappers. Submit now has
+        // independently caught posts and a separate checked-whole refusal;
+        // the Offer boundary is unchanged. Bind their actual new sites below.
+        && socket.matches(&fragment("stage.refuse_serving(); original.refuse();")).count() == 5
+        && socket.matches(&fragment("let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) })); ")).count() == 2
+        && socket.contains(&fragment("let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));"))
+        && socket.contains(&fragment("let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([ original_post, resource_post, hello_post, sender_post, whole_post, stage_post, ]);"))
+        && socket.contains(&fragment("if ready.is_err() { pending.refuse(); stage.refuse_serving(); original.refuse(); }"))
         && !["remove_file", "unlink", "receive_issuer", "ProtectedRestoreAdmission", "SignedStage"].iter().any(|forbidden| socket.contains(forbidden))
         && !socket.contains(&fragment("NativeAcquisition::begin"))
         && [
@@ -211,6 +216,12 @@ fn dedicated_socket_keeps_fixed_child_actual_name_original_posts_and_no_permissi
             "finish_checked(requested, checked)",
             "finish_checked(requested, Ok(Ok(())))",
         ),
+        (
+            "let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));",
+            "let stage_post = Ok(Ok(()));",
+        ),
+        ("whole_post, stage_post,", "whole_post,"),
+        ("if ready.is_err()", "if false"),
     ] {
         let from = fragment(from);
         let to = fragment(to);
@@ -269,6 +280,110 @@ fn selected_method(source: &str, owner: &str, name: &str) -> String {
     let found = canonical(matches.next().unwrap().to_token_stream()).to_string();
     assert!(matches.next().is_none());
     found
+}
+
+fn offer_prepare_method(source: &str) -> syn::ImplItemFn {
+    let file = syn::parse_file(source).unwrap();
+    let mut found = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(item)
+                if item.self_ty.to_token_stream().to_string() == "PendingBackupSubmit" =>
+            {
+                Some(item)
+            }
+            _ => None,
+        })
+        .flat_map(|item| &item.items)
+        .filter_map(|item| match item {
+            syn::ImplItem::Fn(method) if method.sig.ident == "prepare" => Some(method),
+            _ => None,
+        });
+    let method = found.next().unwrap().clone();
+    assert!(found.next().is_none());
+    method
+}
+
+fn offer_cohort_comes_from_the_actual_held_owner(source: &str) -> bool {
+    let method = offer_prepare_method(source);
+    let code = canonical(method.to_token_stream()).to_string();
+    #[derive(Default)]
+    struct Offers {
+        calls: usize,
+        installed: usize,
+    }
+    impl<'ast> syn::visit::Visit<'ast> for Offers {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if call.func.to_token_stream().to_string() == "requester :: SubmitOfferData :: new_data"
+            {
+                self.calls += 1;
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+        fn visit_expr_assign(&mut self, assignment: &'ast syn::ExprAssign) {
+            if assignment.left.to_token_stream().to_string() == "self . offer"
+                && let syn::Expr::Call(some) = &*assignment.right
+                && some.func.to_token_stream().to_string() == "Some"
+                && some.args.len() == 1
+                && let syn::Expr::Try(tried) = &some.args[0]
+                && let syn::Expr::Call(call) = &*tried.expr
+                && call.func.to_token_stream().to_string()
+                    == "requester :: SubmitOfferData :: new_data"
+                && call.args.len() == 6
+                && call.args[1].to_token_stream().to_string()
+                    == "identity . certificate . digest () ?"
+            {
+                self.installed += 1;
+            }
+            syn::visit::visit_expr_assign(self, assignment);
+        }
+    }
+    let mut observed = Offers::default();
+    syn::visit::Visit::visit_impl_item_fn(&mut observed, &method);
+    let declared = canonical(quote::quote!(
+        let identity = stage.storage()?.backup_observer_identity_data(original)?;
+    ))
+    .to_string();
+    observed.calls == 1
+        && observed.installed == 1
+        && code.matches(&declared).count() == 1
+        && code.matches("let identity =").count() == 1
+        && code.find(&declared).unwrap() < code.find("self . offer =").unwrap()
+}
+
+#[test]
+fn actual_offer_cohort_is_the_whole_same_owner_certificate_before_capture() {
+    let source = include_str!("channel/scheduled_backup.rs");
+    assert!(offer_cohort_comes_from_the_actual_held_owner(source));
+    let method = offer_prepare_method(source).to_token_stream().to_string();
+    let whole = syn::parse_file(source)
+        .unwrap()
+        .to_token_stream()
+        .to_string();
+    let target = "identity . certificate . digest () ?";
+    assert_eq!(method.matches(target).count(), 1);
+    assert_eq!(whole.matches(&method).count(), 1);
+    for replacement in [
+        "day2_capabilities::Digest::of(&identity.certificate.data.public_key)?",
+        "day2_capabilities::Digest::of(&identity.certificate.data.process)?",
+        "identity.policy.digest()?",
+    ] {
+        let replacement: syn::Expr = syn::parse_str(replacement).unwrap();
+        let changed = method.replacen(target, &replacement.to_token_stream().to_string(), 1);
+        let changed = whole.replacen(&method, &changed, 1);
+        assert!(!offer_cohort_comes_from_the_actual_held_owner(&changed));
+    }
+    let original = "backup_observer_identity_data (original)";
+    assert_eq!(method.matches(original).count(), 1);
+    let changed = method.replacen(
+        original,
+        "backup_observer_identity_data (&mut NativeAcquisition::begin(5)?)",
+        1,
+    );
+    assert!(!offer_cohort_comes_from_the_actual_held_owner(
+        &whole.replacen(&method, &changed, 1),
+    ));
 }
 
 fn admission_post(source: &str, owner: &str, method: &str, local: &str, expected: &str) -> bool {
@@ -352,6 +467,9 @@ fn closed_admission_contract(source: &str) -> bool {
                 ("observation", "ObservedScheduledBackupSubmit"),
                 ("create", "ProtectedScheduledCreate"),
                 ("refused", "bool"),
+                ("page_attempted", "bool"),
+                ("capture_completed", "bool"),
+                ("capture_attempted", "bool"),
             ],
         ),
     ] {
@@ -419,7 +537,7 @@ fn closed_admission_contract(source: &str) -> bool {
             "original.refuse();",
             "finish_checked(requested, checked)",
             "finish_checked(Ok(create), stage_checked)?",
-            "AdmittedScheduledBackupRequest { observation: self, create, refused: false }",
+            "AdmittedScheduledBackupRequest { observation: self, create, refused: false, page_attempted: false, capture_completed: false, capture_attempted: false }",
         ],
     ) && admission_post(
         source,
@@ -455,9 +573,13 @@ fn closed_admission_contract(source: &str) -> bool {
         && !factory.contains(&fragment("BackupSubmitOriginal::capture"))
         && !factory.contains(&fragment("identity_domain"))
         && selected_method(source, "AdmittedScheduledBackupRequest", "refuse")
-            == fragment("fn refuse(&mut self) { self.refused = true; self.observation.refuse(); }")
+            == fragment(
+                "pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) { self.refused = true; self.observation.refuse(); }",
+            )
         && selected_method(source, "AdmittedScheduledBackupRequest", "drop")
-            == fragment("fn drop(&mut self) { self.refuse(); }")
+            == fragment(
+                "fn drop(&mut self) { self.refused=true; self.observation.refuse_on_abandonment(); }",
+            )
 }
 
 #[test]
@@ -478,10 +600,33 @@ fn actual_request_admission_has_an_uninhabited_create_gate_and_same_whole_observ
             "observation: NativeOriginalRefusal",
         ),
         ("observation: self", "observation: fresh_request()"),
+        ("page_attempted: false", "page_attempted: true"),
+        ("capture_completed: false", "capture_completed: true"),
+        ("capture_attempted: false", "capture_attempted: true"),
     ] {
         assert_eq!(source.matches(old).count(), 1);
         assert!(!closed_admission_contract(&source.replacen(old, new, 1)));
     }
+    let mut wider = syn::parse_file(source).unwrap();
+    let mut count = 0;
+    for item in &mut wider.items {
+        if let syn::Item::Impl(i) = item
+            && i.self_ty.to_token_stream().to_string() == "AdmittedScheduledBackupRequest"
+        {
+            for member in &mut i.items {
+                if let syn::ImplItem::Fn(f) = member
+                    && f.sig.ident == "refuse"
+                {
+                    f.vis = syn::parse_quote!(pub);
+                    count += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(count, 1);
+    assert!(!closed_admission_contract(
+        &wider.to_token_stream().to_string()
+    ));
     for method in ["acquire", "check"] {
         let mut file = syn::parse_file(source).unwrap();
         let mut changed = 0;
@@ -545,6 +690,14 @@ fn actual_request_admission_has_an_uninhabited_create_gate_and_same_whole_observ
             &file.to_token_stream().to_string()
         ));
     }
+    let bypass = outer_mutate_method(
+        source,
+        "AdmittedScheduledBackupRequest",
+        "drop",
+        "self.observation.refuse_on_abandonment();",
+        "",
+    );
+    assert!(!closed_admission_contract(&bypass));
 }
 
 fn submit_accept_contract(accept: &str) -> bool {
@@ -567,6 +720,61 @@ fn submit_accept_contract(accept: &str) -> bool {
     true
 }
 
+fn submit_post_contract(name: &str, body: &str) -> bool {
+    let expected = match name {
+        "post_original" => {
+            "fn post_original(&mut self, original: &mut NativeAcquisition) -> Result<()> { let saved = match &mut self.submit { Some(submit) => Some(&mut submit.original), None => self.original.as_mut() }; saved.ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?.check(original) }"
+        }
+        "post_resources" => {
+            "fn post_resources(&mut self) -> Result<()> { let connection = self.submit.as_ref().map(|submit| &submit.connection).or(self.connection.as_ref()); connection.ok_or_else(|| anyhow::anyhow!(\"backup_submit_connection_missing\"))?.check_resources() }"
+        }
+        "post_hello" => {
+            "fn post_hello(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let sender = match &mut self.submit { Some(submit) => Some(&mut submit.hello_sender), None => self.hello_sender.as_mut() }; let Some(sender) = sender else { return Ok(SubmitPostData::NotEntered); }; sender.check(original)?; Ok(SubmitPostData::ActorChecked) }"
+        }
+        "post_sender" => {
+            "fn post_sender(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let sender = match &mut self.submit { Some(submit) => Some(&mut submit.sender), None => self.sender.as_mut() }; let Some(sender) = sender else { return Ok(SubmitPostData::NotEntered); }; sender.check(original)?; Ok(SubmitPostData::ActorChecked) }"
+        }
+        "post_whole" => {
+            "fn post_whole(&mut self, original: &mut NativeAcquisition) -> Result<SubmitPostData> { let Some(submit) = &mut self.submit else { return Ok(SubmitPostData::NotEntered); }; submit.check(original)?; Ok(SubmitPostData::WholeChecked) }"
+        }
+        _ => return false,
+    };
+    body == fragment(expected)
+}
+
+fn submit_exchange_source(source: &str) -> String {
+    if ![
+        "post_original",
+        "post_resources",
+        "post_hello",
+        "post_sender",
+        "post_whole",
+    ]
+    .iter()
+    .all(|name| submit_post_contract(name, &selected_method(source, "PendingBackupSubmit", name)))
+    {
+        return String::new();
+    }
+    [
+        ("PendingBackupSubmit", "capture"),
+        ("PendingBackupSubmit", "prepare"),
+        ("ScheduledBackupConnection", "receive_submit"),
+        ("PendingBackupSubmit", "post_original"),
+        ("PendingBackupSubmit", "post_resources"),
+        ("PendingBackupSubmit", "post_hello"),
+        ("PendingBackupSubmit", "post_sender"),
+        ("PendingBackupSubmit", "post_whole"),
+        ("PendingBackupSubmit", "require_checked"),
+        ("PendingBackupSubmit", "move_checked"),
+        ("PendingBackupSubmit", "refuse"),
+        ("PendingBackupSubmit", "drop"),
+    ]
+    .into_iter()
+    .map(|(owner, name)| selected_method(source, owner, name))
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
 fn submit_contract(
     accept: &str,
     receive: &str,
@@ -576,44 +784,61 @@ fn submit_contract(
 ) -> bool {
     let mut next = 0;
     for required in [
-        "mut self, stage: &mut EnrolledRoleStage<'_>, original: &mut NativeAcquisition",
-        "let mut captured = self.original.take().ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?;",
-        "captured.check(original)?;",
+        "let original = connection.original.take();",
+        "Self { connection: Some(connection), original, hello_packet: None, hello_sender: None, submit_packet: None, sender: None, offer: None, intent: None, submit: None, attempted: false, checked: false, transferred: false, refused: false }",
+        "ensure!(!self.attempted && !self.refused && !self.checked && !self.transferred, \"backup_submit_exchange_spent\");",
+        "self.attempted = true;",
+        "self.original.as_mut().ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?.check(original)?;",
         "let selected = stage.storage()?.scheduled_backup_root_selection()?;",
         "stage.check_serving_acquisition(original)?;",
-        "self.check_resources()?;",
+        "self.post_resources()?;",
+        "wait(&self.connection.as_ref().expect(\"captured actual connection\").socket, PollFlags::IN, original)?;",
         "original.remaining()?;",
-        "net::recv_pidfd_packet(&self.socket, &mut [IoSliceMut::new(&mut hello_bytes)])",
-        "let mut hello_sender = ScheduledJobSender::receive(hello_received, Rc::clone(&self.socket), &selected.executable, original)?;",
+        "self.hello_packet = Some(net::recv_pidfd_packet(&self.connection.as_ref().expect(\"captured actual connection\").socket, &mut [IoSliceMut::new(&mut hello_bytes)])?);",
+        "self.hello_sender = Some(ScheduledJobSender::receive(self.hello_packet.take().expect(\"installed actual Hello packet\"), Rc::clone(&self.connection.as_ref().expect(\"captured actual connection\").socket), &selected.executable, original)?);",
         "requester::decode_hello_data(&hello_bytes[..hello_count])?",
         "stage.storage()?.backup_observer_identity_data(original)?",
-        "hello_sender.commitment_data(original)?",
+        "self.hello_sender.as_mut().expect(\"installed actual Hello sender\").commitment_data(original)?",
         "protocol::nonce(\"scheduled-backup-submit-offer\")?",
-        "captured.check(original)?;",
+        "self.post_original(original)?;",
         "original.historical_interval_observation().0",
         "SubmitOfferData::new_data",
-        "net::sockopt::socket_cookie(&self.socket)?",
-        "requester::encode_offer_data(&offer)?",
-        "captured.check(original)?;",
-        "hello_sender.check(original)?;",
+        "net::sockopt::socket_cookie(&self.connection.as_ref().expect(\"captured actual connection\").socket)?",
+        "requester::encode_offer_data(self.offer.as_ref().expect(\"installed actual offer\"))?",
+        "self.post_original(original)?;",
+        "self.post_resources()?;",
+        "self.post_hello(original)?;",
         "stage.check_serving_acquisition(original)?;",
-        "net::send(&self.socket, &offer_bytes, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)",
+        "net::send(&self.connection.as_ref().expect(\"captured actual connection\").socket, &offer_bytes, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)",
         "ensure!(count == offer_bytes.len(), \"backup_offer_partial_send\")",
-        "let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { hello_sender.check(original) }));",
+        "let send_hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_hello(original).map(|_| ()) }));",
+        "let send_stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));",
+        "settle_scheduled_backup_posts([send_hello_post, send_stage_post])",
+        "self.refuse(); stage.refuse_serving(); original.refuse();",
+        "settle_scheduled_backup_posts([sent, posts])",
+        "wait(&self.connection.as_ref().expect(\"captured actual connection\").socket, PollFlags::IN, original)?;",
+        "original.remaining()?;",
+        "self.submit_packet = Some(net::recv_pidfd_packet(&self.connection.as_ref().expect(\"captured actual connection\").socket, &mut [IoSliceMut::new(&mut bytes)])?);",
+        "ScheduledJobSender::receive(self.submit_packet.take().expect(\"installed actual Submit packet\"), Rc::clone(&self.connection.as_ref().expect(\"captured actual connection\").socket), &selected.executable, original)?",
+        "self.hello_sender.as_mut().expect(\"installed actual Hello sender\").check_same_submit_actor(self.sender.as_mut().expect(\"installed actual Submit sender\"), original)?;",
+        "self.intent = Some(requester::decode_submit_data(&bytes[..count])?);",
+        "requester::require_submit_offer_data(self.intent.as_ref().expect(\"installed actual intent\"), self.offer.as_ref().expect(\"installed actual offer\"))?;",
+        "self.submit = Some(CapturedScheduledBackupSubmit { connection, sender, hello_sender, offer, intent, original: original_guard, refused: false });",
+        "self.submit.as_mut().expect(\"installed actual whole Submit\").check(original)?;",
+        "self.checked = true;",
+        "let mut pending = PendingBackupSubmit::capture(self);",
+        "let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.prepare(stage, original) }));",
+        "let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_original(original) }));",
+        "let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pending.post_resources()));",
+        "let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_hello(original).map(|_| ()) }));",
+        "let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_sender(original).map(|_| ()) }));",
+        "let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_whole(original).map(|_| ()) }));",
         "let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));",
-        "hello_sender.refuse(); stage.refuse_serving(); original.refuse();",
-        "finish_checked(sent, sender_post)",
-        "finish_checked(Ok(sent), stage_post)?",
-        "net::recv_pidfd_packet(&self.socket, &mut [IoSliceMut::new(&mut bytes)])",
-        "ScheduledJobSender::receive(received, Rc::clone(&self.socket), &selected.executable, original)?",
-        "hello_sender.check_same_submit_actor(&mut sender, original)?;",
-        "crate::security_epoch::scheduled_backup::requester::decode_submit_data(&bytes[..count])?",
-        "requester::require_submit_offer_data(&intent, &offer)?;",
-        "CapturedScheduledBackupSubmit { connection: self, sender, hello_sender, offer, intent, original: captured, refused: false }",
-        "submit.check(original)?;",
-        "let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));",
-        "stage.refuse_serving(); original.refuse();",
-        "finish_checked(requested, checked)",
+        "settle_scheduled_backup_posts([original_post, resource_post, hello_post, sender_post, whole_post, stage_post])",
+        "pending.refuse(); stage.refuse_serving(); original.refuse();",
+        "settle_scheduled_backup_posts([requested, posts])",
+        "let ready = pending.require_checked();",
+        "ready?; Ok(pending.move_checked())",
     ] {
         let required = fragment(required);
         let Some(position) = receive[next..].find(&required) else {
@@ -639,13 +864,13 @@ fn submit_contract(
         && receive.matches(&fragment("requester::decode_submit_data")).count() == 1
         && [
             "MessageProcess::receive(received, expected_code, original, &costs)?",
-            "let proc = require_proc_view(original)?;",
-            "pid.get() == process.data.process && credentials.uid() == 10001 && credentials.gid() == 10001",
-            "require_pidfd(&proc, &process.pidfd, pid, original)?;",
-            "require_pidfd(&proc, &connector_fd, pid, original)?;",
-            "connector.pidfd = connector_fd;",
-            "MessageProcess::check_same_actor(&mut [&mut process, &mut connector], original, &costs)?;",
-            "sender.check(original)?;",
+            "self.proc = Some(require_proc_view(original)?);",
+            "pid.get() == self.process.as_ref().expect(\"installed actual sender\").data.process && credentials.uid() == 10001 && credentials.gid() == 10001",
+            "require_pidfd(self.proc.as_ref().expect(\"installed actual proc\"), &self.process.as_ref().expect(\"installed actual sender\").pidfd, pid, original)?;",
+            "require_pidfd(self.proc.as_ref().expect(\"installed actual proc\"), self.connector_input.as_ref().expect(\"installed actual connector input\"), pid, original)?;",
+            "self.connector.as_mut().expect(\"installed actual connector\").pidfd = self.connector_input.take().expect(\"checked actual connector input\");",
+            "MessageProcess::check_same_actor(&mut [self.process.as_mut().expect(\"installed actual sender\"), self.connector.as_mut().expect(\"installed actual connector\")], original, &costs)?;",
+            "self.sender.as_mut().expect(\"installed whole actual sender\").check(original)?;",
         ].iter().all(|needle| sender_receive.contains(&fragment(needle)))
         && [
             "require_process_views(&self.proc, &self.process, &self.connector, original)?;",
@@ -658,16 +883,37 @@ fn submit_contract(
         && !receive.contains(&fragment("NativeAcquisition::begin"))
         && !receive.contains("recv_pidfd_rights_packet")
         && !receive.contains("receive_issuer")
+        && [
+            "let original = connection.original.take();",
+            "self.attempted = true;",
+            "saved.ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?.check(original)",
+            "connection.ok_or_else(|| anyhow::anyhow!(\"backup_submit_connection_missing\"))?.check_resources()",
+            "Some(submit) => Some(&mut submit.hello_sender)",
+            "None => self.hello_sender.as_mut()",
+            "Some(submit) => Some(&mut submit.sender)",
+            "None => self.sender.as_mut()",
+            "sender.check(original)?;",
+            "Ok(SubmitPostData::ActorChecked)",
+            "return Ok(SubmitPostData::NotEntered)",
+            "self.attempted && self.checked && !self.refused && !self.transferred && self.submit.is_some()",
+            "self.connection.is_none() && self.original.is_none() && self.hello_sender.is_none() && self.sender.is_none() && self.offer.is_none() && self.intent.is_none() && self.hello_packet.is_none() && self.submit_packet.is_none()",
+            "self.transferred = true; self.submit.take().expect(\"prevalidated actual whole Submit\")",
+            "if !self.transferred { self.refuse(); }",
+        ].iter().all(|required| receive.contains(&fragment(required)))
 }
 
 #[test]
 fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender() {
     let socket = include_str!("channel/scheduled_backup.rs");
     let sender = include_str!("process/backup_anchor.rs");
-    let accept = selected_method(socket, "ScheduledBackupSocketListener", "accept");
-    let receive = selected_method(socket, "ScheduledBackupConnection", "receive_submit");
+    let accept = selected_method(socket, "ScheduledBackupSocketResource", "accept");
+    let receive = submit_exchange_source(socket);
     let check = selected_method(socket, "CapturedScheduledBackupSubmit", "check");
-    let sender_receive = selected_method(sender, "ScheduledJobSender", "receive");
+    let sender_receive = format!(
+        "{} {}",
+        selected_method(sender, "ScheduledJobSender", "receive"),
+        selected_method(sender, "PendingJobSender", "prepare")
+    );
     let sender_check = selected_method(sender, "ScheduledJobSender", "check");
     assert!(submit_contract(
         &accept,
@@ -694,7 +940,7 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
         ));
     }
     let changed = receive.replacen(
-        &fragment("self.check_resources()?;"),
+        &fragment("self.post_resources()?;"),
         &fragment("self.check_resources()?; channel.receive_issuer(original)?;"),
         1,
     );
@@ -708,17 +954,17 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
     ));
     for (from, to) in [
         (
-            "let mut captured = self.original.take().ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?;",
-            "let mut captured = untrusted_original();",
+            "let original = connection.original.take();",
+            "let original = Some(untrusted_original());",
         ),
         (
-            "ScheduledJobSender::receive(received, Rc::clone(&self.socket), &selected.executable, original)?",
+            "ScheduledJobSender::receive(self.submit_packet.take().expect(\"installed actual Submit packet\"), Rc::clone(&self.connection.as_ref().expect(\"captured actual connection\").socket), &selected.executable, original)?",
             "untrusted_sender_data()?",
         ),
-        ("original: captured", "original: untrusted_original()"),
+        ("original: original_guard", "original: untrusted_original()"),
         (
-            "let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { hello_sender.check(original) }));",
-            "let sender_post = Ok(Ok(()));",
+            "let send_hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_hello(original).map(|_| ()) }));",
+            "let send_hello_post = Ok(Ok(()));",
         ),
         (
             "let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));",
@@ -766,8 +1012,14 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
             "MessageProcess::receive(received, expected_code, original, &costs)?",
             "process_from_numeric_pid()?",
         ),
-        ("require_pidfd(&proc, &connector_fd, pid, original)?;", ""),
-        ("pid.get() == process.data.process", "true"),
+        (
+            "require_pidfd(self.proc.as_ref().expect(\"installed actual proc\"), self.connector_input.as_ref().expect(\"installed actual connector input\"), pid, original)?;",
+            "",
+        ),
+        (
+            "pid.get() == self.process.as_ref().expect(\"installed actual sender\").data.process",
+            "true",
+        ),
     ] {
         let from = fragment(from);
         let to = fragment(to);
@@ -789,6 +1041,53 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
         &sender_receive,
         &sender_check.replacen(&from, "", 1)
     ));
+    for (from, to) in [
+        (
+            "let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_original(original) }));",
+            "let original_post = Ok(Ok(()));",
+        ),
+        (
+            "let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pending.post_resources()));",
+            "let resource_post = Ok(Ok(()));",
+        ),
+        (
+            "let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_hello(original).map(|_| ()) }));",
+            "let hello_post = Ok(Ok(()));",
+        ),
+        (
+            "let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_sender(original).map(|_| ()) }));",
+            "let sender_post = Ok(Ok(()));",
+        ),
+        (
+            "let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_whole(original).map(|_| ()) }));",
+            "let whole_post = Ok(Ok(()));",
+        ),
+        (
+            "let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));",
+            "let stage_post = Ok(Ok(()));",
+        ),
+        (
+            "let ready = pending.require_checked();",
+            "let ready = Ok::<(), anyhow::Error>(());",
+        ),
+        ("self.attempted = true;", "unrelated();"),
+        ("if !self.transferred { self.refuse(); }", "{}"),
+    ] {
+        let from = fragment(from);
+        let to = fragment(to);
+        assert_eq!(
+            receive.matches(&from).count(),
+            1,
+            "actual unique exchange mutation: {from}"
+        );
+        assert!(!submit_contract(
+            &accept,
+            &receive.replacen(&from, &to, 1),
+            &check,
+            &sender_receive,
+            &sender_check
+        ));
+    }
 }
 
 fn two_message_sender_contract(commitment: &str, joined: &str) -> bool {
@@ -929,7 +1228,7 @@ fn observing_contract(source: &str) -> bool {
         "actual == existing.runtime",
         "requester::intent_digest_data(hello.intent.as_bytes())?",
         "channel.send(&Packet::BackupObserveNonce {request:hello.request.clone(), challenge:challenge.clone()}, original)?;",
-        "channel.receive_backup_anchors(controller, &job_code, original, &costs.hashes(Subject::Requester))?",
+        "channel.receive_backup_anchors_into(attempt, &job_code, original, &costs.hashes(Subject::Requester))?",
         "protocol::verify(&hello.public_key, \"scheduled-backup-observe-bind\", &(&hello.policy, &hello.public_key, &hello.request, &challenge, &intent), &signature)?;",
         "requester::validate_process_commitments_data(hello.intent.as_bytes(), &job, &controller_commitment)? == intent",
         "anchors.observe_runtime(&issuer.policy, hello.intent.as_bytes(), original, costs)?",
@@ -1015,7 +1314,7 @@ fn rights_receiver_is_fixed_to_bind_and_two_anchors_with_no_general_mode() {
         })
         .flat_map(|item| &item.items)
         .find_map(|item| match item {
-            syn::ImplItem::Fn(item) if item.sig.ident == "receive_backup_anchors" => {
+            syn::ImplItem::Fn(item) if item.sig.ident == "receive_backup_anchors_into" => {
                 Some(canonical(item.block.to_token_stream()).to_string())
             }
             _ => None,
@@ -1023,12 +1322,20 @@ fn rights_receiver_is_fixed_to_bind_and_two_anchors_with_no_general_mode() {
         .unwrap();
     for needle in [
         "net::PidfdRightsCount::Two",
-        "Packet::BackupObserveBind { .. }",
-        "ForwardedJobAnchors::receive(received, controller, code, acquisition, costs)?",
+        "attempt.begin_backup(&self.socket, acquisition)?;",
+        "attempt.retain_backup(received);",
+        "attempt.admit_received_backup(&bytes[..count], code, &self.socket, acquisition, costs)?",
         "self.refuse(); acquisition.refuse();",
     ] {
         assert!(body.contains(&fragment(needle)));
     }
+    let admission = selected_method(
+        include_str!("service.rs"),
+        "IssuerConnectionAttempt",
+        "admit_received_backup",
+    );
+    assert!(admission.contains(&fragment("Packet::BackupObserveBind { .. }")));
+    assert!(admission.contains(&fragment("self.anchors = Some(ForwardedJobAnchors::receive(received, self.peer.as_mut().context(\"native_issuer_controller_missing\")?, code, original, costs)?);")));
     assert!(!body.contains(&fragment("NativeAcquisition::begin")));
     let ordinary = file
         .items
@@ -1428,7 +1735,24 @@ fn outer_selected_method(source: &str, owner: &str, name: &str) -> syn::ImplItem
         })
         .collect::<Vec<_>>();
     assert_eq!(selected.len(), 1);
-    selected.into_iter().next().unwrap()
+    let mut method = selected.into_iter().next().unwrap();
+    if matches!(
+        (owner, name),
+        ("PendingScheduledBackupAction < 'controller >", "receive")
+            | (
+                "RetainedScheduledBackupAction < '_ >",
+                "check" | "source_action_data"
+            )
+            | (
+                "RetainedScheduledBackupAction < 'controller >",
+                "capture_and_handoff"
+            )
+    ) {
+        method.block = super::linux_source_body(&method)
+            .expect("exact closed platform topology")
+            .clone();
+    }
+    method
 }
 
 fn outer_selected_function(source: &str, name: &str) -> syn::ItemFn {
@@ -1566,6 +1890,19 @@ fn outer_caught_expression<'a>(statement: &'a syn::Stmt, name: &str) -> Option<&
     Some(&closure.body)
 }
 
+fn outer_post_expression(mut expression: &syn::Expr) -> &syn::Expr {
+    while let syn::Expr::Block(block) = expression {
+        if !block.attrs.is_empty() || block.label.is_some() {
+            break;
+        }
+        let [syn::Stmt::Expr(value, None)] = block.block.stmts.as_slice() else {
+            break;
+        };
+        expression = value;
+    }
+    expression
+}
+
 fn outer_post_contract(source: &str, owner: &str, name: &str, post: &str, unit: bool) -> bool {
     let method = outer_selected_method(source, owner, name);
     let Some(primary) = method
@@ -1587,7 +1924,7 @@ fn outer_post_contract(source: &str, owner: &str, name: &str, post: &str, unit: 
     else {
         return false;
     };
-    if canonical(observed.to_token_stream()).to_string() != fragment(post) {
+    if canonical(outer_post_expression(observed).to_token_stream()).to_string() != fragment(post) {
         return false;
     }
     let expected = if unit {
@@ -1628,10 +1965,12 @@ fn outer_bypass_primary_catch(source: &str, owner: &str, name: &str) -> String {
                 if let syn::ImplItem::Fn(method) = item
                     && method.sig.ident == name
                 {
-                    let body = outer_caught_expression(&method.block.stmts[0], "requested")
+                    let native =
+                        super::linux_source_body_mut(method).expect("actual closed platform body");
+                    let body = outer_caught_expression(&native.stmts[0], "requested")
                         .unwrap()
                         .clone();
-                    let syn::Stmt::Local(local) = &mut method.block.stmts[0] else {
+                    let syn::Stmt::Local(local) = &mut native.stmts[0] else {
                         unreachable!();
                     };
                     *local.init.as_mut().unwrap().expr = syn::parse_quote!(Ok((||#body)()));
@@ -1686,6 +2025,12 @@ fn retained_action_contract(source: &str) -> bool {
             ("original".into(), "NativeAcquisition".into(), true),
             ("scope".into(), "AuthorityScope".into(), true),
             ("refused".into(), "bool".into(), true),
+            ("retired".into(), "bool".into(), true),
+            (
+                "transfer_resources".into(),
+                "crate :: security_epoch :: native_backup :: PendingTransferResources".into(),
+                true,
+            ),
         ]
         || fields("RetainedScheduledBackupAction")
             != [
@@ -1696,7 +2041,12 @@ fn retained_action_contract(source: &str) -> bool {
                 ),
                 (
                     "requester".into(),
-                    "AdmittedScheduledBackupRequest".into(),
+                    "super :: channel :: AdmittedScheduledBackupRequest".into(),
+                    true,
+                ),
+                (
+                    "unavailable".into(),
+                    "std :: convert :: Infallible".into(),
                     true,
                 ),
             ]
@@ -1739,7 +2089,7 @@ fn retained_action_contract(source: &str) -> bool {
             "let scope=stage.storage()?.scheduled_backup_root_selection()?.scope;",
             "stage.check_for(&scope,NativeRole::EpochController)?;",
             "let original=stage.narrow_io_acquisition(5)?;",
-            "let mut pending=PendingScheduledBackupAction { controller,request,original,scope,refused:false };",
+            "let mut pending=PendingScheduledBackupAction { controller,request,original,scope,refused:false,retired:false, transfer_resources:crate::security_epoch::native_backup::PendingTransferResources::capture_data() };",
             "pending.check()?;",
             "Ok(pending)",
         ],
@@ -1750,7 +2100,7 @@ fn retained_action_contract(source: &str) -> bool {
             &[
                 "self.check()?;",
                 "self.controller.borrow_current_request(&mut self.request)?;",
-                "listener.accept(&mut stage,&mut self.original)?;",
+                "listener.native.accept(&mut stage,&mut self.original)?;",
                 "connection.receive_submit(&mut stage,&mut self.original)?;",
                 "submitted.observe_issuer(&mut stage,&mut self.original)?;",
                 "observed.try_admit_request(&mut stage,&mut self.original)",
@@ -1779,9 +2129,18 @@ fn retained_action_contract(source: &str) -> bool {
 
 #[test]
 fn actual_outer_backup_action_retains_the_saved_request_before_accept_and_never_renews_it() {
-    let source = include_str!("channel/scheduled_backup/outer_request.rs");
+    let source = include_str!("scheduled_backup_action.rs");
     assert!(retained_action_contract(source));
     for (from, to) in [
+        ("retired: false", "retired: true"),
+        (
+            "crate::security_epoch::native_backup::PendingTransferResources::capture_data()",
+            "replacement_resources()",
+        ),
+        (
+            "transfer_resources: crate::security_epoch::native_backup::PendingTransferResources,",
+            "transfer_resources: (),",
+        ),
         (
             "request: EnrolledCurrentRequest,",
             "request: NativeOriginalRefusal,",
@@ -1795,8 +2154,8 @@ fn actual_outer_backup_action_retains_the_saved_request_before_accept_and_never_
             "stage.narrow_io_acquisition(10)?",
         ),
         (
-            "listener.accept(&mut stage, &mut self.original)?",
-            "listener.accept(&mut stage, &mut NativeAcquisition::capture()?)?",
+            "listener.native.accept(&mut stage, &mut self.original)?",
+            "listener.native.accept(&mut stage, &mut NativeAcquisition::capture()?)?",
         ),
         (
             "observed.try_admit_request(&mut stage, &mut self.original)",
@@ -1830,8 +2189,8 @@ fn actual_outer_backup_action_retains_the_saved_request_before_accept_and_never_
     );
     assert!(!retained_action_contract(&post));
     let injected = source.replacen(
-        "let connection = listener.accept",
-        "self.request = self.controller.begin_current_request()?; let connection = listener.accept",
+        "let connection = listener.native.accept",
+        "self.request = self.controller.begin_current_request()?; let connection = listener.native.accept",
         1,
     );
     assert_ne!(injected, source);
@@ -1840,7 +2199,7 @@ fn actual_outer_backup_action_retains_the_saved_request_before_accept_and_never_
 
 #[test]
 fn actual_outer_backup_action_drop_refuses_real_shared_inputs_and_exposes_no_finish_or_getter() {
-    let source = include_str!("channel/scheduled_backup/outer_request.rs");
+    let source = include_str!("scheduled_backup_action.rs");
     let pending = selected_method(
         source,
         "PendingScheduledBackupAction < 'controller >",
@@ -1851,14 +2210,20 @@ fn actual_outer_backup_action_drop_refuses_real_shared_inputs_and_exposes_no_fin
     )));
     let retained = selected_method(source, "RetainedScheduledBackupAction < '_ >", "refuse");
     assert!(retained.contains(&fragment("self.requester.refuse(); self.parent.refuse();")));
-    for owner in [
-        "PendingScheduledBackupAction < '_ >",
-        "RetainedScheduledBackupAction < '_ >",
+    for (owner, expected) in [
+        (
+            "PendingScheduledBackupAction < '_ >",
+            "{if !self.retired {self.refuse();}}",
+        ),
+        (
+            "RetainedScheduledBackupAction < '_ >",
+            "{if !self.parent.retired {self.refuse();}}",
+        ),
     ] {
         let function = outer_selected_method(source, owner, "drop");
         assert_eq!(
             canonical(function.block.to_token_stream()).to_string(),
-            fragment("{self.refuse();}")
+            fragment(expected)
         );
     }
     let post = outer_selected_method(
@@ -1872,45 +2237,418 @@ fn actual_outer_backup_action_drop_refuses_real_shared_inputs_and_exposes_no_fin
             "{let mut stage=self.controller.borrow_current_request(&mut self.request)?;stage.check_for(&self.scope,NativeRole::EpochController)?;stage.check_serving_acquisition(&mut self.original)}"
         )
     );
-    let retained_check = canonical(
-        outer_selected_method(source, "RetainedScheduledBackupAction < '_ >", "check")
-            .block
-            .to_token_stream(),
-    )
-    .to_string();
-    assert!(retained_check.contains(&fragment("let checked=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.parent.check_native()));")));
-    let file = syn::parse_file(source).unwrap();
-    let mut public = Vec::new();
-    for item in &file.items {
-        if let syn::Item::Impl(item) = item {
-            for item in &item.items {
-                if let syn::ImplItem::Fn(method) = item
-                    && !matches!(method.vis, syn::Visibility::Inherited)
-                {
-                    public.push(method.sig.ident.to_string());
+    assert!(outer_post_contract(
+        source,
+        "RetainedScheduledBackupAction < '_ >",
+        "check",
+        "self.parent.check_native()",
+        true
+    ));
+    let public_apis = |source: &str| {
+        let file = syn::parse_file(source).unwrap();
+        let mut methods = std::collections::BTreeMap::<String, Vec<String>>::new();
+        let mut production = Vec::new();
+        let mut parser_data = Vec::new();
+        for item in &file.items {
+            match item {
+                syn::Item::Impl(i) => {
+                    for member in &i.items {
+                        if let syn::ImplItem::Fn(m) = member
+                            && !matches!(m.vis, syn::Visibility::Inherited)
+                        {
+                            assert!(i.attrs.iter().all(|a| a.path().is_ident("doc")));
+                            assert!(m.attrs.iter().all(|a| a.path().is_ident("doc")));
+                            methods
+                                .entry(i.self_ty.to_token_stream().to_string())
+                                .or_default()
+                                .push(m.sig.ident.to_string());
+                        }
+                    }
                 }
+                syn::Item::Fn(f) if !matches!(f.vis, syn::Visibility::Inherited) => {
+                    let only_test = f
+                        .attrs
+                        .iter()
+                        .any(|a| a.meta.to_token_stream().to_string() == "cfg (test)");
+                    assert!(f.attrs.iter().all(|a| a.path().is_ident("doc")
+                        || (only_test && a.meta.to_token_stream().to_string() == "cfg (test)")));
+                    if only_test {
+                        parser_data.push(f.sig.ident.to_string());
+                    } else {
+                        production.push(f.sig.ident.to_string());
+                    }
+                }
+                _ => {}
             }
         }
-    }
-    assert_eq!(public, ["receive", "check"]);
-    let public_functions = file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::Item::Fn(function) if !matches!(function.vis, syn::Visibility::Inherited) => {
-                Some(function.sig.ident.to_string())
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(public_functions, ["capture_scheduled_backup_action"]);
+        for names in methods.values_mut() {
+            names.sort();
+        }
+        production.sort();
+        parser_data.sort();
+        (methods, production, parser_data)
+    };
+    let expected = std::collections::BTreeMap::from([
+        (
+            "PendingScheduledBackupAction < 'controller >".to_owned(),
+            vec!["receive".to_owned()],
+        ),
+        (
+            "RetainedScheduledBackupAction < '_ >".to_owned(),
+            vec!["check".to_owned(), "source_action_data".to_owned()],
+        ),
+        (
+            "RetainedScheduledBackupAction < 'controller >".to_owned(),
+            vec!["capture_and_handoff".to_owned(), "retire".to_owned()],
+        ),
+        (
+            "RootAttemptActionPermit < '_ >".to_owned(),
+            vec![
+                "check_retained".to_owned(),
+                "refuse".to_owned(),
+                "require_entry".to_owned(),
+            ],
+        ),
+        (
+            "ScheduledBackupRequesterLoan < '_ >".to_owned(),
+            vec![
+                "check".to_owned(),
+                "frozen_intent_data".to_owned(),
+                "refuse".to_owned(),
+                "send_capture_fixed".to_owned(),
+                "send_page_fixed".to_owned(),
+                "sign_pending".to_owned(),
+            ],
+        ),
+        (
+            "ScheduledBackupSocketListener".to_owned(),
+            vec!["admit_action".to_owned(), "bind".to_owned()],
+        ),
+    ]);
+    let actual = public_apis(source);
+    assert_eq!(actual.0, expected);
+    assert_eq!(actual.1, ["capture_scheduled_backup_action"]);
+    assert_eq!(actual.2, ["linux_source_body", "linux_source_body_mut"]);
+    let extra = format!(
+        "{source} impl RetainedScheduledBackupAction<'_> {{pub fn raw_parent(&mut self) {{}}}}"
+    );
+    assert_ne!(public_apis(&extra).0, expected);
     assert!(!source.contains("unsafe"));
     assert!(!source.contains(".finish("));
 }
 
+fn saved_backup_retirement_contract(owner: &str, frame: &str, outer: &str) -> bool {
+    let owner = canonical(
+        outer_selected_method(owner, "EnrolledCurrentRequest", "retire_scheduled_backup")
+            .block
+            .to_token_stream(),
+    )
+    .to_string();
+    let frame = canonical(
+        outer_selected_method(frame, "EnrolledRequestFrame", "retire_scheduled_backup")
+            .block
+            .to_token_stream(),
+    )
+    .to_string();
+    let outer = canonical(
+        outer_selected_method(
+            outer,
+            "RetainedScheduledBackupAction < 'controller >",
+            "retire",
+        )
+        .block
+        .to_token_stream(),
+    )
+    .to_string();
+    // Exact actual finalizer tail: no post, cleanup, allocation or callback can
+    // be inserted after the real saved-request retirement by keeping a token.
+    outer
+        == fragment(
+            "{self.check()?; self.parent.request.retire_scheduled_backup(self.parent.controller, &mut self.parent.original)?; self.parent.retired=true; Ok(RetiredScheduledBackupAction {_action:self})}",
+        )
+        && owner
+            == fragment(
+                r#"{
+            let requested = (|| {
+                {
+                    let mut stage = owner.borrow_current_request(self)?;
+                    stage.require_current_role()?;
+                    ensure!(stage.owner.role == NativeRole::EpochController, "backup_retirement_controller_required");
+                    stage.check_serving_acquisition(original)?;
+                }
+                #[cfg(not(target_os = "linux"))]
+                anyhow::bail!("backup_retirement_platform_unsupported");
+                #[cfg(target_os = "linux")]
+                {
+                    self.frame_mut()?.retire_scheduled_backup(&mut owner.clock, original)?;
+                    self.finished = true;
+                    Ok(())
+                }
+            })();
+            if requested.is_err() {self.refuse(); original.refuse(); owner.refused = true;}
+            requested
+        }"#,
+            )
+        && frame
+            == fragment(
+                r#"{
+            let requested = (|| {
+                ensure!(self.inner.guard.is_none(), "backup_retirement_protected_guard_present");
+                self.inner.original.retained_refusal().require_same(&original.retained_refusal())?;
+                let (domain, origin, deadline, _) = self.inner.original.historical_interval_observation();
+                let (backup_domain, backup_origin, backup_deadline, _) = original.historical_interval_observation();
+                ensure!(domain == backup_domain && origin == backup_origin && backup_deadline <= deadline
+                    && backup_deadline.checked_sub(origin).is_some_and(|limit| limit <= Duration::from_secs(5)),
+                    "backup_retirement_original_changed");
+                clock.retire_checked(original)
+            })();
+            if requested.is_err() {self.refuse(); original.refuse(); clock.refuse();}
+            requested
+        }"#,
+            )
+}
+
+#[test]
+fn actual_saved_backup_retirement_keeps_the_whole_parent_and_final_narrowed_sample() {
+    let owner = include_str!("owner.rs");
+    let frame = include_str!("owner/request_frame.rs");
+    let outer = include_str!("scheduled_backup_action.rs");
+    assert!(saved_backup_retirement_contract(owner, frame, outer));
+    for (from, to) in [
+        (
+            "owner.borrow_current_request(self)?",
+            "owner.begin_current_role_stage()?",
+        ),
+        ("stage.require_current_role()?;", ""),
+        ("stage.owner.role == NativeRole::EpochController", "true"),
+        ("stage.check_serving_acquisition(original)?;", ""),
+        (
+            ".retire_scheduled_backup(&mut owner.clock, original)?",
+            ".retire_scheduled_backup(&mut owner.clock, foreign)?",
+        ),
+        ("self.finished = true;", ""),
+        ("original.refuse();", ""),
+    ] {
+        let changed = outer_mutate_method(
+            owner,
+            "EnrolledCurrentRequest",
+            "retire_scheduled_backup",
+            from,
+            to,
+        );
+        assert!(
+            !saved_backup_retirement_contract(&changed, frame, outer),
+            "owner mutant {from}"
+        );
+    }
+    for (from, to) in [
+        ("self.inner.guard.is_none()", "true"),
+        (
+            ".require_same(&original.retained_refusal())?",
+            ".require_same(&self.inner.original.retained_refusal())?",
+        ),
+        ("domain == backup_domain", "true"),
+        ("origin == backup_origin", "true"),
+        ("backup_deadline <= deadline", "true"),
+        ("Duration::from_secs(5)", "Duration::from_secs(30)"),
+        (
+            "clock.retire_checked(original)",
+            "clock.retire_checked(&mut self.inner.original)",
+        ),
+        ("clock.refuse();", ""),
+    ] {
+        let changed = outer_mutate_method(
+            frame,
+            "EnrolledRequestFrame",
+            "retire_scheduled_backup",
+            from,
+            to,
+        );
+        assert!(
+            !saved_backup_retirement_contract(owner, &changed, outer),
+            "frame mutant {from}"
+        );
+    }
+    for (from, to) in [
+        ("self.check()?;", ""),
+        ("&mut self.parent.original", "&mut foreign"),
+        ("self.parent.retired=true;", ""),
+        (
+            "Ok(RetiredScheduledBackupAction {_action:self})",
+            "{drop(self); Ok(unrelated)}",
+        ),
+        (
+            "self.parent.retired=true;",
+            "self.parent.check_native()?; self.parent.retired=true;",
+        ),
+    ] {
+        let changed = outer_mutate_method(
+            outer,
+            "RetainedScheduledBackupAction < 'controller >",
+            "retire",
+            from,
+            to,
+        );
+        assert!(
+            !saved_backup_retirement_contract(owner, frame, &changed),
+            "outer mutant {from}"
+        );
+    }
+    let parsed = syn::parse_file(outer).unwrap();
+    let hold = parsed
+        .items
+        .iter()
+        .find_map(|item| match item {
+            syn::Item::Struct(item) if item.ident == "RetiredScheduledBackupAction" => Some(item),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(hold.fields.len(), 1);
+    assert_eq!(
+        hold.fields
+            .iter()
+            .next()
+            .unwrap()
+            .ty
+            .to_token_stream()
+            .to_string(),
+        "RetainedScheduledBackupAction < 'controller >"
+    );
+    assert!(
+        hold.fields
+            .iter()
+            .all(|field| matches!(field.vis, syn::Visibility::Inherited))
+    );
+    assert!(!parsed.items.iter().any(|item| matches!(item, syn::Item::Impl(item) if item.self_ty.to_token_stream().to_string().starts_with("RetiredScheduledBackupAction"))));
+}
+
+fn backup_disposal_contract(clock: &str, frame: &str, socket: &str) -> bool {
+    let body = |source: &str, owner: &str, name: &str| {
+        canonical(
+            outer_selected_method(source, owner, name)
+                .block
+                .to_token_stream(),
+        )
+        .to_string()
+    };
+    body(clock, "NativeOriginalRefusal", "refuse_abandoned_backup") == fragment(
+        "{let observed=self.observation.get(); if observed.retired_at.is_none() || observed.refused || self.connection_observation.as_ref().is_some_and(|shared| shared.get().refused) {self.refuse();}}")
+        && body(frame, "BackupSubmitOriginal", "refuse_on_abandonment") == fragment("{self.original.refuse_abandoned_backup();}")
+        && body(frame, "BackupSubmitOriginal", "refuse") == fragment("{self.original.refuse();}")
+        && body(socket, "CompletedBackupObservationChannel", "drop") == fragment("{self.refuse_on_abandonment();}")
+        && body(socket, "ObservedScheduledBackupSubmit", "drop") == fragment("{self.refuse_on_abandonment();}")
+        && body(socket, "AdmittedScheduledBackupRequest", "drop") == fragment("{self.refused=true; self.observation.refuse_on_abandonment();}")
+        && body(socket, "CompletedBackupObservationChannel", "refuse_on_abandonment") == fragment("{self.original.refuse_on_abandonment(); self.channel.refuse();}")
+        && body(socket, "ObservedScheduledBackupSubmit", "refuse_on_abandonment") == fragment("{
+            self.refused=true; self.submit.refused=true; self.submit.original.refuse_on_abandonment();
+            if let Some(original)=&self.submit.connection.original {original.refuse_on_abandonment();}
+            self.submit.sender.refuse(); self.submit.hello_sender.refuse();
+            self.submit.connection.refused.set(true); self.channel.refuse_on_abandonment();}")
+        // Explicit failure propagation is deliberately NOT retirement cleanup.
+        && body(socket, "CompletedBackupObservationChannel", "refuse") == fragment("{self.original.refuse(); self.channel.refuse();}")
+        && body(socket, "ObservedScheduledBackupSubmit", "refuse") == fragment("{self.refused=true; self.submit.refuse(); self.channel.refuse();}")
+        && body(socket, "AdmittedScheduledBackupRequest", "refuse") == fragment("{self.refused=true; self.observation.refuse();}")
+        && body(clock, "NativeOriginalRefusal", "refuse") == fragment("{self.observation.set(OriginalObservation {refused:true,..self.observation.get()}); if let Some(shared)=&self.connection_observation {shared.set(OriginalObservation {refused:true,..shared.get()});}}")
+}
+
+#[test]
+fn actual_backup_destructors_use_only_negative_cleanup_and_never_weaken_explicit_refusal() {
+    let clock = include_str!("../native_clock.rs");
+    let frame = include_str!("owner/request_frame.rs");
+    let socket = include_str!("channel/scheduled_backup.rs");
+    assert!(backup_disposal_contract(clock, frame, socket));
+    for (from, to) in [
+        ("observed.retired_at.is_none()", "false"),
+        ("|| observed.refused", ""),
+        (
+            "|| self.connection_observation.as_ref().is_some_and(|shared| shared.get().refused)",
+            "",
+        ),
+        ("self.refuse();", ""),
+    ] {
+        let changed = outer_mutate_method(
+            clock,
+            "NativeOriginalRefusal",
+            "refuse_abandoned_backup",
+            from,
+            to,
+        );
+        assert!(
+            !backup_disposal_contract(&changed, frame, socket),
+            "cleanup mutant {from}"
+        );
+    }
+    for owner in [
+        "CompletedBackupObservationChannel",
+        "ObservedScheduledBackupSubmit",
+        "AdmittedScheduledBackupRequest",
+    ] {
+        let changed = outer_mutate_method(socket, owner, "drop", "refuse_on_abandonment", "refuse");
+        assert!(
+            !backup_disposal_contract(clock, frame, &changed),
+            "Drop mutant {owner}"
+        );
+    }
+    for (owner, from, to) in [
+        (
+            "CompletedBackupObservationChannel",
+            "self.original.refuse();",
+            "self.original.refuse_on_abandonment();",
+        ),
+        (
+            "ObservedScheduledBackupSubmit",
+            "self.channel.refuse();",
+            "self.channel.refuse_on_abandonment();",
+        ),
+        (
+            "AdmittedScheduledBackupRequest",
+            "self.observation.refuse();",
+            "self.observation.refuse_on_abandonment();",
+        ),
+    ] {
+        let changed = outer_mutate_method(socket, owner, "refuse", from, to);
+        assert!(
+            !backup_disposal_contract(clock, frame, &changed),
+            "explicit mutant {owner}"
+        );
+    }
+    let changed = outer_mutate_method(
+        frame,
+        "BackupSubmitOriginal",
+        "refuse",
+        "self.original.refuse();",
+        "self.original.refuse_abandoned_backup();",
+    );
+    assert!(!backup_disposal_contract(clock, &changed, socket));
+    let changed = outer_mutate_method(
+        socket,
+        "ObservedScheduledBackupSubmit",
+        "refuse_on_abandonment",
+        "self.submit.original.refuse_on_abandonment();",
+        "",
+    );
+    assert!(!backup_disposal_contract(clock, frame, &changed));
+    let changed = outer_mutate_method(
+        socket,
+        "ObservedScheduledBackupSubmit",
+        "refuse_on_abandonment",
+        "if let Some(original)=&self.submit.connection.original {original.refuse_on_abandonment();}",
+        "",
+    );
+    assert!(!backup_disposal_contract(clock, frame, &changed));
+    let changed = outer_mutate_method(
+        socket,
+        "CompletedBackupObservationChannel",
+        "refuse_on_abandonment",
+        "self.original.refuse_on_abandonment();",
+        "",
+    );
+    assert!(!backup_disposal_contract(clock, frame, &changed));
+}
+
 #[test]
 fn actual_outer_backup_primary_panic_cannot_skip_either_independent_native_post() {
-    let source = include_str!("channel/scheduled_backup/outer_request.rs");
+    let source = include_str!("scheduled_backup_action.rs");
     for (owner, name, post, unit) in [
         (
             "PendingScheduledBackupAction < 'controller >",
@@ -1987,10 +2725,10 @@ fn actual_outer_backup_primary_panic_cannot_skip_either_independent_native_post(
 
 #[test]
 fn actual_backup_listener_captures_the_saved_action_before_accept_and_forwards_same_resource() {
-    let source = include_str!("channel/scheduled_backup.rs");
+    let source = include_str!("scheduled_backup_action.rs");
     let method = outer_selected_method(source, "ScheduledBackupSocketListener", "admit_action");
     let expected = fragment(
-        "{let pending=outer_request::capture_scheduled_backup_action(controller)?;pending.receive(self)}",
+        "{let pending=capture_scheduled_backup_action(controller)?;pending.receive(self)}",
     );
     assert_eq!(
         canonical(method.block.to_token_stream()).to_string(),
@@ -2012,4 +2750,1258 @@ fn actual_backup_listener_captures_the_saved_action_before_accept_and_forwards_s
         .to_string(),
         expected
     );
+}
+
+fn job_sender_custody_contract(methods: &std::collections::BTreeMap<(&str, &str), String>) -> bool {
+    let ordered = |text: &str, required: &[&str]| {
+        let mut tail = text;
+        for required in required {
+            let needle = fragment(required);
+            let Some((_, next)) = tail.split_once(&needle) else {
+                return false;
+            };
+            tail = next;
+        }
+        true
+    };
+    let receive = &methods[&("ScheduledJobSender", "receive")];
+    let prepare = &methods[&("PendingJobSender", "prepare")];
+    let process = &methods[&("PendingJobSender", "post_process")];
+    let connector = &methods[&("PendingJobSender", "post_connector")];
+    let input = &methods[&("PendingJobSender", "post_connector_input")];
+    let refusal = &methods[&("PendingJobSender", "refuse")];
+    let drop = &methods[&("PendingJobSender", "drop")];
+    let checked = &methods[&("PendingJobSender", "require_checked")];
+    let transfer = &methods[&("PendingJobSender", "move_checked")];
+    ordered(
+        receive,
+        &[
+            "let mut pending = PendingJobSender::capture(socket);",
+            "let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.prepare(received, expected_code, original) }));",
+            "let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_socket(original) }));",
+            "let proc_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_proc(original).map(|_| ()) }));",
+            "let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_process(original).map(|_| ()) }));",
+            "let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_connector(original).map(|_| ()) }));",
+            "let raw_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_connector_input(original).map(|_| ()) }));",
+            "let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([socket_post, proc_post, process_post, connector_post, raw_post]);",
+            "if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) { pending.refuse(); original.refuse(); }",
+            "settle_scheduled_backup_posts([requested, posts])",
+            "Err(panic) => std::panic::resume_unwind(panic)",
+            "let ready = pending.require_checked();",
+            "if ready.is_err() { pending.refuse(); original.refuse(); }",
+            "ready?; Ok(pending.move_checked())",
+        ],
+    ) && receive
+        .matches(&fragment("std::panic::catch_unwind"))
+        .count()
+        == 6
+        && ordered(
+            prepare,
+            &[
+                "self.progress == SenderProgress::Captured",
+                "self.progress = SenderProgress::Preparing;",
+                "self.proc = Some(require_proc_view(original)?);",
+                "self.process = Some(MessageProcess::receive(received, expected_code, original, &costs)?);",
+                "let credentials = nix::sys::socket::getsockopt",
+                "self.connector_input = Some(File::from(nix::sys::socket::getsockopt(&self.socket, nix::sys::socket::sockopt::PeerPidfd)?));",
+                "require_pidfd",
+                "self.connector = Some(self.process.as_mut().expect(\"installed actual sender\").retain_message_anchor(original, &costs)?);",
+                "self.connector.as_mut().expect(\"installed actual connector\").pidfd = self.connector_input.take().expect(\"checked actual connector input\");",
+                "MessageProcess::check_same_actor",
+                "let cookie = rustix::net::sockopt::socket_cookie(&self.socket)?;",
+                "self.sender = Some(ScheduledJobSender { process, connector, socket: Rc::clone(&self.socket), proc, cookie, refused: false });",
+                "self.sender.as_mut().expect(\"installed whole actual sender\").check(original)?;",
+                "self.progress = SenderProgress::Checked;",
+            ],
+        )
+        && [(process, "process"), (connector, "connector")]
+            .iter()
+            .all(|(text, field)| {
+                text.contains(&fragment(&format!(
+                    "Some(sender) => Some(&mut sender.{field})"
+                ))) && text.contains(&fragment(&format!("None => self.{field}.as_mut()")))
+                    && ordered(
+                        text,
+                        &[
+                            "return Ok(SenderPostData::NotEntered)",
+                            "actor.check_identity(original, &HashCosts::disabled())?;",
+                            "Ok(SenderPostData::ActorChecked)",
+                        ],
+                    )
+            })
+        && input.contains(&fragment("require_pidfd(proc, input, pid, original)?;"))
+        && input.contains(&fragment("SenderPostData::NotEntered"))
+        && [
+            "self.progress = SenderProgress::Refused;",
+            "sender.refuse();",
+            "sender.process.refused = true;",
+            "sender.connector.refused = true;",
+            "process.refused = true;",
+            "connector.refused = true;",
+        ]
+        .iter()
+        .all(|needle| refusal.contains(&fragment(needle)))
+        && drop.contains(&fragment(
+            "if self.progress != SenderProgress::Transferred { self.refuse(); }",
+        ))
+        && [
+            "self.progress == SenderProgress::Checked",
+            "self.sender.is_some()",
+            "self.process.is_none()",
+            "self.connector.is_none()",
+            "self.connector_input.is_none()",
+            "self.proc.is_none()",
+        ]
+        .iter()
+        .all(|needle| checked.contains(&fragment(needle)))
+        && ordered(
+            transfer,
+            &[
+                "self.progress = SenderProgress::Transferred;",
+                "self.sender.take().expect(\"prevalidated actual sender whole\")",
+            ],
+        )
+        && ![receive, prepare, transfer]
+            .iter()
+            .any(|text| text.contains(&fragment("NativeAcquisition::begin")))
+}
+
+#[test]
+fn actual_job_sender_installs_each_admitted_owner_before_later_work_and_posts_before_disposal() {
+    let source = include_str!("process/backup_anchor.rs");
+    let methods: std::collections::BTreeMap<_, _> = [
+        ("ScheduledJobSender", "receive"),
+        ("PendingJobSender", "prepare"),
+        ("PendingJobSender", "post_process"),
+        ("PendingJobSender", "post_connector"),
+        ("PendingJobSender", "post_connector_input"),
+        ("PendingJobSender", "refuse"),
+        ("PendingJobSender", "drop"),
+        ("PendingJobSender", "require_checked"),
+        ("PendingJobSender", "move_checked"),
+    ]
+    .into_iter()
+    .map(|(owner, name)| ((owner, name), selected_method(source, owner, name)))
+    .collect();
+    assert!(job_sender_custody_contract(&methods));
+    // Mutate the actual parsed method tokens. Canonical comparison omits commas
+    // (including formatter-only trailing commas), so mutants are never reparsed.
+    for (owner, method, from, to) in [
+        (
+            "ScheduledJobSender",
+            "receive",
+            "pending.post_proc(original).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ScheduledJobSender",
+            "receive",
+            "pending.post_process(original).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ScheduledJobSender",
+            "receive",
+            "pending.post_connector(original).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ScheduledJobSender",
+            "receive",
+            "pending.post_connector_input(original).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ScheduledJobSender",
+            "receive",
+            "if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) { pending.refuse(); original.refuse(); }",
+            "if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) { pending.refuse(); }",
+        ),
+        (
+            "PendingJobSender",
+            "prepare",
+            "self.process = Some(MessageProcess::receive(received, expected_code, original, &costs)?);",
+            "let process = MessageProcess::receive(received, expected_code, original, &costs)?;",
+        ),
+        (
+            "PendingJobSender",
+            "prepare",
+            "self.connector = Some(self.process.as_mut().expect(\"installed actual sender\").retain_message_anchor(original, &costs)?);",
+            "let connector = self.process.as_mut().expect(\"installed actual sender\").retain_message_anchor(original, &costs)?;",
+        ),
+        (
+            "PendingJobSender",
+            "prepare",
+            "self.sender.as_mut().expect(\"installed whole actual sender\").check(original)?;",
+            "Ok::<(), anyhow::Error>(())?;",
+        ),
+        (
+            "ScheduledJobSender",
+            "receive",
+            "let ready = pending.require_checked();",
+            "let ready = Ok::<(), anyhow::Error>(());",
+        ),
+        (
+            "PendingJobSender",
+            "drop",
+            "if self.progress != SenderProgress::Transferred { self.refuse(); }",
+            "{}",
+        ),
+    ] {
+        let from = fragment(from);
+        let to = fragment(to);
+        let body = &methods[&(owner, method)];
+        assert_eq!(
+            body.matches(&from).count(),
+            1,
+            "actual unique mutation target: {owner}::{method}: {from}"
+        );
+        let mut changed = methods.clone();
+        changed.insert((owner, method), body.replacen(&from, &to, 1));
+        assert!(!job_sender_custody_contract(&changed));
+    }
+}
+
+#[test]
+fn job_sender_failure_schedule_model_retains_installed_owners_until_every_post_and_keeps_primary() {
+    // MODEL ONLY. The actual source control above binds these installation and
+    // post boundaries. No native process, stage, socket or permission is built.
+    use crate::security_epoch::bootstrap::settle_scheduled_backup_posts;
+    use std::{cell::Cell, rc::Rc};
+    struct Owner {
+        posted: bool,
+        live: Rc<Cell<usize>>,
+    }
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            assert!(self.posted);
+            self.live.set(self.live.get() - 1);
+        }
+    }
+    for admitted in 0..=2 {
+        for unwind in [false, true] {
+            let live = Rc::new(Cell::new(0));
+            let mut owners = Vec::new();
+            let primary =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
+                    for _ in 0..admitted {
+                        live.set(live.get() + 1);
+                        owners.push(Owner {
+                            posted: false,
+                            live: Rc::clone(&live),
+                        });
+                    }
+                    if unwind {
+                        std::panic::panic_any(41_u8);
+                    }
+                    Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into())
+                }));
+            assert_eq!(live.get(), admitted);
+            let attempts = Cell::new(0);
+            let socket_post =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
+                    attempts.set(attempts.get() + 1);
+                    std::panic::panic_any(42_u8);
+                }));
+            let actor_posts =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
+                    for owner in &mut owners {
+                        assert_eq!(live.get(), admitted);
+                        owner.posted = true;
+                        attempts.set(attempts.get() + 1);
+                    }
+                    Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
+                }));
+            assert_eq!(attempts.get(), 1 + admitted);
+            let posts = settle_scheduled_backup_posts([socket_post, actor_posts]);
+            match settle_scheduled_backup_posts([primary, posts]) {
+                Err(panic) => {
+                    assert!(unwind);
+                    assert_eq!(*panic.downcast::<u8>().unwrap(), 41);
+                }
+                Ok(Err(error)) => {
+                    assert!(!unwind);
+                    assert_eq!(
+                        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                        std::io::ErrorKind::BrokenPipe
+                    );
+                }
+                Ok(Ok(())) => panic!("failed preparation cannot become an actor"),
+            }
+            assert_eq!(live.get(), admitted);
+            drop(owners);
+            assert_eq!(live.get(), 0);
+        }
+    }
+}
+
+fn forwarded_anchor_custody_contract(
+    methods: &std::collections::BTreeMap<(&str, &str), String>,
+) -> bool {
+    let ordered = |body: &str, required: &[&str]| {
+        let mut tail = body;
+        for required in required {
+            let needle = fragment(required);
+            let Some((_, next)) = tail.split_once(&needle) else {
+                return false;
+            };
+            tail = next;
+        }
+        true
+    };
+    let receive = &methods[&("ForwardedJobAnchors", "receive")];
+    let prepare = &methods[&("PendingForwardedAnchors", "prepare")];
+    let checked = &methods[&("PendingForwardedAnchors", "require_checked")];
+    let refusal = &methods[&("PendingForwardedAnchors", "refuse")];
+    let drop = &methods[&("PendingForwardedAnchors", "drop")];
+    ordered(
+        receive,
+        &[
+            "let mut pending = PendingForwardedAnchors::capture(received);",
+            "let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.prepare(admitted_forwarder, expected_job_code, original, costs) }));",
+            "let parent_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { admitted_forwarder.check_identity(original, costs) }));",
+            "let forwarder_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_forwarder(original, costs).map(|_| ()) }));",
+            "let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_socket(original).map(|_| ()) }));",
+            "let proc_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_proc(original).map(|_| ()) }));",
+            "let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_process(original, costs).map(|_| ()) }));",
+            "let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_connector(original, costs).map(|_| ()) }));",
+            "let process_input_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_process_input(original).map(|_| ()) }));",
+            "let connector_input_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_connector_input(original).map(|_| ()) }));",
+            "let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([parent_post, forwarder_post, socket_post, proc_post, process_post, connector_post, process_input_post, connector_input_post]);",
+            "if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) { pending.refuse(); admitted_forwarder.refused = true; original.refuse(); }",
+            "settle_scheduled_backup_posts([requested, posts])",
+            "Err(panic) => std::panic::resume_unwind(panic)",
+            "let ready = pending.require_checked();",
+            "if ready.is_err() { pending.refuse(); admitted_forwarder.refused = true; original.refuse(); }",
+            "ready?; Ok(pending.move_checked())",
+        ],
+    ) && receive
+        .matches(&fragment("std::panic::catch_unwind"))
+        .count()
+        == 9
+        && ordered(
+            prepare,
+            &[
+                "let packet = self.packet.take().context(\"backup_forwarded_packet_missing\")?;",
+                "self.forwarder = Some(MessageProcess::receive_admitted(packet, admitted, original, costs)?);",
+                "ensure!(matches!(&self.rights, Some(ReceivedPidfdRights::Two(_))), \"backup_forwarded_rights_count\");",
+                "self.rights.take().expect(\"prevalidated actual rights\")",
+                "self.process_input = Some(File::from(process));",
+                "self.socket = Some(File::from(socket));",
+                "socket_profile(self.socket.as_ref().expect(\"installed actual socket\"), original)?;",
+                "let credentials = nix::sys::socket::getsockopt",
+                "self.peer_pid = Some(pid);",
+                "self.connector_input = Some(File::from(nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"), nix::sys::socket::sockopt::PeerPidfd)?));",
+                "self.proc = Some(require_proc_view(original)?);",
+                "require_pidfd(self.proc.as_ref().expect(\"installed actual proc\"), self.process_input.as_ref().expect(\"installed actual process input\"), pid, original)?;",
+                "require_pidfd(self.proc.as_ref().expect(\"installed actual proc\"), self.connector_input.as_ref().expect(\"installed actual connector input\"), pid, original)?;",
+                "self.process = Some(MessageProcess::observe(self.process_input.take().expect(\"checked actual process input\").into(), KernelPidVisibility::Visible(pid), expected_code, original, costs)?);",
+                "self.connector = Some(self.process.as_mut().expect(\"installed actual process\").retain_message_anchor(original, costs)?);",
+                "self.connector.as_mut().expect(\"installed actual connector\").pidfd = self.connector_input.take().expect(\"checked actual connector input\");",
+                "MessageProcess::check_same_actor",
+                "require_process_views",
+                "let cookie = rustix::net::sockopt::socket_cookie",
+                "ensure!(cookie != 0, \"backup_forwarded_socket_cookie\");",
+                "self.anchors = Some(ForwardedJobAnchors { forwarder, process, connector, socket, proc, cookie, user: credentials.uid(), group: credentials.gid(), refused: false });",
+                "self.anchors.as_mut().expect(\"installed actual whole anchors\").check(original, costs)?;",
+                "self.checked = true;",
+            ],
+        )
+        && ["forwarder", "process", "connector"].iter().all(|field| {
+            let body = &methods[&(
+                "PendingForwardedAnchors",
+                match *field {
+                    "forwarder" => "post_forwarder",
+                    "process" => "post_process",
+                    _ => "post_connector",
+                },
+            )];
+            body.contains(&fragment(&format!(
+                "Some(anchors) => Some(&mut anchors.{field})"
+            ))) && body.contains(&fragment(&format!("None => self.{field}.as_mut()")))
+                && body.contains(&fragment("return Ok(SenderPostData::NotEntered)"))
+                && ordered(
+                    body,
+                    &[
+                        "actor.check_identity(original, costs)?;",
+                        "Ok(SenderPostData::ActorChecked)",
+                    ],
+                )
+        })
+        && ["post_process_input", "post_connector_input"]
+            .iter()
+            .all(|name| {
+                let body = &methods[&("PendingForwardedAnchors", *name)];
+                ordered(
+                    body,
+                    &[
+                        "(&self.proc, self.peer_pid)",
+                        "return Ok(SenderPostData::NotEntered)",
+                        "require_pidfd(proc, input, pid, original)?;",
+                        "Ok(SenderPostData::ResourceChecked)",
+                    ],
+                )
+            })
+        && [
+            "self.checked",
+            "!self.refused",
+            "!self.transferred",
+            "self.anchors.is_some()",
+            "self.packet.is_none()",
+            "self.rights.is_none()",
+            "self.process_input.is_none()",
+            "self.connector_input.is_none()",
+            "self.forwarder.is_none()",
+            "self.process.is_none()",
+            "self.connector.is_none()",
+            "self.socket.is_none()",
+            "self.proc.is_none()",
+            "self.peer_pid.is_none()",
+        ]
+        .iter()
+        .all(|needle| checked.contains(&fragment(needle)))
+        && [
+            "self.refused = true;",
+            "anchors.refused = true;",
+            "anchors.forwarder.refused = true;",
+            "anchors.process.refused = true;",
+            "anchors.connector.refused = true;",
+            "if let Some(actor) = &mut self.forwarder { actor.refused = true; }",
+            "if let Some(actor) = &mut self.process { actor.refused = true; }",
+            "if let Some(actor) = &mut self.connector { actor.refused = true; }",
+        ]
+        .iter()
+        .all(|needle| refusal.contains(&fragment(needle)))
+        && drop.contains(&fragment("if !self.transferred { self.refuse(); }"))
+        && ![receive, prepare]
+            .iter()
+            .any(|body| body.contains(&fragment("NativeAcquisition::begin")))
+}
+
+#[test]
+fn actual_forwarded_anchor_admission_keeps_borrowed_parent_and_each_success_through_all_posts() {
+    let source = include_str!("process/backup_anchor.rs");
+    let methods: std::collections::BTreeMap<_, _> = [
+        ("ForwardedJobAnchors", "receive"),
+        ("PendingForwardedAnchors", "prepare"),
+        ("PendingForwardedAnchors", "post_forwarder"),
+        ("PendingForwardedAnchors", "post_process"),
+        ("PendingForwardedAnchors", "post_connector"),
+        ("PendingForwardedAnchors", "post_process_input"),
+        ("PendingForwardedAnchors", "post_connector_input"),
+        ("PendingForwardedAnchors", "require_checked"),
+        ("PendingForwardedAnchors", "refuse"),
+        ("PendingForwardedAnchors", "drop"),
+    ]
+    .into_iter()
+    .map(|(owner, name)| ((owner, name), selected_method(source, owner, name)))
+    .collect();
+    assert!(forwarded_anchor_custody_contract(&methods));
+    for (owner, name, from, to) in [
+        (
+            "ForwardedJobAnchors",
+            "receive",
+            "admitted_forwarder.check_identity(original, costs)",
+            "Ok(())",
+        ),
+        (
+            "ForwardedJobAnchors",
+            "receive",
+            "pending.post_forwarder(original, costs).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ForwardedJobAnchors",
+            "receive",
+            "pending.post_socket(original).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ForwardedJobAnchors",
+            "receive",
+            "pending.post_proc(original).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ForwardedJobAnchors",
+            "receive",
+            "pending.post_process(original, costs).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ForwardedJobAnchors",
+            "receive",
+            "pending.post_connector(original, costs).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ForwardedJobAnchors",
+            "receive",
+            "pending.post_process_input(original).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ForwardedJobAnchors",
+            "receive",
+            "pending.post_connector_input(original).map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            "ForwardedJobAnchors",
+            "receive",
+            "if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) { pending.refuse(); admitted_forwarder.refused = true; original.refuse(); }",
+            "if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) { pending.refuse(); original.refuse(); }",
+        ),
+        (
+            "PendingForwardedAnchors",
+            "prepare",
+            "self.forwarder = Some(MessageProcess::receive_admitted(packet, admitted, original, costs)?);",
+            "let forwarder = MessageProcess::receive_admitted(packet, admitted, original, costs)?;",
+        ),
+        (
+            "PendingForwardedAnchors",
+            "prepare",
+            "self.process = Some(MessageProcess::observe(self.process_input.take().expect(\"checked actual process input\").into(), KernelPidVisibility::Visible(pid), expected_code, original, costs)?);",
+            "let process = MessageProcess::observe(self.process_input.take().expect(\"checked actual process input\").into(), KernelPidVisibility::Visible(pid), expected_code, original, costs)?;",
+        ),
+        (
+            "PendingForwardedAnchors",
+            "prepare",
+            "self.connector = Some(self.process.as_mut().expect(\"installed actual process\").retain_message_anchor(original, costs)?);",
+            "let connector = self.process.as_mut().expect(\"installed actual process\").retain_message_anchor(original, costs)?;",
+        ),
+        (
+            "PendingForwardedAnchors",
+            "prepare",
+            "self.anchors.as_mut().expect(\"installed actual whole anchors\").check(original, costs)?;",
+            "unrelated()?;",
+        ),
+        (
+            "PendingForwardedAnchors",
+            "prepare",
+            "require_process_views",
+            "unrelated",
+        ),
+        (
+            "PendingForwardedAnchors",
+            "drop",
+            "if !self.transferred { self.refuse(); }",
+            "{}",
+        ),
+    ] {
+        let from = fragment(from);
+        let to = fragment(to);
+        let body = &methods[&(owner, name)];
+        assert_eq!(
+            body.matches(&from).count(),
+            1,
+            "actual unique mutation target: {owner}::{name}: {from}"
+        );
+        let mut changed = methods.clone();
+        changed.insert((owner, name), body.replacen(&from, &to, 1));
+        assert!(!forwarded_anchor_custody_contract(&changed));
+    }
+}
+
+fn submit_fixed_receive_frontiers(method: &syn::ImplItemFn) -> bool {
+    use syn::visit::Visit;
+    struct Calls(usize);
+    impl<'ast> Visit<'ast> for Calls {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if canonical(call.func.to_token_stream()).to_string()
+                == fragment("net::recv_pidfd_packet")
+            {
+                self.0 += 1;
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+    }
+    let mut calls = Calls(0);
+    calls.visit_impl_item_fn(method);
+    if calls.0 != 2 {
+        return false;
+    }
+    for (field, buffer) in [("hello_packet", "hello_bytes"), ("submit_packet", "bytes")] {
+        let expected = fragment(&format!(
+            "self.{field} = Some(net::recv_pidfd_packet(&self.connection.as_ref().expect(\"captured actual connection\").socket, &mut [IoSliceMut::new(&mut {buffer})])?);"
+        ));
+        let positions = method
+            .block
+            .stmts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, statement)| {
+                (canonical(statement.to_token_stream()).to_string() == expected).then_some(i)
+            })
+            .collect::<Vec<_>>();
+        let [i] = positions.as_slice() else {
+            return false;
+        };
+        if *i < 2
+            || canonical(method.block.stmts[*i - 1].to_token_stream()).to_string()
+                != fragment("original.remaining()?;")
+            || canonical(method.block.stmts[*i - 2].to_token_stream()).to_string()
+                != fragment(
+                    "wait(&self.connection.as_ref().expect(\"captured actual connection\").socket, PollFlags::IN, original)?;",
+                )
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+fn actual_submit_receives_once_after_wait_and_installs_each_packet_before_decode_or_retry() {
+    let source = include_str!("channel/scheduled_backup.rs");
+    let file = syn::parse_file(source).unwrap();
+    let selected = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(item)
+                if item.self_ty.to_token_stream().to_string() == "PendingBackupSubmit" =>
+            {
+                Some(item)
+            }
+            _ => None,
+        })
+        .flat_map(|item| &item.items)
+        .filter_map(|item| match item {
+            syn::ImplItem::Fn(item) if item.sig.ident == "prepare" => Some(item.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [method] = selected.as_slice() else {
+        panic!("exact actual preparation method")
+    };
+    assert!(submit_fixed_receive_frontiers(method));
+    for field in ["hello_packet", "submit_packet"] {
+        let target = method.block.stmts.iter().position(|statement| {
+            matches!(statement, syn::Stmt::Expr(syn::Expr::Assign(assign), _) if canonical(assign.left.to_token_stream()).to_string() == fragment(&format!("self.{field}")))
+        }).unwrap();
+        let actual = &method.block.stmts[target];
+        let mut changed = method.clone();
+        changed.block.stmts[target] = syn::parse_quote! { loop { #actual } };
+        assert!(!submit_fixed_receive_frontiers(&changed));
+        let mut changed = method.clone();
+        changed.block.stmts.remove(target - 2);
+        assert!(!submit_fixed_receive_frontiers(&changed));
+        let mut changed = method.clone();
+        changed.block.stmts[target - 1] = syn::parse_quote! { fresh_original.remaining()?; };
+        assert!(!submit_fixed_receive_frontiers(&changed));
+    }
+    for (owner, method, from, to) in [
+        (
+            "PendingBackupSubmit",
+            "post_hello",
+            "sender.check(original)?;",
+            "unrelated()?;",
+        ),
+        (
+            "PendingBackupSubmit",
+            "post_sender",
+            "sender.check(original)?;",
+            "unrelated()?;",
+        ),
+        (
+            "PendingBackupSubmit",
+            "post_original",
+            "saved.ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?.check(original)",
+            "Ok(())",
+        ),
+        (
+            "PendingBackupSubmit",
+            "post_resources",
+            "connection.ok_or_else(|| anyhow::anyhow!(\"backup_submit_connection_missing\"))?.check_resources()",
+            "Ok(())",
+        ),
+    ] {
+        let body = selected_method(source, owner, method);
+        let needle = fragment(from);
+        assert_eq!(body.matches(&needle).count(), 1);
+        let changed = body.replacen(&needle, &fragment(to), 1);
+        assert_ne!(changed, body);
+        // Bind each individual helper, not an aggregate `contains` that could
+        // accidentally find the other sender's unchanged post instead.
+        assert!(submit_post_contract(method, &body));
+        assert!(!submit_post_contract(method, &changed));
+    }
+}
+
+fn issuer_source_function(source: &str, name: &str) -> String {
+    let file = syn::parse_file(source).unwrap();
+    let selected = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Fn(item) if item.sig.ident == name => Some(item),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(selected.len(), 1, "actual unique issuer function {name}");
+    canonical(selected[0].to_token_stream()).to_string()
+}
+
+fn issuer_connection_sources() -> std::collections::BTreeMap<&'static str, String> {
+    let service = include_str!("service.rs");
+    let channel = include_str!("channel.rs");
+    let process = include_str!("process.rs");
+    let mut result = std::collections::BTreeMap::new();
+    for name in ["run", "serve", "backup_observe"] {
+        result.insert(name, issuer_source_function(service, name));
+    }
+    for name in [
+        "empty",
+        "begin_hello",
+        "retain_hello",
+        "admit_received_hello",
+        "begin_backup",
+        "retain_backup",
+        "admit_received_backup",
+        "require_binding",
+        "post_process",
+        "post_namespace",
+        "post_peer",
+        "post_anchors",
+        "post_original",
+        "refuse_exchange",
+        "drop",
+    ] {
+        result.insert(
+            name,
+            selected_method(service, "IssuerConnectionAttempt", name),
+        );
+    }
+    for name in [
+        "receive_role_into",
+        "receive_backup_anchors_into",
+        "post_issuer_resource",
+    ] {
+        result.insert(name, selected_method(channel, "Channel", name));
+    }
+    result.insert(
+        "acquire",
+        selected_method(process, "SelfSnapshot", "acquire"),
+    );
+    result.insert(
+        "acquire_into",
+        selected_method(process, "SelfSnapshot", "acquire_into"),
+    );
+    result
+}
+
+fn issuer_custody_contract(methods: &std::collections::BTreeMap<&str, String>) -> bool {
+    let ordered = |name: &str, required: &[&str]| {
+        let mut tail = methods[name].as_str();
+        for required in required {
+            let target = fragment(required);
+            let Some(i) = tail.find(&target) else {
+                return false;
+            };
+            tail = &tail[i + target.len()..];
+        }
+        true
+    };
+    ordered("run", &[
+        "let mut attempt = IssuerConnectionAttempt::empty();",
+        "let served = std::panic::catch_unwind",
+        "serve(&mut issuer, &mut enrolled, &mut issuance, &mut channel, &mut acquisition, &costs, &mut attempt)",
+        "let process_post = std::panic::catch_unwind", "attempt.post_process(&mut acquisition)",
+        "let namespace_post = std::panic::catch_unwind", "attempt.post_namespace(&mut acquisition)",
+        "let peer_post = std::panic::catch_unwind", "attempt.post_peer(&mut acquisition, &costs)",
+        "let anchors_post = std::panic::catch_unwind", "attempt.post_anchors(&mut acquisition, &costs)",
+        "let original_post = std::panic::catch_unwind", "attempt.post_original(&mut acquisition)",
+        "let resource_post = std::panic::catch_unwind", "channel.post_issuer_resource()",
+        "let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process_post, namespace_post, peer_post, anchors_post, original_post, resource_post]);",
+        "let checked = std::panic::catch_unwind",
+        "let mut check = NativeAcquisition::begin(5)?;",
+        "issuer.parent.check_identity(&mut check, &costs.hashes(Subject::ParentAfter))",
+        "let health_failed = !matches!(&checked, Ok(Ok(())));",
+        "let request_failed = !matches!(&served, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(())));",
+        "if request_failed || health_failed { attempt.refuse_exchange(&mut channel, &mut acquisition); }",
+        "let settled = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([served, posts, checked]);",
+        "drop(attempt);", "drop(channel);", "drop(acquisition);",
+        "let result = match settled { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result, };",
+        "if health_failed || exported.is_err() { return preserve_error(result, exported); }",
+    ]) && methods["run"].matches(&fragment("NativeAcquisition::begin(5)?")).count() == 1
+    && !methods["run"][methods["run"].find(&fragment("let checked =")).unwrap_or(0)..].contains(&fragment("channel.send"))
+    && ordered("serve", &[
+        "SelfSnapshot::acquire_into(&issuer.policy.issuer_code, acquisition, &costs.hashes(Subject::Issuer), &mut attempt.process, &mut attempt.namespace, &mut attempt.current)",
+        "current.require_node_init(acquisition)?;",
+        "channel.receive_role_into(&issuer.policy, attempt, acquisition, &costs.hashes(Subject::Requester))",
+        "let packet = attempt.hello_packet.take().context(\"native_issuer_hello_packet_missing\")?;",
+    ])
+    && ordered("acquire", &[
+        "let mut process = None;", "let mut namespace = None;", "let mut snapshot = None;",
+        "let requested = std::panic::catch_unwind",
+        "Self::acquire_into(code, acquisition, costs, &mut process, &mut namespace, &mut snapshot)",
+        "let process_post = std::panic::catch_unwind", "snapshot.process.check(acquisition)?;",
+        "let namespace_post = std::panic::catch_unwind", "snapshot.namespace.check(acquisition)?;",
+        "[process_post, namespace_post]", "acquisition.refuse();",
+        "[requested, posts]", "snapshot.take().expect(\"checked actual snapshot whole\")",
+    ])
+    && ordered("acquire_into", &[
+        "process.is_none() && namespace.is_none() && snapshot.is_none()",
+        "*process = Some(crate::security_epoch::NativeProcessObservation::acquire(code, acquisition, costs)?);",
+        "*namespace = Some(crate::security_epoch::NativeNamespaceObservation::acquire(acquisition)?);",
+        "let proc = ns::open_root(acquisition)?;",
+        "process.is_some() && namespace.is_some() && snapshot.is_none()",
+        "let process = process.take().expect(\"prevalidated actual process observation\");",
+        "let namespace = namespace.take().expect(\"prevalidated actual namespace observation\");",
+        "*snapshot = Some(Self { process, namespace, data });",
+    ])
+    && ordered("begin_hello", &[
+        "!self.hello_attempted && !self.refused",
+        "self.hello_attempted = true;", "self.socket = Some(std::rc::Rc::clone(socket));",
+        "self.original = Some(super::owner::BackupSubmitOriginal::capture(original)?);",
+    ])
+    && methods["retain_hello"].contains(&fragment("self.hello_raw = Some(received);"))
+    && methods["retain_backup"].contains(&fragment("self.backup_raw = Some(received);"))
+    && ordered("begin_backup", &[
+        "self.require_binding(socket, original)?;", "!self.backup_attempted && !self.refused",
+        "self.anchors.is_none() && self.peer.is_some()", "self.backup_attempted = true;",
+    ])
+    && ordered("admit_received_hello", &[
+        "self.require_binding(socket, original)?;", "let packet = protocol::decode(bytes)?;",
+        "let received = self.hello_raw.take().context(\"native_issuer_hello_receipt_missing\")?;",
+        "self.peer = Some(MessageProcess::receive(received, policy.code(role), original, costs)?);",
+        "let frame = packet.frame();", "self.hello_packet = Some(packet);",
+    ])
+    && methods["admit_received_hello"].contains(&fragment("let role = match &packet { Packet::StageHello { role, .. } => *role, Packet::FreezeHello { .. } | Packet::BackupObserveHello { .. } | Packet::RestorePrepareHello { .. } | Packet::RestoreFinishHello { .. } | Packet::RestoreRoleHello { .. } => NativeRole::EpochController, Packet::RestoreAppHello { .. } | Packet::RestoreAppConfirmHello { .. } => { NativeRole::AppHost } _ => anyhow::bail!(\"native_enrollment_role_order\"), };"))
+    && ordered("admit_received_backup", &[
+        "self.require_binding(socket, original)?;", "let packet = protocol::decode(bytes)?;",
+        "matches!(packet, Packet::BackupObserveBind { .. })",
+        "let received = self.backup_raw.take().context(\"native_issuer_backup_receipt_missing\")?;",
+        "self.anchors = Some(ForwardedJobAnchors::receive(received, self.peer.as_mut().context(\"native_issuer_controller_missing\")?, code, original, costs)?);",
+        "self.backup_packet = Some(packet);",
+    ])
+    && methods["require_binding"].contains(&fragment("std::rc::Rc::ptr_eq(saved, socket)"))
+    && methods["require_binding"].contains(&fragment("self.original.as_mut().context(\"native_issuer_attempt_original_missing\")?.check(original)"))
+    && methods["post_process"].contains(&fragment("current.process.check(original)?;"))
+    && methods["post_process"].contains(&fragment("else if let Some(process) = &mut self.process { process.check(original)?; }"))
+    && methods["post_namespace"].contains(&fragment("current.namespace.check(original)?;"))
+    && methods["post_namespace"].contains(&fragment("else if let Some(namespace) = &mut self.namespace { namespace.check(original)?; }"))
+    && methods["post_peer"].contains(&fragment("peer.check_identity(original, &costs.hashes(Subject::Requester))?;"))
+    && methods["post_anchors"].contains(&fragment("anchors.check(original, &costs.hashes(Subject::Requester))?;"))
+    && methods["post_original"].contains(&fragment("saved.check(original)?;"))
+    && methods["post_issuer_resource"].contains(&fragment("require_idle_socket_profile(&self.socket)"))
+    && !methods["post_issuer_resource"].contains("idle_open")
+    && !methods["post_issuer_resource"].contains("poll")
+    && ordered("backup_observe", &[
+        "channel.receive_backup_anchors_into(attempt, &job_code, original, &costs.hashes(Subject::Requester))?;",
+        "let anchors = attempt.anchors.as_mut().context(\"native_issuer_anchors_missing\")?;",
+        "anchors.observe_runtime(&issuer.policy, hello.intent.as_bytes(), original, costs)?",
+        "channel.send(&Packet::BackupObserveGrant { observation: Box::new(observation) }, original)?;",
+    ])
+    && methods["drop"] == fragment("fn drop(&mut self) { self.refused = true; }")
+    && methods["refuse_exchange"].contains(&fragment("self.refused = true; channel.refuse(); original.refuse();"))
+    && !methods["refuse_exchange"].contains("parent")
+    && ["receive_role_into", "receive_backup_anchors_into"].iter().all(|name| {
+        let body = &methods[name];
+        !body.contains(" loop ") && !body.contains(&fragment("NativeAcquisition::begin"))
+    })
+}
+
+#[test]
+fn actual_issuer_attempt_keeps_partial_owners_through_posts_and_separate_fatal_health() {
+    let actual = issuer_connection_sources();
+    assert!(issuer_custody_contract(&actual));
+    for (name, before, after) in [
+        ("run", "attempt.post_process(&mut acquisition)", "Ok(())"),
+        ("run", "attempt.post_namespace(&mut acquisition)", "Ok(())"),
+        (
+            "run",
+            "attempt.post_peer(&mut acquisition, &costs)",
+            "Ok(())",
+        ),
+        (
+            "run",
+            "attempt.post_anchors(&mut acquisition, &costs)",
+            "Ok(())",
+        ),
+        ("run", "attempt.post_original(&mut acquisition)", "Ok(())"),
+        ("run", "channel.post_issuer_resource()", "Ok(())"),
+        (
+            "run",
+            "let checked = std::panic::catch_unwind",
+            "let checked = unrelated",
+        ),
+        (
+            "run",
+            "NativeAcquisition::begin(5)?",
+            "NativeAcquisition::begin(60)?",
+        ),
+        ("run", "!matches!(&checked, Ok(Ok(())))", "false"),
+        (
+            "run",
+            "if health_failed || exported.is_err()",
+            "if exported.is_err()",
+        ),
+        (
+            "run",
+            "[served, posts, checked]",
+            "[checked, posts, served]",
+        ),
+        ("run", "drop(attempt);", ""),
+        ("acquire", "snapshot.process.check(acquisition)?;", ""),
+        ("acquire", "snapshot.namespace.check(acquisition)?;", ""),
+        (
+            "acquire",
+            "[process_post, namespace_post]",
+            "[process_post]",
+        ),
+        ("acquire", "[requested, posts]", "[requested]"),
+        (
+            "serve",
+            "&mut attempt.process, &mut attempt.namespace, &mut attempt.current",
+            "&mut None, &mut None, &mut None",
+        ),
+        (
+            "serve",
+            "channel.receive_role_into(&issuer.policy, attempt, acquisition, &costs.hashes(Subject::Requester))",
+            "channel.receive_role(&issuer.policy, acquisition, &costs.hashes(Subject::Requester))",
+        ),
+        (
+            "retain_hello",
+            "self.hello_raw = Some(received);",
+            "drop(received);",
+        ),
+        (
+            "retain_backup",
+            "self.backup_raw = Some(received);",
+            "drop(received);",
+        ),
+        ("begin_backup", "self.backup_attempted = true;", ""),
+        (
+            "admit_received_hello",
+            "self.peer = Some(MessageProcess::receive(received, policy.code(role), original, costs)?);",
+            "let peer = MessageProcess::receive(received, policy.code(role), original, costs)?;",
+        ),
+        (
+            "admit_received_hello",
+            "NativeRole::EpochController",
+            "NativeRole::AppHost",
+        ),
+        (
+            "admit_received_hello",
+            "NativeRole::AppHost",
+            "NativeRole::EpochController",
+        ),
+        (
+            "admit_received_backup",
+            "Packet::BackupObserveBind { .. }",
+            "Packet::StageBind { .. }",
+        ),
+        (
+            "require_binding",
+            "std::rc::Rc::ptr_eq(saved, socket)",
+            "true",
+        ),
+        ("post_process", "current.process.check(original)?;", ""),
+        (
+            "post_process",
+            "else if let Some(process) = &mut self.process { process.check(original)?; }",
+            "",
+        ),
+        ("post_namespace", "current.namespace.check(original)?;", ""),
+        (
+            "post_namespace",
+            "else if let Some(namespace) = &mut self.namespace { namespace.check(original)?; }",
+            "",
+        ),
+        (
+            "post_peer",
+            "peer.check_identity(original, &costs.hashes(Subject::Requester))?;",
+            "",
+        ),
+        (
+            "post_anchors",
+            "anchors.check(original, &costs.hashes(Subject::Requester))?;",
+            "",
+        ),
+        ("post_original", "saved.check(original)?;", ""),
+        (
+            "post_issuer_resource",
+            "require_idle_socket_profile(&self.socket)",
+            "Ok(())",
+        ),
+        (
+            "post_issuer_resource",
+            "require_idle_socket_profile(&self.socket)",
+            "idle_open(&self.socket)",
+        ),
+        (
+            "drop",
+            "self.refused = true;",
+            "self.refused = true; original.refuse();",
+        ),
+    ] {
+        let before = fragment(before);
+        assert_eq!(
+            actual[name].matches(&before).count(),
+            1,
+            "unique actual issuer mutation {name}: {before}"
+        );
+        let mut mutant = actual.clone();
+        mutant.insert(name, actual[name].replacen(&before, &fragment(after), 1));
+        assert!(
+            !issuer_custody_contract(&mutant),
+            "issuer mutation survived {name}: {before}"
+        );
+    }
+}
+
+fn issuer_receiver_frontier(method: &syn::ImplItemFn, backup: bool) -> bool {
+    let signature = if backup {
+        "fn receive_backup_anchors_into(&mut self, attempt: &mut super::service::IssuerConnectionAttempt, code: &Digest, acquisition: &mut NativeAcquisition, costs: &HashCosts) -> Result<()>"
+    } else {
+        "fn receive_role_into(&mut self, policy: &super::policy::EnrollmentPolicy, attempt: &mut super::service::IssuerConnectionAttempt, acquisition: &mut NativeAcquisition, costs: &HashCosts) -> Result<()>"
+    };
+    if canonical(method.sig.to_token_stream()).to_string() != fragment(signature)
+        || canonical(method.vis.to_token_stream()).to_string() != fragment("pub(super)")
+    {
+        return false;
+    }
+    let syn::Stmt::Local(local) = &method.block.stmts[0] else {
+        return false;
+    };
+    let Some(init) = &local.init else {
+        return false;
+    };
+    let syn::Expr::Call(call) = &*init.expr else {
+        return false;
+    };
+    let syn::Expr::Paren(closure) = &*call.func else {
+        return false;
+    };
+    let syn::Expr::Closure(closure) = &*closure.expr else {
+        return false;
+    };
+    let syn::Expr::Block(block) = &*closure.body else {
+        return false;
+    };
+    let statements = &block.block.stmts;
+    let receiving = if backup {
+        "let received = net::recv_pidfd_rights_packet(&self.socket, &mut [IoSliceMut::new(&mut bytes)], net::PidfdRightsCount::Two)?;"
+    } else {
+        "let received = net::recv_pidfd_packet(&self.socket, &mut [IoSliceMut::new(&mut bytes)])?;"
+    };
+    let positions = statements
+        .iter()
+        .enumerate()
+        .filter_map(|(i, stmt)| {
+            (canonical(stmt.to_token_stream()).to_string() == fragment(receiving)).then_some(i)
+        })
+        .collect::<Vec<_>>();
+    let [i] = positions.as_slice() else {
+        return false;
+    };
+    *i >= 2
+        && statements.len() > *i + 3
+        && canonical(statements[*i - 2].to_token_stream()).to_string()
+            == fragment("wait(&self.socket, PollFlags::IN, acquisition)?;")
+        && canonical(statements[*i - 1].to_token_stream()).to_string()
+            == fragment("acquisition.remaining()?;")
+        && canonical(statements[*i + 2].to_token_stream()).to_string()
+            == fragment(if backup {
+                "attempt.retain_backup(received);"
+            } else {
+                "attempt.retain_hello(received);"
+            })
+        && !statements.iter().any(|stmt| {
+            matches!(
+                stmt,
+                syn::Stmt::Expr(
+                    syn::Expr::Loop(_) | syn::Expr::While(_) | syn::Expr::ForLoop(_),
+                    _
+                )
+            )
+        })
+}
+
+#[test]
+fn actual_issuer_receivers_retain_one_receipt_before_decode_and_packet_delivery() {
+    let file = syn::parse_file(include_str!("channel.rs")).unwrap();
+    for (name, backup) in [
+        ("receive_role_into", false),
+        ("receive_backup_anchors_into", true),
+    ] {
+        let methods = file
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Impl(item)
+                    if item.self_ty.to_token_stream().to_string() == "Channel" =>
+                {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .flat_map(|item| &item.items)
+            .filter_map(|item| match item {
+                syn::ImplItem::Fn(item) if item.sig.ident == name => Some(item),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [actual] = methods.as_slice() else {
+            panic!("unique actual fixed receiver");
+        };
+        assert!(
+            issuer_receiver_frontier(actual, backup),
+            "actual receiver {name}"
+        );
+        let mut foreign = (*actual).clone();
+        let argument = foreign.sig.inputs.iter_mut().find_map(|argument| match argument {
+            syn::FnArg::Typed(argument) if matches!(&*argument.pat, syn::Pat::Ident(pattern) if pattern.ident == "attempt") => Some(argument),
+            _ => None,
+        }).unwrap();
+        argument.ty = syn::parse_quote!(&mut ForeignConnectionAttempt);
+        assert!(!issuer_receiver_frontier(&foreign, backup));
+        let mut public = (*actual).clone();
+        public.vis = syn::parse_quote!(pub);
+        assert!(!issuer_receiver_frontier(&public, backup));
+        let mut mutant = (*actual).clone();
+        let syn::Stmt::Local(local) = &mut mutant.block.stmts[0] else {
+            unreachable!()
+        };
+        let syn::Expr::Call(call) = &mut *local.init.as_mut().unwrap().expr else {
+            unreachable!()
+        };
+        let syn::Expr::Paren(closure) = &mut *call.func else {
+            unreachable!()
+        };
+        let syn::Expr::Closure(closure) = &mut *closure.expr else {
+            unreachable!()
+        };
+        let syn::Expr::Block(block) = &mut *closure.body else {
+            unreachable!()
+        };
+        let target = block
+            .block
+            .stmts
+            .iter()
+            .position(|stmt| {
+                canonical(stmt.to_token_stream())
+                    .to_string()
+                    .starts_with(&fragment("let received = net::"))
+            })
+            .unwrap();
+        let old = block.block.stmts[target].clone();
+        block.block.stmts[target] = syn::parse_quote!(loop { #old });
+        assert!(!issuer_receiver_frontier(&mutant, backup));
+    }
+}
+
+#[test]
+fn issuer_request_health_schedule_keeps_first_primary_but_never_advances_after_health_failure() {
+    use std::{cell::RefCell, rc::Rc};
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mark {
+        Ok,
+        Error(u8),
+        Panic(u8),
+    }
+    struct Held(Rc<RefCell<Vec<usize>>>, usize);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push(self.1);
+        }
+    }
+    let schedules = (0..=5)
+        .flat_map(|entered| {
+            (0..9).flat_map(move |failure| {
+                (0..3).flat_map(move |kind| {
+                    (0..3).map(move |health| (entered, failure, kind, health))
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    for replay in 0..2 {
+        for &(entered, failure, kind, health) in &schedules {
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let mut owners = Vec::new();
+            for owner in 0..entered {
+                owners.push(Held(Rc::clone(&events), 100 + owner));
+            }
+            let event = |id: usize, failed: bool, kind: u8| {
+                events.borrow_mut().push(id);
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> anyhow::Result<()> {
+                    if failed && kind == 1 {
+                        return Err(anyhow::Error::new(std::io::Error::from_raw_os_error(
+                            id as i32 + 1,
+                        )));
+                    }
+                    if failed && kind == 2 {
+                        std::panic::panic_any(id as u8);
+                    }
+                    Ok(())
+                }))
+            };
+            let requested = event(0, failure == 0, kind);
+            let mut posts = Vec::new();
+            for post in 1..=6 {
+                posts.push(event(post, failure == post, kind));
+            }
+            let posts: [std::thread::Result<anyhow::Result<()>>; 6] = posts
+                .try_into()
+                .unwrap_or_else(|_| panic!("exact six post results"));
+            let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts(posts);
+            let health_result = event(7, health != 0, health);
+            let health_failed = !matches!(&health_result, Ok(Ok(())));
+            let actual = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+                requested,
+                posts,
+                health_result,
+            ]);
+            let actual = match actual {
+                Ok(Ok(())) => Mark::Ok,
+                Ok(Err(error)) => Mark::Error(
+                    (error
+                        .downcast_ref::<std::io::Error>()
+                        .unwrap()
+                        .raw_os_error()
+                        .unwrap()
+                        - 1) as u8,
+                ),
+                Err(panic) => Mark::Panic(*panic.downcast::<u8>().unwrap()),
+            };
+            let expected = if failure <= 6 && kind != 0 {
+                if kind == 1 {
+                    Mark::Error(failure as u8)
+                } else {
+                    Mark::Panic(failure as u8)
+                }
+            } else if health == 1 {
+                Mark::Error(7)
+            } else if health == 2 {
+                Mark::Panic(7)
+            } else {
+                Mark::Ok
+            };
+            assert_eq!(actual, expected, "replay {replay}");
+            // Model the next-loop edge separately from first-primary choice.
+            let next_request = !health_failed && !matches!(actual, Mark::Panic(_));
+            assert_eq!(
+                next_request,
+                health == 0 && !matches!(expected, Mark::Panic(_))
+            );
+            drop(owners);
+            if next_request {
+                events.borrow_mut().push(8);
+            }
+            let events = events.borrow();
+            assert_eq!(&events[..8], &[0, 1, 2, 3, 4, 5, 6, 7]);
+            assert!(
+                events
+                    .iter()
+                    .position(|n| *n == 100)
+                    .is_none_or(|drop| drop > 7)
+            );
+            assert_eq!(
+                events.iter().filter(|n| **n == 8).count(),
+                usize::from(next_request)
+            );
+        }
+    }
 }

@@ -554,6 +554,43 @@ fn source_digest() -> String {
     // replay provenance, never an archive/native-source attestation.
     let inputs: &[(&str, &[u8])] = &[
         ("native_backup.rs", include_bytes!("../native_backup.rs")),
+        ("native_backup/source.rs", include_bytes!("source.rs")),
+        (
+            "bootstrap/scheduled_backup.rs",
+            include_bytes!("../bootstrap/scheduled_backup.rs"),
+        ),
+        (
+            "bootstrap/scheduled_backup/source.rs",
+            include_bytes!("../bootstrap/scheduled_backup/source.rs"),
+        ),
+        (
+            "storage_authority/initial/backup_source.rs",
+            include_bytes!("../storage_authority/initial/backup_source.rs"),
+        ),
+        (
+            "storage_authority/preparation/continuity.rs",
+            include_bytes!("../storage_authority/preparation/continuity.rs"),
+        ),
+        (
+            "native_enrollment/storage_peer/continuation.rs",
+            include_bytes!("../native_enrollment/storage_peer/continuation.rs"),
+        ),
+        (
+            "native_enrollment/storage_peer_wire.rs",
+            include_bytes!("../native_enrollment/storage_peer_wire.rs"),
+        ),
+        (
+            "native_enrollment/scheduled_backup_action.rs",
+            include_bytes!("../native_enrollment/scheduled_backup_action.rs"),
+        ),
+        (
+            "authenticated_reads/connection.rs",
+            include_bytes!("../authenticated_reads/connection.rs"),
+        ),
+        (
+            "store/native_storage/controller_admins.rs",
+            include_bytes!("../../store/native_storage/controller_admins.rs"),
+        ),
         ("native_backup/tests.rs", include_bytes!("tests.rs")),
         ("native_backup/files.rs", include_bytes!("files.rs")),
         (
@@ -565,6 +602,26 @@ fn source_digest() -> String {
             include_bytes!("standalone_tests.rs"),
         ),
         ("native_backup/archive.rs", include_bytes!("archive.rs")),
+        (
+            "native_backup/archive/container.rs",
+            include_bytes!("archive/container.rs"),
+        ),
+        (
+            "native_backup/archive/container/tests.rs",
+            include_bytes!("archive/container/tests.rs"),
+        ),
+        (
+            "native_backup/archive/container_reader.rs",
+            include_bytes!("archive/container_reader.rs"),
+        ),
+        (
+            "native_backup/archive/container_reader/tests.rs",
+            include_bytes!("archive/container_reader/tests.rs"),
+        ),
+        (
+            "native_backup/archive/immutable.rs",
+            include_bytes!("archive/immutable.rs"),
+        ),
         (
             "backup_archive.rs",
             include_bytes!("../../backup_archive.rs"),
@@ -927,7 +984,9 @@ fn retained_gzip_keeps_complete_payload_and_refuses_truncation_trailing_or_expan
 }
 
 #[test]
-fn component_source_has_no_native_factory_requester_or_raw_source_opener() -> Result<()> {
+fn mechanical_components_keep_native_factories_and_live_source_open_outside_their_inventory()
+-> Result<()> {
+    use quote::ToTokens;
     use syn::visit::Visit;
     struct Calls(Vec<String>);
     impl<'ast> Visit<'ast> for Calls {
@@ -1064,9 +1123,27 @@ fn component_source_has_no_native_factory_requester_or_raw_source_opener() -> Re
         selected.visit_block(&factory.block);
         Ok(selected.raw == 1 && selected.events == [true, true, true])
     }
-    fn closed_filesystem(source: &str) -> Result<bool> {
-        struct Opens(bool);
+    fn closed_filesystem(source: &str) -> Result<(bool, usize)> {
+        struct Opens {
+            valid: bool,
+            image_reopens: usize,
+            owner: String,
+            method: String,
+        }
         impl<'ast> Visit<'ast> for Opens {
+            fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+                let previous =
+                    std::mem::replace(&mut self.owner, item.self_ty.to_token_stream().to_string());
+                syn::visit::visit_item_impl(self, item);
+                self.owner = previous;
+            }
+
+            fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+                let previous = std::mem::replace(&mut self.method, item.sig.ident.to_string());
+                syn::visit::visit_impl_item_fn(self, item);
+                self.method = previous;
+            }
+
             fn visit_expr_call(&mut self, e: &'ast syn::ExprCall) {
                 let at = if path(&e.func, "rustix::fs::openat") {
                     Some(2)
@@ -1076,27 +1153,45 @@ fn component_source_has_no_native_factory_requester_or_raw_source_opener() -> Re
                     None
                 };
                 if let Some(index) = at {
-                    let mut actual = Vec::new();
-                    let exact = e
-                        .args
-                        .iter()
-                        .nth(index)
-                        .is_some_and(|arg| flags(arg, &mut actual));
-                    let has = |name: &str| actual.iter().any(|value| value == name);
-                    self.0 &= exact
-                        && has("OFlags::NOFOLLOW")
-                        && has("OFlags::CLOEXEC")
-                        && (!has("OFlags::RDONLY") || has("OFlags::NONBLOCK"))
-                        && (!has("OFlags::CREATE")
-                            || (has("OFlags::EXCL") && !has("OFlags::TRUNC")));
+                    // The only symlink-following reopen is the fixed sealed
+                    // image's OWN retained FD, never a caller path or source DB.
+                    let expected: syn::Expr = syn::parse_quote!(rustix::fs::open(
+                        format!("/proc/self/fd/{}", self.file.as_raw_fd()),
+                        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                        Mode::empty(),
+                    ));
+                    if e.to_token_stream().to_string() == expected.to_token_stream().to_string() {
+                        self.valid &= self.owner == "SealedContainerData"
+                            && self.method == "prepare_readonly_image_data";
+                        self.image_reopens += 1;
+                    } else {
+                        let mut actual = Vec::new();
+                        let exact = e
+                            .args
+                            .iter()
+                            .nth(index)
+                            .is_some_and(|arg| flags(arg, &mut actual));
+                        let has = |name: &str| actual.iter().any(|value| value == name);
+                        self.valid &= exact
+                            && has("OFlags::NOFOLLOW")
+                            && has("OFlags::CLOEXEC")
+                            && (!has("OFlags::RDONLY") || has("OFlags::NONBLOCK"))
+                            && (!has("OFlags::CREATE")
+                                || (has("OFlags::EXCL") && !has("OFlags::TRUNC")));
+                    }
                 }
                 syn::visit::visit_expr_call(self, e);
             }
         }
         let file = syn::parse_file(source)?;
-        let mut opens = Opens(true);
+        let mut opens = Opens {
+            valid: true,
+            image_reopens: 0,
+            owner: String::new(),
+            method: String::new(),
+        };
         opens.visit_file(&file);
-        Ok(opens.0)
+        Ok((opens.valid, opens.image_reopens))
     }
     fn no_database_reopen(source: &str) -> Result<bool> {
         let file = syn::parse_file(source)?;
@@ -1127,18 +1222,28 @@ fn component_source_has_no_native_factory_requester_or_raw_source_opener() -> Re
         }
         Ok(selected == [true])
     }
+    // This explicit array is the mechanical DATA family. The separate fixed
+    // source adapter has its own actual-owner/open/close controls and is also
+    // bound above into replay inputs; it is not silently a raw-source factory
+    // inside any of these reusable DATA components.
     let sources = [
         include_str!("../native_backup.rs"),
         include_str!("standalone.rs"),
         include_str!("files.rs"),
         include_str!("archive.rs"),
+        include_str!("archive/container.rs"),
+        include_str!("archive/container_reader.rs"),
+        include_str!("archive/immutable.rs"),
     ];
     let validate = |sources: &[&str]| -> Result<bool> {
         let mut raw = 0;
+        let mut image_reopens = 0;
         for source in sources {
-            if !closed_filesystem(source)? {
+            let (closed, count) = closed_filesystem(source)?;
+            if !closed {
                 return Ok(false);
             }
+            image_reopens += count;
             let file = syn::parse_file(source)?;
             let mut calls = Calls(Vec::new());
             calls.visit_file(&file);
@@ -1157,7 +1262,10 @@ fn component_source_has_no_native_factory_requester_or_raw_source_opener() -> Re
                 }
             }
         }
-        Ok(raw == 1 && destination(sources[1])? && no_database_reopen(sources[2])?)
+        Ok(raw == 1
+            && image_reopens == 1
+            && destination(sources[1])?
+            && no_database_reopen(sources[2])?)
     };
     assert!(validate(&sources)?);
     for (from, to) in [
@@ -1190,6 +1298,28 @@ fn component_source_has_no_native_factory_requester_or_raw_source_opener() -> Re
     assert_ne!(changed, sources[2]);
     let mut bad = sources;
     bad[2] = &changed;
+    assert!(!validate(&bad)?);
+    for (from, to) in [
+        ("self.file.as_raw_fd()", "foreign.as_raw_fd()"),
+        ("/proc/self/fd/{}", "/proc/foreign/fd/{}"),
+        (
+            "OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK",
+            "OFlags::RDWR | OFlags::CLOEXEC | OFlags::NONBLOCK",
+        ),
+        ("prepare_readonly_image_data", "unrelated_image"),
+    ] {
+        let changed = sources[6].replace(from, to);
+        assert_ne!(changed, sources[6]);
+        let mut bad = sources;
+        bad[6] = &changed;
+        assert!(!validate(&bad)?);
+    }
+    let extra = format!(
+        r#"{} impl SealedContainerData {{ fn unrelated(&self) {{ rustix::fs::open(format!("/proc/self/fd/{{}}", self.file.as_raw_fd()), OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty(),); }} }}"#,
+        sources[6]
+    );
+    let mut bad = sources;
+    bad[6] = &extra;
     assert!(!validate(&bad)?);
     let changed = sources[3].replace(
         "image.verify(&manifest, artifact)?;",

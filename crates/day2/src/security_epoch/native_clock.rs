@@ -273,6 +273,23 @@ impl NativeOriginalRefusal {
             });
         }
     }
+
+    /// Fixed scheduled-backup abandonment cleanup, never a positive check or
+    /// retirement witness. Only actual prior clock retirement makes disposal
+    /// inert; an already refused original/connection can never be repaired.
+    /// Explicit native refusal and every check/error path still use refuse().
+    pub(super) fn refuse_abandoned_backup(&self) {
+        let observed = self.observation.get();
+        if observed.retired_at.is_none()
+            || observed.refused
+            || self
+                .connection_observation
+                .as_ref()
+                .is_some_and(|shared| shared.get().refused)
+        {
+            self.refuse();
+        }
+    }
 }
 
 // Every actual narrowed view shares this original observation, including the

@@ -546,17 +546,46 @@ mod tests {
         {
             return false;
         }
-        statements.windows(2).any(|pair| {
-            let syn::Stmt::Expr(syn::Expr::MethodCall(finish), Some(_)) = &pair[0] else { return false; };
-            let Some(syn::Expr::Binary(success)) = finish.args.first() else { return false; };
-            let result = |expression: &syn::Expr, name: &str| matches!(expression,
-                syn::Expr::MethodCall(result) if result.method == "is_ok" && path(&result.receiver, &[name]) && result.args.is_empty());
-            finish.method == "finish" && path(&finish.receiver, &["work"]) && finish.args.len() == 1
-                && matches!(success.op, syn::BinOp::And(_))
-                && result(&success.left, "served") && result(&success.right, "checked")
-                && matches!(&pair[1], syn::Stmt::Local(local)
-                    if matches!(&local.pat, syn::Pat::Ident(name) if name.ident == "exported"))
-        })
+        use quote::ToTokens as _;
+        let position = |expected: &syn::Stmt| {
+            let expected = expected.to_token_stream().to_string();
+            let positions = statements
+                .iter()
+                .enumerate()
+                .filter_map(|(index, statement)| {
+                    (statement.to_token_stream().to_string() == expected).then_some(index)
+                })
+                .collect::<Vec<_>>();
+            match positions.as_slice() {
+                [index] => Some(*index),
+                _ => None,
+            }
+        };
+        let health: syn::Stmt =
+            syn::parse_quote!(let health_failed = !matches!(&checked, Ok(Ok(()))););
+        let request: syn::Stmt = syn::parse_quote!(let request_failed = !matches!(&served, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))););
+        let finish: syn::Stmt = syn::parse_quote!(work.finish(!request_failed && !health_failed););
+        let exported: syn::Stmt = syn::parse_quote!(let exported = recorder.emit(&costs, outcome););
+        let (Some(health), Some(request), Some(finish), Some(exported)) = (
+            position(&health),
+            position(&request),
+            position(&finish),
+            position(&exported),
+        ) else {
+            return false;
+        };
+        struct Finishes(usize);
+        impl<'ast> syn::visit::Visit<'ast> for Finishes {
+            fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+                if call.method == "finish" && path(&call.receiver, &["work"]) {
+                    self.0 += 1;
+                }
+                syn::visit::visit_expr_method_call(self, call);
+            }
+        }
+        let mut finishes = Finishes(0);
+        syn::visit::Visit::visit_block(&mut finishes, &body.body);
+        health < finish && request < finish && finish < exported && finishes.0 == 2
     }
 
     fn self_hash_wiring(source: &str) -> bool {
@@ -660,15 +689,28 @@ mod tests {
         assert!(service_wiring(service));
         for (before, after) in [
             ("Work::IssuerServiceAdmission", "Work::PhysicalProfile"),
+            ("!matches!(&checked, Ok(Ok(())))", "false"),
+            (
+                "!matches!(&served, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(())))",
+                "!matches!(&served, Ok(Ok(())))",
+            ),
+            (
+                "!matches!(&served, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(())))",
+                "!matches!(&posts, Ok(Ok(())))",
+            ),
+            (
+                "work.finish(!request_failed && !health_failed);",
+                "work.finish(!request_failed || !health_failed);",
+            ),
             ("work.finish(false);", "work.finish(true);"),
             ("work.finish(false);", "if false { work.finish(false); }"),
             (
-                "work.finish(served.is_ok() && checked.is_ok());",
+                "work.finish(!request_failed && !health_failed);",
                 "work.finish(true);",
             ),
             (
-                "work.finish(served.is_ok() && checked.is_ok());",
-                "if false { work.finish(served.is_ok() && checked.is_ok()); }",
+                "work.finish(!request_failed && !health_failed);",
+                "if false { work.finish(!request_failed && !health_failed); }",
             ),
         ] {
             let changed = service.replacen(before, after, 1);

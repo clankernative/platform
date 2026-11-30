@@ -1,11 +1,15 @@
 //! Unadmitted Job-side socket custody only. Connecting and sending Hello is
 //! neither protected scheduler provenance nor a native role/source permission.
-//! No receiving, descriptor getter, ACK, completion or upload path exists here.
+//! The one public Offer is comparison DATA only. No private image/right,
+//! descriptor getter, native peer authentication, ACK or upload path exists here.
 
 use super::{PATH, configure, idle_open, require_idle_socket_profile, wait};
 use crate::security_epoch::{
     native_clock::NativeAcquisition,
-    native_enrollment::{protocol, scheduled_backup_client_result::settle},
+    native_enrollment::{
+        protocol,
+        scheduled_backup_client_result::{settle, settle_offer},
+    },
     scheduled_backup::requester,
 };
 use anyhow::{Result, ensure};
@@ -15,7 +19,7 @@ use rustix::{
     fs::OFlags,
     net::{self, AddressFamily, SendFlags, SocketFlags, SocketType},
 };
-use std::{fs::File, marker::PhantomData, rc::Rc, thread::ThreadId};
+use std::{fs::File, io::IoSliceMut, marker::PhantomData, rc::Rc, thread::ThreadId};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Progress {
@@ -24,6 +28,8 @@ enum Progress {
     Connected,
     HelloAttempted,
     HelloSent,
+    OfferAttempted,
+    OfferReceived,
     Refused,
 }
 
@@ -35,6 +41,8 @@ pub(super) struct UnadmittedScheduledBackupClient {
     socket: Option<File>,
     original: NativeAcquisition,
     requester_nonce: Option<Digest>,
+    offer_packet: Option<net::ReceivedPidfdPacket>,
+    offer: Option<requester::SubmitOfferData>,
     progress: Progress,
     process: u32,
     thread: ThreadId,
@@ -52,6 +60,8 @@ impl UnadmittedScheduledBackupClient {
             socket: None,
             original,
             requester_nonce: None,
+            offer_packet: None,
+            offer: None,
             progress: Progress::Captured,
             process: std::process::id(),
             thread: std::thread::current().id(),
@@ -76,6 +86,105 @@ impl UnadmittedScheduledBackupClient {
         }
         settle(requested, socket_post, clock_post)?;
         Ok(client)
+    }
+
+    /// Receive one bounded public comparison on the actual Hello socket.
+    /// Retaining credentials/PIDFD does not authenticate a Controller, syscall
+    /// writer or creator. No source or later receiving grant follows from Ok.
+    pub(super) fn receive_offer_data(&mut self) -> Result<()> {
+        let requested =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.receive_offer_once()));
+        let socket_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_socket()));
+        let packet_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_offer_packet()));
+        let clock_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.original.remaining().map(|_| ())
+        }));
+        if !matches!(&requested, Ok(Ok(())))
+            || !matches!(&socket_post, Ok(Ok(())))
+            || !matches!(&packet_post, Ok(Ok(())))
+            || !matches!(&clock_post, Ok(Ok(())))
+        {
+            self.refuse();
+        }
+        settle_offer(requested, socket_post, packet_post, clock_post)
+    }
+
+    fn receive_offer_once(&mut self) -> Result<()> {
+        self.check_window()?;
+        ensure!(
+            self.progress == Progress::HelloSent
+                && self.offer_packet.is_none()
+                && self.offer.is_none(),
+            "backup_client_offer_spent"
+        );
+        // Spend before receive, wait, parsing or any subsequent post. Neither
+        // a failed attempt nor a valid-looking packet permits another receive.
+        self.progress = Progress::OfferAttempted;
+        let mut bytes = [0_u8; requester::MAX_OFFER_BYTES];
+        let socket = self
+            .socket
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("backup_client_socket_missing"))?;
+        // The receiver can report Io after consuming a packet (for example a
+        // descriptor metadata failure). Readiness waits spend the SAME original;
+        // once receive is entered EVERY error is terminal, including AGAIN/INTR.
+        wait(socket, PollFlags::IN, &mut self.original)?;
+        self.original.remaining()?;
+        let packet = net::recv_pidfd_packet(socket, &mut [IoSliceMut::new(&mut bytes)])?;
+        // Retain a successful packet before any metadata, parsing or post.
+        self.offer_packet = Some(packet);
+        self.check_offer_packet()?;
+        let count = self
+            .offer_packet
+            .as_ref()
+            .expect("retained Offer packet")
+            .bytes;
+        let offer = requester::decode_offer_data(&bytes[..count])?;
+        ensure!(
+            self.requester_nonce.as_ref() == Some(&offer.requester_nonce),
+            "backup_client_offer_nonce_changed"
+        );
+        // Do not compare endpoint-local socket cookies across the pair. The
+        // returned Controller fields remain untrusted public comparison DATA.
+        self.offer = Some(offer);
+        self.progress = Progress::OfferReceived;
+        Ok(())
+    }
+
+    fn check_offer_packet(&self) -> Result<()> {
+        ensure!(
+            self.process == std::process::id() && self.thread == std::thread::current().id(),
+            "backup_client_packet_owner_changed"
+        );
+        let packet = self
+            .offer_packet
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("backup_client_offer_packet_missing"))?;
+        ensure!(
+            packet.bytes > 0 && packet.bytes <= requester::MAX_OFFER_BYTES,
+            "backup_client_offer_packet_bound"
+        );
+        ensure!(
+            rustix::io::fcntl_getfd(&packet.process)?.contains(rustix::io::FdFlags::CLOEXEC),
+            "backup_client_offer_pidfd_not_cloexec"
+        );
+        let mut polls = [rustix::event::PollFd::new(&packet.process, PollFlags::IN)];
+        ensure!(
+            rustix::event::poll(
+                &mut polls,
+                Some(&rustix::event::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0
+                })
+            )? == 0
+                && polls[0].revents().is_empty(),
+            "backup_client_offer_process_signalled"
+        );
+        // No numeric-PID, credential, executable, role or CREATE inference.
+        // Explicit credentials can affect which process this PIDFD denotes.
+        Ok(())
     }
 
     fn connect_and_send_hello(&mut self) -> Result<()> {
@@ -171,7 +280,11 @@ impl UnadmittedScheduledBackupClient {
         );
         if matches!(
             self.progress,
-            Progress::Connected | Progress::HelloAttempted | Progress::HelloSent
+            Progress::Connected
+                | Progress::HelloAttempted
+                | Progress::HelloSent
+                | Progress::OfferAttempted
+                | Progress::OfferReceived
         ) {
             idle_open(socket)?;
         }

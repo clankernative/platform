@@ -7,18 +7,25 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use day2_capabilities::Digest;
 use serde::{Deserialize, Serialize};
 
-// The largest complete typed packet is the pending statement (fixed 368-byte
-// envelope encoded in 491 URL-safe bytes). The maximal fixture pins this bound;
-// this does not increase the existing native packet/rights or serving limits.
+// Comparison/ACK JSON and the capture's nested Pending JSON stay bounded by
+// 1024 bytes. Capture adds exactly 116 framing bytes (including the actual
+// 96-byte image frame), so its maximum is 1140, below the native packet bound.
+// The existing completion-page ABI, serving limits and exact two-rights budget
+// remain unchanged; decoding these DATA values never admits a recipient.
 const MAX_DATA_BYTES: usize = 1024;
-const PENDING_PURPOSE: &str = "scheduled-backup-pending-completion-v1";
+const CAPTURE_MAGIC: &[u8; 16] = b"DAY2BACKUPTAKE\0\0";
+const IMAGE_BYTES: usize = 96;
+const CAPTURE_PREFIX_BYTES: usize = CAPTURE_MAGIC.len() + IMAGE_BYTES + 4;
+const MAX_CAPTURE_BYTES: usize = CAPTURE_PREFIX_BYTES + MAX_DATA_BYTES;
+pub(in crate::security_epoch::native_enrollment) const PENDING_PURPOSE: &str =
+    "scheduled-backup-pending-completion-v1";
 const COMPARISON_PURPOSE: &str = "scheduled-backup-recipient-comparison-v1";
 
 /// Owned public bytes only. They must ultimately come from the actual retained
 /// FreshPage; this DATA constructor is NOT proof that a caller created a page.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-pub(in crate::security_epoch::native_enrollment) struct EnvelopeData(String);
+pub(in crate::security_epoch) struct EnvelopeData(String);
 
 impl EnvelopeData {
     pub(in crate::security_epoch::native_enrollment) fn from_bytes_data(
@@ -54,7 +61,7 @@ impl From<EnvelopeData> for String {
 /// image, destination, connection, nonces, operation and original commitment.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::security_epoch::native_enrollment) struct PendingData {
+pub(in crate::security_epoch) struct PendingData {
     pub issuer: Digest,
     pub policy: Digest,
     pub controller_key: String,
@@ -63,7 +70,7 @@ pub(in crate::security_epoch::native_enrollment) struct PendingData {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::security_epoch::native_enrollment) struct SignedPendingData {
+pub(in crate::security_epoch) struct SignedPendingData {
     pub data: PendingData,
     pub signature: String,
 }
@@ -194,7 +201,6 @@ impl ReceiverAckData {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::security_epoch::native_enrollment) enum PacketData {
-    Pending { pending: SignedPendingData },
     Comparison { comparison: SignedRecipientData },
     Ack { ack: ReceiverAckData },
 }
@@ -220,7 +226,6 @@ pub(in crate::security_epoch::native_enrollment) fn decode_data(
         crate::json::decode(bytes).map_err(|_| anyhow::anyhow!("backup_handoff_data_wire"))?;
     ensure!(value.is_object(), "backup_handoff_data_map");
     let records: &[&str] = match value.get("kind").and_then(serde_json::Value::as_str) {
-        Some("pending") => &["/pending", "/pending/data"],
         Some("comparison") => &["/comparison", "/comparison/data"],
         Some("ack") => &["/ack"],
         _ => anyhow::bail!("backup_handoff_data_kind"),
@@ -234,5 +239,74 @@ pub(in crate::security_epoch::native_enrollment) fn decode_data(
     serde_json::from_value(value).map_err(|_| anyhow::anyhow!("backup_handoff_data_wire"))
 }
 
+/// Exact packet-one comparison DATA only. It owns no descriptors or observed
+/// actor, and cannot admit a recipient or attest custody/lock continuity.
+pub(in crate::security_epoch) struct CapturePacketData {
+    pub pending: SignedPendingData,
+    pub image: [u8; IMAGE_BYTES],
+}
+
+fn require_image_shape_data(image: &[u8; IMAGE_BYTES]) -> Result<()> {
+    ensure!(
+        image[..16] == *b"DAY2BACKUPIMAGE\0"
+            && image[16..18] == [1, 1]
+            && image[18..32]
+                .iter()
+                .chain(&image[88..])
+                .all(|byte| *byte == 0)
+            && u64::from_le_bytes(image[64..72].try_into().expect("fixed image length")) != 0,
+        "backup_capture_image_frame_data"
+    );
+    Ok(())
+}
+
+/// Called only with the actual retained image's comparison frame. This codec
+/// is not a descriptor writer or a Source/creator permission constructor.
+pub(in crate::security_epoch) fn encode_capture_data(
+    pending: &SignedPendingData,
+    image: &[u8; IMAGE_BYTES],
+) -> Result<Vec<u8>> {
+    require_image_shape_data(image)?;
+    let pending = serde_json::to_vec(pending)?;
+    ensure!(
+        !pending.is_empty() && pending.len() <= MAX_DATA_BYTES,
+        "backup_capture_pending_data_bound"
+    );
+    let mut packet = Vec::with_capacity(CAPTURE_PREFIX_BYTES + pending.len());
+    packet.extend_from_slice(CAPTURE_MAGIC);
+    packet.extend_from_slice(image);
+    packet.extend_from_slice(&u32::try_from(pending.len())?.to_le_bytes());
+    packet.extend_from_slice(&pending);
+    Ok(packet)
+}
+
+/// Exactly one binary framing and one strict map codec. No old standalone
+/// Pending JSON or third image packet is accepted as packet one.
+pub(in crate::security_epoch) fn decode_capture_data(bytes: &[u8]) -> Result<CapturePacketData> {
+    ensure!(
+        bytes.len() > CAPTURE_PREFIX_BYTES
+            && bytes.len() <= MAX_CAPTURE_BYTES
+            && bytes[..CAPTURE_MAGIC.len()] == *CAPTURE_MAGIC,
+        "backup_capture_data_bound"
+    );
+    let image: [u8; IMAGE_BYTES] = bytes[16..112].try_into().expect("bounded image frame");
+    require_image_shape_data(&image)?;
+    let length =
+        u32::from_le_bytes(bytes[112..116].try_into().expect("bounded pending length")) as usize;
+    ensure!(
+        length != 0 && length <= MAX_DATA_BYTES && bytes.len() == CAPTURE_PREFIX_BYTES + length,
+        "backup_capture_pending_data_bound"
+    );
+    let value: serde_json::Value = crate::json::decode(&bytes[CAPTURE_PREFIX_BYTES..])
+        .map_err(|_| anyhow::anyhow!("backup_capture_pending_data_wire"))?;
+    ensure!(
+        value.is_object() && value.get("data").is_some_and(serde_json::Value::is_object),
+        "backup_capture_pending_data_map"
+    );
+    let pending = serde_json::from_value(value)
+        .map_err(|_| anyhow::anyhow!("backup_capture_pending_data_wire"))?;
+    Ok(CapturePacketData { pending, image })
+}
+
 #[cfg(test)]
-mod tests;
+pub(in crate::security_epoch) mod tests;

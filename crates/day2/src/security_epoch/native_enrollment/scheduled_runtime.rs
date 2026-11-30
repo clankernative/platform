@@ -13,7 +13,9 @@ use crate::security_epoch::{
     credential_material::CredentialMaterial,
     identity_protocol::{self, ReviewedSubject},
     native_clock::NativeAcquisition,
-    scheduled_backup::requester::{WorkloadData, WorkloadResponses, validate_workload_data},
+    scheduled_backup::requester::{
+        WorkloadData, WorkloadResponses, validate_workload_data, validate_workload_observation_data,
+    },
     transport::{NativeHttp, Route},
 };
 use anyhow::{Context, Result, ensure};
@@ -26,10 +28,18 @@ pub(super) struct ScheduledRuntimeData {
     pub workload: WorkloadData,
 }
 
+/// Private fixed issuer purposes. Neither variant carries an expected Source
+/// selection, claimed owner, role or callback. Only actual runtime-selected
+/// workload responses below supply the observation. This is not a test mode.
+pub(super) enum WorkloadPurpose<'intent> {
+    FinalIntent(&'intent [u8]),
+    BeforeSource,
+}
+
 pub(super) fn current(
     policy: &EnrollmentPolicy,
     peer: &mut MessageProcess,
-    intent: &[u8],
+    purpose: WorkloadPurpose<'_>,
     original: &mut NativeAcquisition,
     costs: &Costs,
 ) -> Result<ScheduledRuntimeData> {
@@ -210,20 +220,23 @@ pub(super) fn current(
             None,
             original,
         )?);
-        let workload = validate_workload_data(
-            selected,
-            &subject,
-            intent,
-            WorkloadResponses {
-                namespace: &namespace,
-                service_account: &account,
-                cron_job: &cron,
-                job: &job,
-                pod: &pod,
-                admission: &admission,
-                binding: &binding,
-            },
-        )?;
+        let responses = WorkloadResponses {
+            namespace: &namespace,
+            service_account: &account,
+            cron_job: &cron,
+            job: &job,
+            pod: &pod,
+            admission: &admission,
+            binding: &binding,
+        };
+        let workload = match purpose {
+            WorkloadPurpose::FinalIntent(intent) => {
+                validate_workload_data(selected, &subject, intent, responses)?
+            }
+            WorkloadPurpose::BeforeSource => {
+                validate_workload_observation_data(selected, &subject, responses)?
+            }
+        };
         ensure!(
             workload.container_id == format!("containerd://{}", container.id)
                 && container
@@ -339,4 +352,201 @@ fn require_job_namespace(job: &ProcessData, node: &ProcessData) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod fixed_requester_source_tests {
+    use quote::ToTokens;
+    const SOURCE: &str = include_str!("scheduled_runtime.rs");
+    const ANCHORS: &str = include_str!("process/backup_anchor.rs");
+
+    fn selected_function(source: &str) -> syn::ItemFn {
+        let found = syn::parse_file(source)
+            .unwrap()
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                syn::Item::Fn(f) if f.sig.ident == "current" => Some(f),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(found.len(), 1);
+        found.into_iter().next().unwrap()
+    }
+
+    fn workload_choice_is_fixed(source: &str) -> bool {
+        struct Find {
+            found: Vec<syn::Local>,
+        }
+        impl<'a> syn::visit::Visit<'a> for Find {
+            fn visit_local(&mut self, item: &'a syn::Local) {
+                if matches!(&item.pat, syn::Pat::Ident(p) if p.ident == "workload") {
+                    self.found.push(item.clone());
+                }
+                syn::visit::visit_local(self, item);
+            }
+        }
+        let mut find = Find { found: Vec::new() };
+        syn::visit::Visit::visit_block(&mut find, &selected_function(source).block);
+        let [actual] = find.found.as_slice() else {
+            return false;
+        };
+        let expected: syn::Stmt = syn::parse_quote! {
+            let workload = match purpose {
+                WorkloadPurpose::FinalIntent(intent) => {
+                    validate_workload_data(selected, &subject, intent, responses)?
+                }
+                WorkloadPurpose::BeforeSource => {
+                    validate_workload_observation_data(selected, &subject, responses)?
+                }
+            };
+        };
+        syn::Stmt::Local(actual.clone())
+            .to_token_stream()
+            .to_string()
+            == expected.to_token_stream().to_string()
+    }
+
+    fn anchor_method(source: &str, name: &str) -> syn::ImplItemFn {
+        let mut found = Vec::new();
+        for item in syn::parse_file(source).unwrap().items {
+            if let syn::Item::Impl(item) = item
+                && matches!(&*item.self_ty, syn::Type::Path(p) if p.path.is_ident("ForwardedJobAnchors"))
+            {
+                for item in item.items {
+                    if let syn::ImplItem::Fn(f) = item
+                        && f.sig.ident == name
+                    {
+                        found.push(f);
+                    }
+                }
+            }
+        }
+        assert_eq!(found.len(), 1);
+        found.remove(0)
+    }
+
+    fn sourcefree_anchor_is_fixed(source: &str) -> bool {
+        let selected = anchor_method(source, "observe_before_source");
+        let expected: syn::Block = syn::parse_quote!({
+            let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.check(original, &costs.hashes(Subject::Requester))?;
+                scheduled_runtime::current(
+                    policy,
+                    &mut self.process,
+                    scheduled_runtime::WorkloadPurpose::BeforeSource,
+                    original,
+                    costs,
+                )
+            }));
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.check(original, &costs.hashes(Subject::Requester))
+            }));
+            if !matches!(&requested, Ok(Ok(_))) || !matches!(&checked, Ok(Ok(()))) {
+                self.refused = true;
+                original.refuse();
+            }
+            match requested {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => {
+                    let value = result?;
+                    match checked {
+                        Err(panic) => std::panic::resume_unwind(panic),
+                        Ok(result) => {
+                            result?;
+                            Ok(value)
+                        }
+                    }
+                }
+            }
+        });
+        selected.sig.inputs.len() == 4
+            && selected.block.to_token_stream().to_string()
+                == expected.to_token_stream().to_string()
+    }
+
+    #[test]
+    fn actual_workload_purposes_share_runtime_reads_without_a_fabricated_intent() {
+        let source = SOURCE.split("#[cfg(test)]").next().unwrap();
+        assert!(workload_choice_is_fixed(source));
+        for (old, new) in [
+            (
+                "validate_workload_observation_data(selected, &subject, responses)?",
+                "validate_workload_data(selected, &subject, fake, responses)?",
+            ),
+            (
+                "validate_workload_data(selected, &subject, intent, responses)?",
+                "validate_workload_observation_data(selected, &subject, responses)?",
+            ),
+            ("match purpose", "match untrusted_purpose"),
+        ] {
+            assert_eq!(source.matches(old).count(), 1);
+            assert!(
+                !workload_choice_is_fixed(&source.replacen(old, new, 1)),
+                "mutated {old}"
+            );
+        }
+        let final_body = anchor_method(ANCHORS, "observe_runtime")
+            .block
+            .to_token_stream()
+            .to_string();
+        let expected: syn::Expr = syn::parse_quote!(scheduled_runtime::current(
+            policy,
+            &mut self.process,
+            scheduled_runtime::WorkloadPurpose::FinalIntent(intent),
+            original,
+            costs,
+        ));
+        assert_eq!(
+            final_body
+                .matches(&expected.to_token_stream().to_string())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn actual_pre_source_runtime_borrows_retained_anchors_and_posts_before_any_settlement() {
+        assert!(sourcefree_anchor_is_fixed(ANCHORS));
+        let actual = anchor_method(ANCHORS, "observe_before_source");
+        let body = actual.block.to_token_stream().to_string();
+        for (old, new) in [
+            (
+                "scheduled_runtime :: WorkloadPurpose :: BeforeSource",
+                "scheduled_runtime::WorkloadPurpose::FinalIntent(fake)",
+            ),
+            ("& mut self . process", "&mut replacement"),
+            (
+                "let checked = std :: panic :: catch_unwind",
+                "let checked = unrelated",
+            ),
+            ("original . refuse ()", "unrelated()"),
+            ("self . refused = true", "self.refused=false"),
+            ("let value = result ?", "let value = Ok(fake)?"),
+        ] {
+            assert_eq!(body.matches(old).count(), 1);
+            let mut file = syn::parse_file(ANCHORS).unwrap();
+            let changed = body.replacen(old, new, 1);
+            let mut count = 0;
+            for item in &mut file.items {
+                if let syn::Item::Impl(item) = item
+                    && matches!(&*item.self_ty, syn::Type::Path(p) if p.path.is_ident("ForwardedJobAnchors"))
+                {
+                    for item in &mut item.items {
+                        if let syn::ImplItem::Fn(f) = item
+                            && f.sig.ident == actual.sig.ident
+                        {
+                            f.block = syn::parse_str(&changed).unwrap();
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(count, 1);
+            assert!(
+                !sourcefree_anchor_is_fixed(&file.to_token_stream().to_string()),
+                "mutated {old}"
+            );
+        }
+    }
 }

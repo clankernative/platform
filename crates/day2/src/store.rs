@@ -1085,6 +1085,18 @@ pub(crate) fn require_ordinary_database(path: &Path) -> Result<()> {
 /// database. Configuring a connection supplies no storage or epoch authority.
 pub(crate) fn configure_connection(connection: &mut ::rusqlite::Connection) -> Result<()> {
     connection.busy_timeout(Duration::from_secs(2))?;
+    configure_sqlite_common(connection)
+}
+
+/// Fixed native-backup connection settings only, not source permission or a
+/// readonly assertion. Disable waits BEFORE any shared configuration SQL. A
+/// genuine source reader separately requires SQLite's actual READ_ONLY mode.
+pub(crate) fn configure_connection_no_wait(connection: &mut ::rusqlite::Connection) -> Result<()> {
+    connection.busy_handler::<fn(i32) -> bool>(None)?;
+    configure_sqlite_common(connection)
+}
+
+fn configure_sqlite_common(connection: &mut ::rusqlite::Connection) -> Result<()> {
     connection.pragma_update(None, "foreign_keys", true)?;
     connection.pragma_update(None, "synchronous", "FULL")?;
     connection.pragma_update(None, "trusted_schema", false)?;
@@ -6223,5 +6235,128 @@ mod rollup_read_tests {
             .contains("rollup_requires_owner_group")
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod native_backup_no_wait_configuration_tests {
+    use super::*;
+    #[test]
+    fn native_backup_disables_existing_busy_handler_before_shared_sql_and_ordinary_stays_two_seconds()
+    -> Result<()> {
+        for native in [false, true] {
+            let mut db = Connection::open_in_memory()?;
+            db.busy_timeout(Duration::from_secs(9))?;
+            if native {
+                configure_connection_no_wait(&mut db)?;
+            } else {
+                configure_connection(&mut db)?;
+            }
+            let timeout: i64 = db.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+            assert_eq!(timeout, if native { 0 } else { 2000 });
+            let foreign: i64 = db.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+            let trusted: i64 = db.pragma_query_value(None, "trusted_schema", |row| row.get(0))?;
+            let sync: i64 = db.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+            assert_eq!((foreign, trusted, sync), (1, 0, 2));
+        }
+        Ok(())
+    }
+    #[test]
+    fn actual_no_wait_configuration_cannot_install_a_wait_while_a_database_is_locked() -> Result<()>
+    {
+        let temp = tempfile::TempDir::new()?;
+        let path = temp.path().join("snapshot.sqlite");
+        let writer = Connection::open(&path)?;
+        writer
+            .execute_batch("CREATE TABLE fixture(value INTEGER); INSERT INTO fixture VALUES(1);")?;
+        let mut reader =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        assert!(reader.is_readonly(rusqlite::MAIN_DB)?);
+        reader.busy_timeout(Duration::from_secs(9))?;
+        writer.execute_batch("BEGIN EXCLUSIVE")?;
+        let configured = configure_connection_no_wait(&mut reader);
+        // Configuration may itself need the header. Refuse only the actual
+        // typed busy/locked outcome here; an unrelated setup error fails.
+        match configured {
+            Err(error) => assert!(matches!(
+                error
+                    .downcast_ref::<rusqlite::Error>()
+                    .context("actual SQLite refusal")?
+                    .sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            )),
+            Ok(()) => {
+                let error = reader
+                    .query_row("SELECT value FROM fixture", [], |row| row.get::<_, i64>(0))
+                    .unwrap_err();
+                assert!(matches!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ));
+            }
+        }
+        writer.execute_batch("ROLLBACK")?;
+        let timeout: i64 = reader.pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+        assert_eq!(timeout, 0);
+        Ok(())
+    }
+    #[test]
+    fn actual_configuration_separates_fixed_busy_policy_before_the_unchanged_common_settings() {
+        use quote::ToTokens;
+        let selected = |text: &str, name: &str| {
+            let file = syn::parse_file(text).unwrap();
+            let methods = file
+                .items
+                .into_iter()
+                .filter_map(|item| match item {
+                    syn::Item::Fn(f) if f.sig.ident == name => {
+                        Some(f.block.to_token_stream().to_string())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(methods.len(), 1);
+            methods[0].clone()
+        };
+        let source = include_str!("store.rs");
+        let guarded = |text: &str| {
+            let ordinary: syn::Block = syn::parse_quote!({
+                connection.busy_timeout(Duration::from_secs(2))?;
+                configure_sqlite_common(connection)
+            });
+            let native: syn::Block = syn::parse_quote!({
+                connection.busy_handler::<fn(i32) -> bool>(None)?;
+                configure_sqlite_common(connection)
+            });
+            let common = selected(text, "configure_sqlite_common");
+            selected(text, "configure_connection") == ordinary.to_token_stream().to_string()
+                && selected(text, "configure_connection_no_wait")
+                    == native.to_token_stream().to_string()
+                && !common.contains("busy_timeout")
+                && !common.contains("busy_handler")
+                && common.contains("connection . progress_handler")
+        };
+        assert!(guarded(source));
+        for (old, new) in [
+            (
+                "connection.busy_handler::<fn(i32) -> bool>(None)?;",
+                "connection.busy_timeout(Duration::from_secs(2))?;",
+            ),
+            (
+                "connection.busy_timeout(Duration::from_secs(2))?;",
+                "connection.busy_handler::<fn(i32) -> bool>(None)?;",
+            ),
+        ] {
+            assert_eq!(
+                source
+                    .split("#[cfg(test)]\nmod native_backup_no_wait_configuration_tests")
+                    .next()
+                    .unwrap()
+                    .matches(old)
+                    .count(),
+                1
+            );
+            assert!(!guarded(&source.replacen(old, new, 1)));
+        }
     }
 }

@@ -493,3 +493,388 @@ fn each_policy_tie_refuses_even_self_consistent_resigned_expected_data() -> Resu
     // expected values must come from the actual retained caller context.
     Ok(())
 }
+
+struct PreFixture {
+    final_fixture: Fixture,
+    identity: BackupObserverIdentityData,
+    offer: crate::security_epoch::scheduled_backup::requester::SubmitOfferData,
+    request: Digest,
+    challenge: Digest,
+    record: SignedCreatePreObservationData,
+}
+
+impl PreFixture {
+    fn new() -> Result<Self> {
+        let f = Fixture::new()?;
+        let mut controller = f.certificate.data.process.clone();
+        controller.code = f
+            .policy
+            .code(super::super::NativeRole::EpochController)
+            .clone();
+        let identity = BackupObserverIdentityData {
+            policy: f.policy.clone(),
+            certificate: f.certificate.clone(),
+            controller,
+            public_key: f.issuer.public(),
+        };
+        let offer = crate::security_epoch::scheduled_backup::requester::SubmitOfferData::new_data(
+            Digest::of(&(
+                "day2-scheduled-backup-controller-v1",
+                &identity.public_key,
+                &identity.controller,
+            ))?,
+            identity.certificate.digest()?,
+            digest("actual-requester-process-comparison"),
+            73,
+            (
+                digest("hello-requester-nonce"),
+                digest("accepted-controller-nonce"),
+            ),
+            digest("same-saved-original"),
+        )?;
+        let request = digest("preobserved-issuer-request");
+        let challenge = digest("fresh-issuer-wrapper-challenge");
+        let birth = &f.record.data.binding;
+        let data = CreatePreObservationAttestationData {
+            tap: f.record.data.tap.clone(),
+            issuer: f.certificate.digest()?,
+            binding: CreatePreObservationBindingData {
+                namespace_uid: birth.namespace_uid.clone(),
+                cron_job_uid: birth.cron_job_uid.clone(),
+                service_account_uid: birth.service_account_uid.clone(),
+                job_uid: birth.job_uid.clone(),
+                pod_uid: birth.pod_uid.clone(),
+                slot: birth.slot.clone(),
+                cron_spec: birth.cron_spec.clone(),
+                job_spec: birth.job_spec.clone(),
+                pod_spec: birth.pod_spec.clone(),
+                admission: birth.admission.clone(),
+                policy: birth.policy.clone(),
+                pre_observation: BackupPreObservationBindingData::new_data(
+                    &identity,
+                    &offer,
+                    (&request, &challenge),
+                )?,
+            },
+            job: f.record.data.job.clone(),
+            pod: f.record.data.pod.clone(),
+        };
+        let record = SignedCreatePreObservationData {
+            signature: f.issuer.sign(PRE_OBSERVATION_PURPOSE, &data)?,
+            data,
+        };
+        Ok(Self {
+            final_fixture: f,
+            identity,
+            offer,
+            request,
+            challenge,
+            record,
+        })
+    }
+
+    fn expected(&self) -> CreatePreObservationExpectedData<'_> {
+        CreatePreObservationExpectedData {
+            identity: &self.identity,
+            base_offer: &self.offer,
+            nonces: (&self.request, &self.challenge),
+            tap: &self.record.data.tap,
+            binding: &self.record.data.binding,
+        }
+    }
+
+    fn check(&self, record: &SignedCreatePreObservationData) -> Result<()> {
+        record.verify_data(&self.expected())
+    }
+
+    fn signed(&self, data: Value) -> Result<SignedCreatePreObservationData> {
+        let data: CreatePreObservationAttestationData = serde_json::from_value(data)?;
+        Ok(SignedCreatePreObservationData {
+            signature: self
+                .final_fixture
+                .issuer
+                .sign(PRE_OBSERVATION_PURPOSE, &data)?,
+            data,
+        })
+    }
+}
+
+#[test]
+fn preobserved_create_is_a_distinct_source_free_wire_and_signature_purpose() -> Result<()> {
+    let f = PreFixture::new()?;
+    f.check(&f.record)?;
+    f.final_fixture.check(&f.final_fixture.record)?;
+    let bytes = f.record.encode_data()?;
+    assert!(bytes.len() < MAX_DATA_BYTES);
+    assert!(SignedCreatePreObservationData::decode_data(&bytes)? == f.record);
+    assert!(SignedCreateAttestationData::decode_data(&bytes).is_err());
+    assert!(
+        SignedCreatePreObservationData::decode_data(&f.final_fixture.record.encode_data()?)
+            .is_err()
+    );
+    let value = serde_json::to_value(&f.record.data)?;
+    let binding = value["binding"].as_object().unwrap();
+    assert_eq!(binding.len(), 12);
+    assert!(!binding.contains_key("request"));
+    assert!(!binding.contains_key("source"));
+    assert!(!binding.contains_key("epoch"));
+    assert!(!binding.contains_key("artifact"));
+    let mut changed = f.record.clone();
+    changed.signature = f.final_fixture.issuer.sign(PURPOSE, &changed.data)?;
+    assert!(f.check(&changed).is_err());
+    let mut final_changed = f.final_fixture.record.clone();
+    final_changed.signature = f
+        .final_fixture
+        .issuer
+        .sign(PRE_OBSERVATION_PURPOSE, &final_changed.data)?;
+    assert!(f.final_fixture.check(&final_changed).is_err());
+    // Fresh wrapper nonces never rewrite or originate the retained birth facts.
+    assert!(f.record.data.job == f.final_fixture.record.data.job);
+    assert!(f.record.data.pod == f.final_fixture.record.data.pod);
+    Ok(())
+}
+
+#[test]
+fn preobserved_create_pins_all_birth_registry_and_source_free_context_fields() -> Result<()> {
+    let f = PreFixture::new()?;
+    let original = serde_json::to_value(&f.record.data)?;
+    for section in [
+        "tap",
+        "binding",
+        "binding/pre_observation",
+        "binding/pre_observation/base_offer",
+    ] {
+        let pointer = format!("/{section}");
+        let fields = original.pointer(&pointer).unwrap().as_object().unwrap();
+        for (key, value) in fields {
+            if value.is_object() {
+                continue;
+            }
+            let replacement = if key.ends_with("_uid") {
+                serde_json::to_value(uid(99))?
+            } else if key == "slot" {
+                json!("2026-11-26T17:01:00Z")
+            } else if value.is_number() {
+                json!(74)
+            } else {
+                assert!(value.as_str().unwrap().starts_with("sha256:"));
+                serde_json::to_value(digest("different-retained-comparison-input"))?
+            };
+            let mut changed = original.clone();
+            changed.pointer_mut(&pointer).unwrap()[key] = replacement;
+            let signed = f.signed(changed)?;
+            assert!(f.check(&signed).is_err(), "{section}.{key}");
+            if section.starts_with("binding/pre_observation") {
+                // Self-consistent packet expectations must not mask deletion
+                // of the independent held base/context comparison.
+                let mut expected = f.expected();
+                expected.binding = &signed.data.binding;
+                assert!(
+                    signed.verify_data(&expected).is_err(),
+                    "context.{section}.{key}"
+                );
+            }
+        }
+    }
+    let mut changed = original;
+    changed["issuer"] = serde_json::to_value(digest("different-issuer"))?;
+    assert!(f.check(&f.signed(changed)?).is_err());
+    let mut expected = f.expected();
+    let fresh = digest("different-actual-wrapper-challenge");
+    expected.nonces.1 = &fresh;
+    assert!(f.record.verify_data(&expected).is_err());
+    let mut changed_offer = f.offer.clone();
+    changed_offer.connection = digest("different-accepted-connection");
+    let mut expected = f.expected();
+    expected.base_offer = &changed_offer;
+    assert!(f.record.verify_data(&expected).is_err());
+    Ok(())
+}
+
+#[test]
+fn preobserved_create_reuses_strict_job_and_pod_birth_predicates_without_future_challenges()
+-> Result<()> {
+    let f = PreFixture::new()?;
+    let original = serde_json::to_value(&f.record.data)?;
+    for event in ["job", "pod"] {
+        for (key, replacement) in [
+            ("uid", serde_json::to_value(uid(99))?),
+            ("owner_uid", serde_json::to_value(uid(99))?),
+            ("spec", serde_json::to_value(digest("different-spec"))?),
+            (
+                "original_subject",
+                serde_json::to_value(digest("human-original"))?,
+            ),
+            (
+                "effective_subject",
+                serde_json::to_value(digest("different-effective"))?,
+            ),
+            ("impersonation", json!("present")),
+            ("impersonation", json!("unknown")),
+            ("identity_complete", json!(false)),
+            ("spec_complete", json!(false)),
+            (
+                "resource",
+                json!(if event == "job" {
+                    "core_v1_pod"
+                } else {
+                    "batch_v1_job"
+                }),
+            ),
+            ("stage", json!("request_received")),
+            ("stage", json!("response_started")),
+            ("status", json!(200)),
+            ("status", json!(403)),
+            ("status", json!(500)),
+            ("dry_run", json!(true)),
+            ("journal_sequence", json!(0)),
+        ] {
+            let mut changed = original.clone();
+            changed[event][key] = replacement;
+            assert!(f.check(&f.signed(changed)?).is_err(), "{event}.{key}");
+        }
+    }
+    for (key, replacement) in [
+        ("audit_id", original["job"]["audit_id"].clone()),
+        ("journal_sequence", json!(11)),
+        ("journal_sequence", json!(10)),
+    ] {
+        let mut changed = original.clone();
+        changed["pod"][key] = replacement;
+        assert!(f.check(&f.signed(changed)?).is_err(), "pair.{key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn preobserved_create_refuses_policy_substitution_even_with_resigned_expected_data() -> Result<()> {
+    let f = PreFixture::new()?;
+    let original = serde_json::to_value(&f.record.data)?;
+    for (key, replacement) in [
+        ("namespace_uid", serde_json::to_value(uid(99))?),
+        ("cron_job_uid", serde_json::to_value(uid(99))?),
+        ("service_account_uid", serde_json::to_value(uid(99))?),
+        (
+            "cron_spec",
+            serde_json::to_value(digest("other-cron-spec"))?,
+        ),
+        (
+            "admission",
+            serde_json::to_value(digest("other-admission"))?,
+        ),
+        ("policy", serde_json::to_value(digest("other-policy"))?),
+    ] {
+        let mut changed = original.clone();
+        changed["binding"][key] = replacement.clone();
+        if key == "cron_job_uid" {
+            changed["job"]["owner_uid"] = replacement;
+        }
+        let signed = f.signed(changed)?;
+        let mut expected = f.expected();
+        expected.binding = &signed.data.binding;
+        assert!(signed.verify_data(&expected).is_err(), "{key}");
+    }
+    let mut changed = original;
+    changed["tap"]["cluster_incarnation"] = serde_json::to_value(digest("other-cluster"))?;
+    let signed = f.signed(changed)?;
+    let mut expected = f.expected();
+    expected.tap = &signed.data.tap;
+    assert!(signed.verify_data(&expected).is_err());
+    // A new valid held issuer still cannot accept a record from the old cohort.
+    let mut identity = f.identity.clone();
+    let issuer = KeyOwner::generate()?;
+    identity.certificate = certificate(&f.final_fixture.root, &issuer, &identity.policy, 2)?;
+    let mut expected = f.expected();
+    expected.identity = &identity;
+    assert!(f.record.verify_data(&expected).is_err());
+    Ok(())
+}
+
+#[test]
+fn preobserved_create_codec_is_canonical_bounded_map_only_and_does_not_leak_errors() -> Result<()> {
+    let f = PreFixture::new()?;
+    let bytes = f.record.encode_data()?;
+    let base = serde_json::to_value(&CreatePreObservationWireData::Create {
+        record: f.record.clone(),
+    })?;
+    for pointer in [
+        "",
+        "/record",
+        "/record/data",
+        "/record/data/tap",
+        "/record/data/binding",
+        "/record/data/binding/pre_observation",
+        "/record/data/binding/pre_observation/base_offer",
+        "/record/data/job",
+        "/record/data/pod",
+    ] {
+        let mut value = base.clone();
+        let slot = value.pointer_mut(pointer).unwrap();
+        *slot = Value::Array(slot.as_object().unwrap().values().cloned().collect());
+        assert!(
+            SignedCreatePreObservationData::decode_data(&serde_json::to_vec(&value)?).is_err(),
+            "{pointer}"
+        );
+        let mut value = base.clone();
+        value
+            .pointer_mut(pointer)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("untrusted".into(), json!("PRIVACY_CANARY"));
+        let error = SignedCreatePreObservationData::decode_data(&serde_json::to_vec(&value)?)
+            .err()
+            .unwrap();
+        assert!(!error.to_string().contains("PRIVACY_CANARY"));
+    }
+    let text = String::from_utf8(bytes.clone())?;
+    for key in [
+        "type",
+        "record",
+        "signature",
+        "binding",
+        "pre_observation",
+        "base_offer",
+        "request",
+        "challenge",
+        "registry",
+        "status",
+    ] {
+        let target = format!("\"{key}\":");
+        assert!(text.contains(&target));
+        let duplicate = text.replacen(&target, &format!("\"{key}\":null,{target}"), 1);
+        assert!(
+            SignedCreatePreObservationData::decode_data(duplicate.as_bytes()).is_err(),
+            "{key}"
+        );
+    }
+    for invalid in [
+        vec![b'x'; MAX_DATA_BYTES + 1],
+        bytes[..bytes.len() - 1].to_vec(),
+        b"{\"record\":\"PRIVACY_CANARY\"}".to_vec(),
+    ] {
+        let error = SignedCreatePreObservationData::decode_data(&invalid)
+            .err()
+            .unwrap();
+        assert!(!error.to_string().contains("PRIVACY_CANARY"));
+    }
+    for key in ["source", "epoch", "artifact", "request"] {
+        let mut value = base.clone();
+        value["record"]["data"]["binding"][key] = json!("PRIVACY_CANARY");
+        assert!(
+            SignedCreatePreObservationData::decode_data(&serde_json::to_vec(&value)?).is_err(),
+            "{key}"
+        );
+    }
+    let mut maximal = f.record.clone();
+    maximal.data.job.journal_sequence = u64::MAX - 1;
+    maximal.data.pod.journal_sequence = u64::MAX;
+    maximal.signature = f
+        .final_fixture
+        .issuer
+        .sign(PRE_OBSERVATION_PURPOSE, &maximal.data)?;
+    f.check(&SignedCreatePreObservationData::decode_data(
+        &maximal.encode_data()?,
+    )?)?;
+    Ok(())
+}

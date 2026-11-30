@@ -1,13 +1,13 @@
 //! Test-only access to the real pessimistic continuation decision. This owns
 //! no file, physical provider, enrollment, holder or permission.
-use super::FilePhaseDisposition;
+use super::checked_file_disposition;
 use anyhow::Result;
 
 pub(in crate::security_epoch) fn phase<T>(
     continuation: &mut bool,
     operation: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    let mut phase = FilePhaseDisposition::begin(continuation)?;
+    let mut phase = checked_file_disposition(continuation)?;
     phase.check()?;
     match operation() {
         Ok(value) => {

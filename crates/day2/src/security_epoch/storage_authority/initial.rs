@@ -33,6 +33,9 @@ use day2_capabilities::{
     },
 };
 
+mod backup_source;
+pub(in crate::security_epoch) use backup_source::{AppBackupPhysical, ControllerBackupPhysical};
+
 /// Failure retains the actual file/volume owners, including an uncertain
 /// exchange or synchronization. There is no retry/adoption conversion.
 pub(crate) enum InitialStorageOutcome {
@@ -150,6 +153,7 @@ pub(in crate::security_epoch) struct PendingControllerStoragePhase<'storage> {
     file: PendingPhysicalFilePhase<'storage>,
     peer: &'storage mut ControllerHolderPeerContinuity,
     continuation: &'storage mut bool,
+    entry_ready: bool,
 }
 
 /// Partial custody for the actual initial Controller/file/peer acquisition.
@@ -160,6 +164,7 @@ pub(in crate::security_epoch) struct PendingControllerStorageAcquisition<'storag
     continuation: Option<&'storage mut bool>,
     phase: Option<CurrentControllerStoragePhase<'storage, 'role>>,
     state: ControllerAcquisitionState,
+    entry_ready: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -188,6 +193,57 @@ fn settle_controller_acquisition_posts(
 }
 
 impl<'storage, 'role> PendingControllerStorageAcquisition<'storage, 'role> {
+    /// Owed post through this actual retained stage, including partial failure.
+    /// No file/disposition precheck, stage getter or replacement owner is used.
+    pub(in crate::security_epoch) fn post_scheduled_backup_source(
+        &mut self,
+        source_post: &mut crate::security_epoch::bootstrap::ScheduledBackupSourcePostLoan<
+            '_,
+            '_,
+            '_,
+            '_,
+        >,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.file.post_scheduled_backup_source(source_post)
+            } else {
+                self.file.post_scheduled_backup_source(source_post)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            source_post.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    /// Fixed selection/requester/counter preparation through this root's
+    /// actual retained input stage. Shares the old counter-entry spend gate.
+    pub(in crate::security_epoch) fn prepare_scheduled_backup_source(
+        &mut self,
+        source: &mut crate::security_epoch::bootstrap::ScheduledBackupSourcePrepareLoan<'_, '_, '_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.state == ControllerAcquisitionState::Fresh && self.phase.is_none(),
+                "controller_storage_counter_preparation_spent"
+            );
+            self.file.prepare_scheduled_backup_source(source)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) {
+            source.refuse();
+            self.refuse();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     pub(in crate::security_epoch) fn prepare_counter(
         &mut self,
         counter: &mut PendingCounterRequest<'_>,
@@ -240,6 +296,7 @@ impl<'storage, 'role> PendingControllerStorageAcquisition<'storage, 'role> {
                 "controller_storage_acquisition_spent"
             );
             self.state = ControllerAcquisitionState::Entered;
+            ensure!(self.entry_ready, "controller_storage_continuation_refused");
             ensure!(
                 !**self
                     .continuation
@@ -641,13 +698,25 @@ impl InitialStorageContinuity {
         &mut self,
     ) -> Result<PendingControllerStoragePhase<'_>> {
         ensure!(self.ready, "controller_storage_continuation_refused");
+        let captured = self.retain_pending_current_controller();
+        captured.require_entry()?;
+        Ok(captured)
+    }
+
+    /// Only external input custody. The actual pre-capture readiness is saved
+    /// privately and must pass the unchanged entry checks before preparation.
+    pub(in crate::security_epoch) fn retain_pending_current_controller(
+        &mut self,
+    ) -> PendingControllerStoragePhase<'_> {
+        let entry_ready = self.ready;
         self.ready = false;
-        let file = self.file.begin_pending_physical_phase()?;
-        Ok(PendingControllerStoragePhase {
+        let file = self.file.retain_pending_physical_phase();
+        PendingControllerStoragePhase {
             file,
             peer: &mut self.peer,
             continuation: &mut self.ready,
-        })
+            entry_ready,
+        }
     }
 
     pub(in crate::security_epoch) fn bootstrap_core(
@@ -791,6 +860,50 @@ mod current_acquisition_tests {
 }
 
 impl<'storage> PendingControllerStoragePhase<'storage> {
+    pub(in crate::security_epoch) fn post_owner_input(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.file.post_owner_input(stage)
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch) fn post_peer_input(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.peer.check_retained_identity(stage)
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch) fn refuse(&mut self) {
+        self.entry_ready = false;
+        *self.continuation = false;
+        self.file.refuse_entry();
+        self.peer.refuse();
+    }
+
+    fn require_entry(&self) -> Result<()> {
+        ensure!(self.entry_ready, "controller_storage_continuation_refused");
+        self.file.require_entry()
+    }
+
     pub(in crate::security_epoch) fn retain_acquisition<'role>(
         self,
         stage: EnrolledRoleStage<'role>,
@@ -801,6 +914,7 @@ impl<'storage> PendingControllerStoragePhase<'storage> {
             continuation: Some(self.continuation),
             phase: None,
             state: ControllerAcquisitionState::Fresh,
+            entry_ready: self.entry_ready,
         }
     }
 
@@ -1452,6 +1566,30 @@ impl<'role> CurrentControllerStoragePhase<'_, 'role> {
     ) -> Result<&mut EnrolledRoleStage<'role>> {
         self.check()?;
         self.file.controller_stage_after_check()
+    }
+
+    /// Owed Source posts use the actual held stage even after this phase's
+    /// positive guard refuses. No stage or owner is returned to the caller.
+    pub(in crate::security_epoch) fn post_scheduled_backup_source(
+        &mut self,
+        source_post: &mut crate::security_epoch::bootstrap::ScheduledBackupSourcePostLoan<
+            '_,
+            '_,
+            '_,
+            '_,
+        >,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.file.post_scheduled_backup_source(source_post)
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            source_post.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
     }
 
     pub(in crate::security_epoch) fn admit_authentication_store(
@@ -2312,7 +2450,7 @@ mod retained_controller_source_tests {
             "PendingControllerStoragePhase",
             "retain_acquisition",
             r#"{
-            PendingControllerStorageAcquisition {file:self.file.retain_acquisition(stage),peer:Some(self.peer),continuation:Some(self.continuation),phase:None,state:ControllerAcquisitionState::Fresh,}
+            PendingControllerStorageAcquisition {file:self.file.retain_acquisition(stage),peer:Some(self.peer),continuation:Some(self.continuation),phase:None,state:ControllerAcquisitionState::Fresh,entry_ready:self.entry_ready,}
         }"#,
         ) && same(
             source,
@@ -2327,6 +2465,7 @@ mod retained_controller_source_tests {
             let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 ensure!(self.state==ControllerAcquisitionState::Fresh && self.peer.is_some() && self.continuation.is_some() && self.phase.is_none(),"controller_storage_acquisition_spent");
                 self.state=ControllerAcquisitionState::Entered;
+                ensure!(self.entry_ready,"controller_storage_continuation_refused");
                 ensure!(!**self.continuation.as_ref().expect("actual retained continuation"),"controller_storage_phase_released");
                 self.file.prepare()?;
                 self.file.check_complete()?;
@@ -2387,6 +2526,18 @@ mod retained_controller_source_tests {
         let source = include_str!("initial.rs");
         assert!(preparation_shape(source));
         for (owner, name, from, to) in [
+            (
+                "PendingControllerStoragePhase",
+                "retain_acquisition",
+                "entry_ready : self . entry_ready",
+                "entry_ready : true",
+            ),
+            (
+                "PendingControllerStorageAcquisition",
+                "prepare",
+                "self . entry_ready",
+                "true",
+            ),
             (
                 "PendingControllerStorageAcquisition",
                 "prepare_counter",
@@ -2487,6 +2638,289 @@ mod retained_controller_source_tests {
             }
             assert_eq!(selected, 1);
             assert!(!preparation_shape(&file.to_token_stream().to_string()));
+        }
+    }
+
+    fn captured_entry_shape(source: &str, physical: &str) -> bool {
+        let controller = same(
+            source,
+            "InitialStorageContinuity",
+            "retain_pending_current_controller",
+            r#"{
+            let entry_ready=self.ready;
+            self.ready=false;
+            let file=self.file.retain_pending_physical_phase();
+            PendingControllerStoragePhase {file,peer:&mut self.peer,continuation:&mut self.ready,entry_ready,}
+        }"#,
+        ) && same(
+            source,
+            "InitialStorageContinuity",
+            "begin_pending_current_controller",
+            r#"{
+            ensure!(self.ready,"controller_storage_continuation_refused");
+            let captured=self.retain_pending_current_controller();
+            captured.require_entry()?;
+            Ok(captured)
+        }"#,
+        ) && same(
+            source,
+            "PendingControllerStoragePhase",
+            "require_entry",
+            r#"{
+            ensure!(self.entry_ready,"controller_storage_continuation_refused");
+            self.file.require_entry()
+        }"#,
+        );
+        let file = same(
+            physical,
+            "FilePhaseDisposition",
+            "retain",
+            r#"{
+            let active=*continuation; *continuation=false; Self {continuation,active,}
+        }"#,
+        ) && same(
+            physical,
+            "FilePhaseDisposition",
+            "require_entry",
+            r#"{
+            ensure!(self.active,"retained_preparation_refused");Ok(())
+        }"#,
+        ) && same(
+            physical,
+            "PreparedFileContinuity",
+            "retain_pending_initial_phase",
+            r#"{
+                let disposition=FilePhaseDisposition::retain(&mut self.valid);
+                PendingPreparedFilePhase {
+                    volume:&mut self.volume,selection:&self.selection,directory:&self.directory,
+                    anchor:&self.anchor,file:&self.file,identity:&self.identity,layout:&self.layout,
+                    process:self.process,thread:self.thread,disposition,
+                }
+            }"#,
+        ) && same(
+            physical,
+            "PreparedFileContinuity",
+            "begin_pending_initial_phase",
+            r#"{
+            let captured=self.retain_pending_initial_phase();captured.disposition.require_entry()?;Ok(captured)
+        }"#,
+        ) && same(
+            physical,
+            "PreparedFileContinuity",
+            "begin_pending_physical_phase",
+            r#"{
+            let captured=self.retain_pending_physical_phase();captured.require_entry()?;Ok(captured)
+        }"#,
+        ) && same(
+            physical,
+            "PreparedFileContinuity",
+            "retain_pending_physical_phase",
+            r#"{
+            PendingPhysicalFilePhase {inputs:self.retain_pending_initial_phase(),}
+        }"#,
+        ) && same(
+            physical,
+            "PendingPhysicalFilePhase",
+            "require_entry",
+            r#"{
+            self.inputs.disposition.require_entry()
+        }"#,
+        );
+        let physical_prepare = method(physical, "PendingPhysicalAcquisition", "prepare");
+        let Some(syn::Stmt::Local(local)) = physical_prepare.block.stmts.first() else {
+            return false;
+        };
+        let Some(init) = &local.init else {
+            return false;
+        };
+        let syn::Expr::Call(catch) = &*init.expr else {
+            return false;
+        };
+        let Some(syn::Expr::Call(safe)) = catch.args.first() else {
+            return false;
+        };
+        let Some(syn::Expr::Closure(closure)) = safe.args.first() else {
+            return false;
+        };
+        let syn::Expr::Block(body) = &*closure.body else {
+            return false;
+        };
+        let expected: syn::Block = syn::parse_quote!({
+            ensure!(
+                self.state == PhysicalAcquisitionState::Fresh
+                    && self.inputs.is_some()
+                    && self.phase.is_none(),
+                "retained_physical_acquisition_spent"
+            );
+            self.state = PhysicalAcquisitionState::Entered;
+            self.inputs
+                .as_ref()
+                .expect("actual retained physical inputs")
+                .disposition
+                .require_entry()?;
+            self.inputs
+                .as_ref()
+                .expect("actual retained physical inputs")
+                .disposition
+                .check()?;
+            self.volume.prepare()?;
+        });
+        controller
+            && file
+            && body.block.stmts.len() >= expected.stmts.len()
+            && body.block.stmts[..expected.stmts.len()]
+                .iter()
+                .zip(&expected.stmts)
+                .all(|(a, b)| a.to_token_stream().to_string() == b.to_token_stream().to_string())
+    }
+
+    #[test]
+    fn actual_input_capture_retains_both_prior_readiness_states_and_refuses_before_physical_work() {
+        let source = include_str!("initial.rs");
+        let physical = include_str!("preparation/continuity.rs");
+        assert!(captured_entry_shape(source, physical));
+        for (is_file, owner, name, from, to) in [
+            (
+                true,
+                "PreparedFileContinuity",
+                "retain_pending_initial_phase",
+                "let disposition =",
+                "self.valid=true;let disposition =",
+            ),
+            (
+                true,
+                "PreparedFileContinuity",
+                "retain_pending_initial_phase",
+                "FilePhaseDisposition :: retain (& mut self . valid)",
+                "{let mut foreign=true; FilePhaseDisposition::retain(&mut foreign)}",
+            ),
+            (
+                true,
+                "PreparedFileContinuity",
+                "retain_pending_initial_phase",
+                "identity : & self . identity",
+                "identity : foreign.identity",
+            ),
+            (
+                false,
+                "InitialStorageContinuity",
+                "retain_pending_current_controller",
+                "let entry_ready = self . ready ;",
+                "let entry_ready = true ;",
+            ),
+            (
+                false,
+                "InitialStorageContinuity",
+                "retain_pending_current_controller",
+                "self . ready = false ;",
+                "",
+            ),
+            (
+                false,
+                "InitialStorageContinuity",
+                "begin_pending_current_controller",
+                "ensure ! (self . ready , \"controller_storage_continuation_refused\") ;",
+                "",
+            ),
+            (
+                false,
+                "InitialStorageContinuity",
+                "begin_pending_current_controller",
+                "captured . require_entry () ? ;",
+                "",
+            ),
+            (
+                false,
+                "PendingControllerStoragePhase",
+                "require_entry",
+                "self . entry_ready",
+                "true",
+            ),
+            (
+                false,
+                "PendingControllerStoragePhase",
+                "require_entry",
+                "self . file . require_entry ()",
+                "Ok(())",
+            ),
+            (
+                true,
+                "FilePhaseDisposition",
+                "retain",
+                "let active = * continuation ;",
+                "let active = true ;",
+            ),
+            (
+                true,
+                "FilePhaseDisposition",
+                "retain",
+                "* continuation = false ;",
+                "",
+            ),
+            (
+                true,
+                "FilePhaseDisposition",
+                "require_entry",
+                "self . active",
+                "true",
+            ),
+            (
+                true,
+                "PreparedFileContinuity",
+                "begin_pending_initial_phase",
+                "captured . disposition . require_entry () ? ;",
+                "",
+            ),
+            (
+                true,
+                "PreparedFileContinuity",
+                "begin_pending_physical_phase",
+                "captured . require_entry () ? ;",
+                "",
+            ),
+            (
+                true,
+                "PendingPhysicalFilePhase",
+                "require_entry",
+                "self . inputs . disposition . require_entry ()",
+                "Ok(())",
+            ),
+            (
+                true,
+                "PendingPhysicalAcquisition",
+                "prepare",
+                ". disposition . require_entry () ? ;",
+                ". disposition . check () ? ;",
+            ),
+        ] {
+            let mut file = syn::parse_file(if is_file { physical } else { source }).unwrap();
+            let mut targets = 0;
+            for item in &mut file.items {
+                let syn::Item::Impl(item) = item else {
+                    continue;
+                };
+                if !matches!(&*item.self_ty,syn::Type::Path(p)if p.path.segments.last().is_some_and(|s|s.ident==owner))
+                {
+                    continue;
+                }
+                for member in &mut item.items {
+                    if let syn::ImplItem::Fn(f) = member
+                        && f.sig.ident == name
+                    {
+                        targets += 1;
+                        let text = f.block.to_token_stream().to_string();
+                        assert_eq!(text.matches(from).count(), 1, "actual{owner}::{name}");
+                        f.block = syn::parse_str(&text.replacen(from, to, 1)).unwrap();
+                    }
+                }
+            }
+            assert_eq!(targets, 1);
+            let changed = file.to_token_stream().to_string();
+            assert!(!if is_file {
+                captured_entry_shape(source, &changed)
+            } else {
+                captured_entry_shape(&changed, physical)
+            });
         }
     }
 
@@ -2890,6 +3324,216 @@ mod retained_controller_source_tests {
                             error_pointer
                         );
                     }
+                }
+            }
+        }
+    }
+
+    fn source_post_signature(method: &syn::ImplItemFn) -> bool {
+        let inputs = method.sig.inputs.iter().collect::<Vec<_>>();
+        let [syn::FnArg::Receiver(receiver), syn::FnArg::Typed(input)] = inputs.as_slice() else {
+            return false;
+        };
+        if receiver.reference.is_none() || receiver.mutability.is_none() {
+            return false;
+        }
+        let syn::Type::Reference(reference) = &*input.ty else {
+            return false;
+        };
+        if reference.mutability.is_none() {
+            return false;
+        }
+        let syn::Type::Path(path) = &*reference.elem else {
+            return false;
+        };
+        let Some(last) = path.path.segments.last() else {
+            return false;
+        };
+        if last.ident != "ScheduledBackupSourcePostLoan" {
+            return false;
+        }
+        let syn::PathArguments::AngleBracketed(arguments) = &last.arguments else {
+            return false;
+        };
+        arguments.args.len() == 4
+            && arguments
+                .args
+                .iter()
+                .all(|arg| matches!(arg, syn::GenericArgument::Lifetime(_)))
+    }
+
+    #[test]
+    fn retained_backup_source_posts_keep_actual_partial_stages_and_primary_errors() {
+        let source = include_str!("initial.rs");
+        let native_volume = include_str!("native_volume.rs");
+        let physical = include_str!("preparation/continuity.rs");
+        for (source, owner, expected) in [
+            (
+                native_volume,
+                "PendingCurrentVolume",
+                r#"{
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.post_scheduled_backup_source(source_post)
+            } else if let Some(reader) = &mut self.request.reader {
+                source_post.post(&mut reader.stage)
+            } else {
+                let stage = self.request.stage.as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("storage_native_input_stage_missing"))?;
+                source_post.post(stage)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            source_post.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }"#,
+            ),
+            (
+                native_volume,
+                "CurrentVolumePhase",
+                r#"{
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            source_post.post(&mut self.reader.stage)
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            source_post.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }"#,
+            ),
+            (
+                physical,
+                "PendingPhysicalAcquisition",
+                r#"{
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.inner.phase.post_scheduled_backup_source(source_post)
+            } else {
+                self.volume.post_scheduled_backup_source(source_post)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            source_post.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }"#,
+            ),
+            (
+                physical,
+                "CurrentPhysicalFilePhase",
+                r#"{ self.inner.phase.post_scheduled_backup_source(source_post) }"#,
+            ),
+            (
+                source,
+                "PendingControllerStorageAcquisition",
+                r#"{
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.file.post_scheduled_backup_source(source_post)
+            } else {
+                self.file.post_scheduled_backup_source(source_post)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            source_post.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }"#,
+            ),
+        ] {
+            assert!(same(
+                source,
+                owner,
+                "post_scheduled_backup_source",
+                expected
+            ));
+            let actual = method(source, owner, "post_scheduled_backup_source");
+            assert!(source_post_signature(&actual));
+            let mut bad_signature = actual.clone();
+            let syn::FnArg::Typed(input) = &mut bad_signature.sig.inputs[1] else {
+                unreachable!()
+            };
+            let syn::Type::Reference(reference) = &mut *input.ty else {
+                unreachable!()
+            };
+            let syn::Type::Path(path) = &mut *reference.elem else {
+                unreachable!()
+            };
+            let syn::PathArguments::AngleBracketed(arguments) =
+                &mut path.path.segments.last_mut().unwrap().arguments
+            else {
+                unreachable!()
+            };
+            *arguments.args.last_mut().unwrap() =
+                syn::GenericArgument::Const(syn::parse_quote!('_'));
+            assert!(!source_post_signature(&bad_signature));
+
+            let rejects = |changed: syn::Block| {
+                let mut file = syn::parse_file(source).unwrap();
+                let mut count = 0;
+                for item in &mut file.items {
+                    let syn::Item::Impl(item) = item else {
+                        continue;
+                    };
+                    if !matches!(&*item.self_ty,syn::Type::Path(p) if p.path.segments.len()==1 && p.path.segments[0].ident==owner)
+                    {
+                        continue;
+                    }
+                    for member in &mut item.items {
+                        if let syn::ImplItem::Fn(f) = member
+                            && f.sig.ident == "post_scheduled_backup_source"
+                        {
+                            f.block = changed.clone();
+                            count += 1;
+                        }
+                    }
+                }
+                assert_eq!(count, 1);
+                !same(
+                    &file.to_token_stream().to_string(),
+                    owner,
+                    "post_scheduled_backup_source",
+                    expected,
+                )
+            };
+            // The actual matcher must reject both a deleted dispatch and a
+            // forged replacement stage, without constructing any native owner.
+            assert!(rejects(syn::parse_quote!({ Ok(()) })));
+            assert!(rejects(syn::parse_quote!({
+                source_post.post(&mut foreign_stage)
+            })));
+            if owner != "CurrentPhysicalFilePhase" {
+                for (from, to) in [
+                    ("source_post . refuse () ;", ""),
+                    ("self . refuse () ;", ""),
+                    ("std :: panic :: resume_unwind (panic)", "Ok(())"),
+                ] {
+                    let text = actual.block.to_token_stream().to_string();
+                    assert_eq!(
+                        text.matches(from).count(),
+                        1,
+                        "actual {owner}::{from} target"
+                    );
+                    assert!(rejects(
+                        syn::parse_str(&text.replacen(from, to, 1)).unwrap()
+                    ));
                 }
             }
         }

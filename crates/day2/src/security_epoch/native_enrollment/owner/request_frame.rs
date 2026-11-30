@@ -87,6 +87,12 @@ impl BackupSubmitOriginal {
     pub(in crate::security_epoch::native_enrollment) fn refuse(&self) {
         self.original.refuse();
     }
+
+    /// Only the actual scheduled wrapper destructors call this path. It cannot
+    /// suppress an explicit refusal, sample a clock or create completion.
+    pub(in crate::security_epoch::native_enrollment) fn refuse_on_abandonment(&self) {
+        self.original.refuse_abandoned_backup();
+    }
 }
 
 struct Frame<G> {
@@ -198,6 +204,48 @@ impl EnrolledRequestFrame {
 
     pub(super) fn refuse(&mut self) {
         refuse_frame(&mut self.inner);
+    }
+
+    /// Retire THIS owned saved request using its same, at-most-five-second
+    /// backup view. This is not borrowed-stage detachment or a restore turn.
+    /// The whole frame stays in its owner; no resource is dropped here.
+    pub(super) fn retire_scheduled_backup(
+        &mut self,
+        clock: &mut NativeConnectionClock,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = (|| {
+            ensure!(
+                self.inner.guard.is_none(),
+                "backup_retirement_protected_guard_present"
+            );
+            self.inner
+                .original
+                .retained_refusal()
+                .require_same(&original.retained_refusal())?;
+            let (domain, origin, deadline, _) =
+                self.inner.original.historical_interval_observation();
+            let (backup_domain, backup_origin, backup_deadline, _) =
+                original.historical_interval_observation();
+            ensure!(
+                domain == backup_domain
+                    && origin == backup_origin
+                    && backup_deadline <= deadline
+                    && backup_deadline
+                        .checked_sub(origin)
+                        .is_some_and(|limit| limit <= Duration::from_secs(5)),
+                "backup_retirement_original_changed"
+            );
+            // This is the final real sample, on the SAME narrower view, not
+            // the possibly wider parent. Equality/rewind/refusal still fail.
+            clock.retire_checked(original)
+        })();
+        if requested.is_err() {
+            self.refuse();
+            original.refuse();
+            clock.refuse();
+        }
+        requested
     }
 }
 
@@ -629,6 +677,201 @@ mod tests {
             .into_connection_clock()
             .unwrap();
         (connection, request)
+    }
+
+    #[test]
+    fn saved_backup_retirement_samples_the_narrower_view_and_closes_every_alias() {
+        let (mut clock, mut actual) = clock_pair();
+        let mut narrower = actual.narrow(1, Duration::from_secs(105)).unwrap();
+        let mut alias = actual.narrow(5, Duration::from_secs(105)).unwrap();
+        let mut frame = EnrolledRequestFrame::new(actual);
+        fixture_observe_at(&mut narrower, Duration::from_millis(100_999));
+        frame
+            .retire_scheduled_backup(&mut clock, &mut narrower)
+            .unwrap();
+        // Matching negative identity does not grant liveness after retirement.
+        frame
+            .original()
+            .retained_refusal()
+            .require_same(&alias.retained_refusal())
+            .unwrap();
+        assert!(alias.remaining().is_err());
+        assert!(frame.original_mut().remaining().is_err());
+        assert!(narrower.remaining().is_err());
+        assert!(
+            frame
+                .retire_scheduled_backup(&mut clock, &mut narrower)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn saved_backup_retirement_refuses_equality_rewind_refusal_and_foreign_requests() {
+        // Clock-only fixtures, never fabricated EnrolledProcessRoleOwners.
+        for cut in 0..6 {
+            let (mut clock, mut actual) = clock_pair();
+            let mut narrower = actual.narrow(1, Duration::from_secs(105)).unwrap();
+            let mut frame = EnrolledRequestFrame::new(actual);
+            match cut {
+                0 => fixture_observe_at(&mut narrower, Duration::from_secs(101)),
+                1 => {
+                    fixture_observe_at(&mut narrower, Duration::from_millis(100_500));
+                    narrower.remaining().unwrap();
+                    fixture_observe_at(&mut narrower, Duration::from_millis(100_499));
+                }
+                2 => narrower.refuse(),
+                3 => {
+                    narrower = clock
+                        .bind_captured_current(NativeAcquisition::fixture(
+                            Digest::new(b"different request on same admitted connection"),
+                            std::process::id(),
+                            Duration::from_secs(100),
+                            Duration::from_secs(5),
+                        ))
+                        .unwrap();
+                }
+                4 => {
+                    narrower = NativeAcquisition::fixture(
+                        Digest::new(b"foreign original"),
+                        std::process::id(),
+                        Duration::from_secs(100),
+                        Duration::from_secs(5),
+                    );
+                }
+                5 => {
+                    let (foreign, _) = clock_pair();
+                    clock = foreign;
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                frame
+                    .retire_scheduled_backup(&mut clock, &mut narrower)
+                    .is_err(),
+                "cut {cut}"
+            );
+            fixture_observe_at(&mut narrower, Duration::from_secs(100));
+            assert!(narrower.remaining().is_err(), "cut {cut}");
+            assert!(frame.original_mut().remaining().is_err(), "cut {cut}");
+            assert!(
+                clock.bind_captured_current(original()).is_err(),
+                "cut {cut}"
+            );
+        }
+    }
+
+    fn admitted_clock_request() -> (NativeConnectionClock, NativeAcquisition) {
+        let mut clock = original().into_connection_clock().unwrap();
+        let request = clock
+            .bind_captured_current(NativeAcquisition::fixture(
+                Digest::new(b"actual saved backup request"),
+                std::process::id(),
+                Duration::from_secs(100),
+                Duration::from_secs(5),
+            ))
+            .unwrap();
+        (clock, request)
+    }
+
+    struct BackupCleanupFixture(Vec<BackupSubmitOriginal>);
+
+    impl Drop for BackupCleanupFixture {
+        fn drop(&mut self) {
+            for actual in &self.0 {
+                actual.refuse_on_abandonment();
+            }
+        }
+    }
+
+    #[test]
+    fn actual_backup_cleanup_after_retirement_keeps_connection_but_not_old_permission() {
+        let (mut clock, mut actual) = admitted_clock_request();
+        let mut narrow = actual.narrow(1, Duration::from_secs(105)).unwrap();
+        let mut sibling = actual.narrow(5, Duration::from_secs(105)).unwrap();
+        let mut frame = EnrolledRequestFrame::new(actual);
+        let mut guards = Vec::new();
+        let mut protocol_guard = BackupSubmitOriginal::capture(&mut narrow).unwrap();
+        for _ in 0..3 {
+            guards.push(BackupSubmitOriginal::capture(&mut narrow).unwrap());
+        }
+        let cleanup = BackupCleanupFixture(guards);
+        frame
+            .retire_scheduled_backup(&mut clock, &mut narrow)
+            .unwrap();
+        // The exact cleanup invoked by the production wrapper destructors,
+        // repeated through three actual negative guards. No native role fake.
+        for guard in &cleanup.0 {
+            guard.refuse_on_abandonment();
+        }
+        drop(cleanup);
+        let mut next = clock
+            .bind_captured_current(NativeAcquisition::fixture(
+                Digest::new(b"later request after DATA disposal"),
+                std::process::id(),
+                Duration::from_secs(101),
+                Duration::from_secs(5),
+            ))
+            .unwrap();
+        next.remaining().unwrap();
+        // Passive retired leaf reads cannot revive the old interval; they are
+        // not themselves protocol checks and do not poison the new request.
+        assert!(sibling.remaining().is_err());
+        assert!(frame.original_mut().remaining().is_err());
+        assert!(narrow.remaining().is_err());
+        next.remaining().unwrap();
+        // The actual protocol guard's existing error path remains an explicit
+        // shared refusal. DATA cleanup must never substitute for this check.
+        assert!(protocol_guard.check(&mut narrow).is_err());
+        assert!(next.remaining().is_err());
+    }
+
+    #[test]
+    fn actual_backup_abandonment_and_explicit_refusal_always_keep_the_shared_fence() {
+        for cut in 0..5 {
+            let (mut clock, mut actual) = admitted_clock_request();
+            let guard = BackupSubmitOriginal::capture(&mut actual).unwrap();
+            match cut {
+                0 => drop(BackupCleanupFixture(vec![guard])),
+                1 => {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let _cleanup = BackupCleanupFixture(vec![guard]);
+                        panic!("pre-retirement abandonment");
+                    }));
+                    assert!(result.is_err());
+                }
+                2 => {
+                    clock.retire_checked(&mut actual).unwrap();
+                    guard.refuse(); // explicit refusal is NEVER disposal
+                    drop(BackupCleanupFixture(vec![guard]));
+                }
+                3 => {
+                    clock.retire_checked(&mut actual).unwrap();
+                    actual.refuse();
+                    drop(BackupCleanupFixture(vec![guard]));
+                }
+                4 => {
+                    // A different request on this SAME admitted connection
+                    // cannot retire the guard captured from the first request.
+                    let mut foreign = clock
+                        .bind_captured_current(NativeAcquisition::fixture(
+                            Digest::new(b"other retired request"),
+                            std::process::id(),
+                            Duration::from_secs(100),
+                            Duration::from_secs(5),
+                        ))
+                        .unwrap();
+                    clock.retire_checked(&mut foreign).unwrap();
+                    drop(BackupCleanupFixture(vec![guard]));
+                }
+                _ => unreachable!(),
+            }
+            fixture_observe_at(&mut actual, Duration::from_secs(100));
+            assert!(actual.remaining().is_err(), "cut {cut}");
+            assert!(
+                clock.bind_captured_current(original()).is_err(),
+                "cut {cut}"
+            );
+        }
     }
 
     #[test]

@@ -1178,6 +1178,22 @@ impl CounterRequest<'_> {
         completion: &super::super::kernel::Request,
         activation: &Digest,
     ) -> Result<()> {
+        self.retained_initial_source_selection_data(
+            stage, pending, selection, completion, activation,
+        )
+        .map(|_| ())
+    }
+
+    /// Exactly the two public selector fields for the fixed Source Offer.
+    /// They are DATA, never a Source, CREATE, reader or counter permission.
+    pub(in crate::security_epoch) fn retained_initial_source_selection_data(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        pending: &mut PendingCounterRead,
+        selection: &EpochStore,
+        completion: &super::super::kernel::Request,
+        activation: &Digest,
+    ) -> Result<(day2_capabilities::security_epoch::SecurityEpoch, Digest)> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pending.require_request(self)?;
             ensure!(
@@ -1189,12 +1205,17 @@ impl CounterRequest<'_> {
                 .read
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("epoch_counter_read_budget_missing"))?
-                .check_initial_snapshot_data(selection, completion, activation)
+                .check_initial_snapshot_data(selection, completion, activation)?;
+            pending
+                .read
+                .as_mut()
+                .expect("validated retained initial candidate")
+                .initial_source_selection_data()
         }));
         let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.post_retained_read(stage, pending)
         }));
-        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posted, Ok(Ok(()))) {
+        if !matches!(&requested, Ok(Ok(_))) || !matches!(&posted, Ok(Ok(()))) {
             self.refuse();
             pending.refuse();
         }
@@ -1409,6 +1430,76 @@ impl CounterRequest<'_> {
         }
         requested?;
         checked
+    }
+
+    /// One sealed create-only reservation on THIS native Controller connection.
+    /// Local durability precedes the send; ACK and native posts are mandatory.
+    /// No generic Firestore writer, retry, stored-row adoption or source grant.
+    pub(in crate::security_epoch) fn create_scheduled_backup_attempt(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        pending: &mut crate::security_epoch::storage_authority::PendingBackupRoot,
+        requester: &mut crate::security_epoch::native_enrollment::ScheduledBackupRequesterLoan<'_>,
+        data: &crate::security_epoch::bootstrap::FrozenBackupAttemptData<'_>,
+        permit: crate::security_epoch::bootstrap::RootAttemptWritePermit<'_, '_, '_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            permit.require_actual(self, stage, pending, requester, data)?;
+            ensure!(
+                self.connection.purpose == NativeRole::EpochController,
+                "backup_attempt_writer_controller_required"
+            );
+            self.check(stage)?;
+            requester.check(stage)?;
+            stage.storage()?.scheduled_backup_root_selection()?;
+            let body = serde_json::to_vec(&pending.submit_attempt_data(
+                &self.connection.store,
+                data.intent,
+                data.action,
+            )?)?;
+            ensure!(body.len() <= 65_536, "backup_attempt_write_bound");
+            self.check(stage)?;
+            requester.check(stage)?;
+            let authorization = self.connection.credential.authorization(
+                &mut self.request.acquisition,
+                self.connection.store.max_lease_seconds,
+            )?;
+            let timeout = self
+                .request
+                .acquisition
+                .remaining()?
+                .min(Duration::from_secs(5));
+            let bytes = self.connection.http.request_with_ceiling(
+                Route::ScheduledBackupAttemptCommit,
+                &authorization,
+                Some(&body),
+                &mut self.request.acquisition,
+                timeout,
+            )?;
+            pending.observe_attempt_data(data.intent, data.action, &bytes)
+        }));
+        let counter_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage)));
+        let requester_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| requester.check(stage)));
+        let checked = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            counter_post,
+            requester_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&checked, Ok(Ok(()))) {
+            pending.refuse();
+            self.refuse();
+            requester.refuse();
+            stage.refuse_serving();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(())) => match checked {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result,
+            },
+        }
     }
 
     /// Confirmation is part of THIS creator's one immutable root write, not a
@@ -4425,15 +4516,39 @@ mod tests {
                 "CounterRequest",
                 "check_retained_initial_snapshot",
                 r#"{
+                self.retained_initial_source_selection_data(stage,pending,selection,completion,activation).map(|_|())
+            }"#,
+            ),
+            (
+                firestore,
+                "PendingEpochRead",
+                "initial_source_selection_data",
+                r#"{
+                let result=(|| {
+                    ensure!(self.state==PendingEpochReadState::Ready && self.budget.is_none(),"security_epoch_retained_read_not_ready");
+                    let observed=self.observation.as_ref().filter(|observed|observed.valid).ok_or_else(||anyhow::anyhow!("security_epoch_observation_refused"))?;
+                    let root=observed.snapshot.root.as_ref().ok_or_else(||anyhow::anyhow!("backup_source_authority_missing"))?;
+                    Ok((root.value.epoch,root.value.bootstrap.manifest.artifact.clone(),))
+                })();
+                if result.is_err() {self.refuse();}
+                result
+            }"#,
+            ),
+            (
+                source,
+                "CounterRequest",
+                "retained_initial_source_selection_data",
+                r#"{
                 let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     pending.require_request(self)?;
                     ensure!(pending.state==CounterReadState::Checked,"epoch_counter_read_not_checked");
                     self.check(stage)?;
                     pending.read.as_mut().ok_or_else(||anyhow::anyhow!("epoch_counter_read_budget_missing"))?
-                        .check_initial_snapshot_data(selection,completion,activation)
+                        .check_initial_snapshot_data(selection,completion,activation)?;
+                    pending.read.as_mut().expect("validated retained initial candidate").initial_source_selection_data()
                 }));
                 let posted=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{self.post_retained_read(stage,pending)}));
-                if !matches!(&requested,Ok(Ok(()))) || !matches!(&posted,Ok(Ok(()))) {self.refuse();pending.refuse();}
+                if !matches!(&requested,Ok(Ok(_))) || !matches!(&posted,Ok(Ok(()))) {self.refuse();pending.refuse();}
                 settle_counter_read_result(requested,posted)
             }"#,
             ),
@@ -4470,55 +4585,111 @@ mod tests {
                 false,
                 "CounterRequest",
                 "check_retained_initial_snapshot",
-                "pending . require_request (self)",
-                "Ok(())",
+                "self . retained_initial_source_selection_data (stage , pending , selection , completion , activation)",
+                "Ok((foreign_epoch(),foreign_artifact()))",
             ),
             (
                 false,
                 "CounterRequest",
-                "check_retained_initial_snapshot",
-                "pending . state == CounterReadState :: Checked",
+                "retained_initial_source_selection_data",
+                ". initial_source_selection_data ()",
+                ". substituted_selection ()",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "initial_source_selection_data",
+                "self . state == PendingEpochReadState :: Ready",
                 "true",
             ),
             (
-                false,
-                "CounterRequest",
-                "check_retained_initial_snapshot",
-                "self . check (stage)",
-                "Ok(())",
+                true,
+                "PendingEpochRead",
+                "initial_source_selection_data",
+                "self . budget . is_none ()",
+                "true",
             ),
             (
-                false,
-                "CounterRequest",
-                "check_retained_initial_snapshot",
-                ". check_initial_snapshot_data (selection , completion , activation)",
-                ". check_initial_snapshot_data (selection , completion , &foreign_activation())",
+                true,
+                "PendingEpochRead",
+                "initial_source_selection_data",
+                "observed . valid",
+                "true",
             ),
             (
-                false,
-                "CounterRequest",
-                "check_retained_initial_snapshot",
-                "self . post_retained_read (stage , pending)",
-                "Ok(())",
+                true,
+                "PendingEpochRead",
+                "initial_source_selection_data",
+                "root . value . epoch",
+                "foreign_epoch()",
             ),
             (
-                false,
-                "CounterRequest",
-                "check_retained_initial_snapshot",
+                true,
+                "PendingEpochRead",
+                "initial_source_selection_data",
+                "root . value . bootstrap . manifest . artifact . clone ()",
+                "foreign_artifact()",
+            ),
+            (
+                true,
+                "PendingEpochRead",
+                "initial_source_selection_data",
                 "self . refuse () ;",
                 "",
             ),
             (
                 false,
                 "CounterRequest",
-                "check_retained_initial_snapshot",
+                "retained_initial_source_selection_data",
+                "pending . require_request (self)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "retained_initial_source_selection_data",
+                "pending . state == CounterReadState :: Checked",
+                "true",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "retained_initial_source_selection_data",
+                "self . check (stage)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "retained_initial_source_selection_data",
+                ". check_initial_snapshot_data (selection , completion , activation)",
+                ". check_initial_snapshot_data (selection , completion , &foreign_activation())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "retained_initial_source_selection_data",
+                "self . post_retained_read (stage , pending)",
+                "Ok(())",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "retained_initial_source_selection_data",
+                "self . refuse () ;",
+                "",
+            ),
+            (
+                false,
+                "CounterRequest",
+                "retained_initial_source_selection_data",
                 "pending . refuse () ;",
                 "",
             ),
             (
                 false,
                 "CounterRequest",
-                "check_retained_initial_snapshot",
+                "retained_initial_source_selection_data",
                 "settle_counter_read_result (requested , posted)",
                 "Ok(())",
             ),

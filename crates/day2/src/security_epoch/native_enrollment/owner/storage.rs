@@ -131,6 +131,37 @@ impl EnrolledStorageStage<'_, '_> {
         }
     }
 
+    /// Configured scope DATA for the exact canonical operation filename.
+    /// No enable switch, native owner, path/FD or source permission is returned.
+    pub(in crate::security_epoch) fn scheduled_backup_operation_selection_data(
+        &mut self,
+    ) -> Result<Option<(day2_capabilities::security_epoch::AuthorityScope, String)>> {
+        let requested = (|| {
+            self.stage.require_current_role()?;
+            let scope = self.stage.owner.policy.bootstrap.scope.clone();
+            let role = self.stage.owner.role;
+            ensure!(
+                matches!(role, NativeRole::EpochController | NativeRole::AppHost),
+                "backup_operation_scope_role"
+            );
+            self.stage.check_for(&scope, role)?;
+            let Some(selected) = &self.stage.owner.policy.scheduled_backup else {
+                return Ok(None);
+            };
+            selected.validate_data()?;
+            ensure!(selected.scope == scope, "scheduled_backup_scope_changed");
+            let name = crate::deployment::operation_file_name_data(scope.app.as_str())?;
+            Ok(Some((scope, name)))
+        })();
+        let checked = self.stage.check();
+        if requested.is_err() || checked.is_err() {
+            self.stage.refuse_serving();
+        }
+        let scope = requested?;
+        checked?;
+        Ok(scope)
+    }
+
     /// Selection from THIS checked enrolled Controller, never an incoming DTO.
     /// This is metadata preparation only, not protected requester provenance.
     pub(in crate::security_epoch) fn scheduled_backup_root_selection(

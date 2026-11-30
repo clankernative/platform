@@ -436,6 +436,56 @@ impl ServingParticipant {
         app.admin_read(stage, operation, cohort)
     }
 
+    pub(crate) fn backup_source_pending(&mut self) -> Result<bool> {
+        ensure!(
+            self.response.current.is_none(),
+            "native_backup_response_hold_live"
+        );
+        let ParticipantOwner::App(app) = &mut self.native else {
+            return Ok(false);
+        };
+        app.backup_source_pending()
+    }
+
+    /// Fixed backup endpoint, never a business callback or ordinary Current.
+    pub(crate) fn backup_source(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        hold: &mut crate::oauth::native_management::AppBackupExclusion<'_>,
+    ) -> Result<std::convert::Infallible> {
+        ensure!(
+            self.response.current.is_none(),
+            "native_backup_response_hold_live"
+        );
+        let ParticipantOwner::App(app) = &mut self.native else {
+            anyhow::bail!("native_backup_app_keeper_required");
+        };
+        app.backup_source(stage, hold)
+    }
+
+    /// Negative-only teardown, including failures before a request existed.
+    /// It cannot expose or restore a role, hold, writer or continuation.
+    pub(crate) fn refuse_backup_source(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        hold: &mut crate::oauth::native_management::AppBackupExclusion<'_>,
+    ) {
+        hold.refuse();
+        stage.refuse_serving();
+        self.refuse();
+    }
+
+    pub(crate) fn check_backup_source_attempt(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        hold: &mut crate::oauth::native_management::AppBackupExclusion<'_>,
+    ) -> Result<()> {
+        let ParticipantOwner::App(app) = &mut self.native else {
+            anyhow::bail!("native_backup_app_keeper_required");
+        };
+        app.check_backup_source_attempt(stage, hold)
+    }
+
     pub(crate) fn prepare_current(&mut self) -> Result<()> {
         match &mut self.native {
             ParticipantOwner::App(app) => app.prepare_current(),
@@ -1116,9 +1166,10 @@ mod response_tests {
 }
 
 #[cfg(test)]
-mod native_admission_tests {
+pub(crate) mod native_admission_tests {
     use crate::store::Runtime;
-    fn selected_profile_instance() -> anyhow::Result<crate::artifact::Instance> {
+    /// Shared complete configuration DATA only; constructs no native owner.
+    pub(crate) fn selected_profile_instance() -> anyhow::Result<crate::artifact::Instance> {
         use anyhow::Context;
         let mut instance = crate::oauth::clients::tests::security_instance("workspace", true)?;
         let control = instance.control.as_mut().context("fixture control")?;

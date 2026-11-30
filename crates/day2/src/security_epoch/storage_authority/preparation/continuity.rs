@@ -123,7 +123,61 @@ enum PhysicalAcquisitionState {
 }
 
 impl<'file, 'role> PendingPhysicalAcquisition<'file, 'role> {
+    /// Owed post through this actual retained stage, including partial failure.
+    /// No file/disposition precheck, stage getter or replacement owner is used.
+    pub(in crate::security_epoch::storage_authority) fn post_scheduled_backup_source(
+        &mut self,
+        source_post: &mut crate::security_epoch::bootstrap::ScheduledBackupSourcePostLoan<
+            '_,
+            '_,
+            '_,
+            '_,
+        >,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(phase) = &mut self.phase {
+                phase.inner.phase.post_scheduled_backup_source(source_post)
+            } else {
+                self.volume.post_scheduled_backup_source(source_post)
+            }
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            source_post.refuse();
+            self.refuse();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     /// Concrete preparation adapter, never an arbitrary callback/stage getter.
+    /// Fixed selection/requester/counter preparation through this root's
+    /// actual retained input stage. Shares the old counter-entry spend gate.
+    pub(in crate::security_epoch::storage_authority) fn prepare_scheduled_backup_source(
+        &mut self,
+        source: &mut crate::security_epoch::bootstrap::ScheduledBackupSourcePrepareLoan<'_, '_, '_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            spend_counter_entry(&mut self.counter_entry_spent)?;
+            ensure!(
+                self.state == PhysicalAcquisitionState::Fresh
+                    && self.inputs.is_some()
+                    && self.phase.is_none(),
+                "retained_counter_physical_preparation_spent"
+            );
+            self.volume.prepare_scheduled_backup_source(source)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) {
+            source.refuse();
+            self.refuse();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     pub(in crate::security_epoch::storage_authority) fn prepare_counter(
         &mut self,
         counter: &mut PendingCounterRequest<'_>,
@@ -236,6 +290,11 @@ impl<'file, 'role> PendingPhysicalAcquisition<'file, 'role> {
                 "retained_physical_acquisition_spent"
             );
             self.state = PhysicalAcquisitionState::Entered;
+            self.inputs
+                .as_ref()
+                .expect("actual retained physical inputs")
+                .disposition
+                .require_entry()?;
             self.inputs
                 .as_ref()
                 .expect("actual retained physical inputs")
@@ -386,13 +445,18 @@ struct FilePhaseDisposition<'file> {
 }
 
 impl<'file> FilePhaseDisposition<'file> {
-    fn begin(continuation: &'file mut bool) -> Result<Self> {
-        ensure!(*continuation, "retained_preparation_refused");
+    fn retain(continuation: &'file mut bool) -> Self {
+        let active = *continuation;
         *continuation = false;
-        Ok(Self {
+        Self {
             continuation,
-            active: true,
-        })
+            active,
+        }
+    }
+
+    fn require_entry(&self) -> Result<()> {
+        ensure!(self.active, "retained_preparation_refused");
+        Ok(())
     }
 
     fn check(&self) -> Result<()> {
@@ -412,6 +476,13 @@ impl<'file> FilePhaseDisposition<'file> {
         *self.continuation = true;
         Ok(())
     }
+}
+
+#[cfg(test)]
+fn checked_file_disposition(continuation: &mut bool) -> Result<FilePhaseDisposition<'_>> {
+    let captured = FilePhaseDisposition::retain(continuation);
+    captured.require_entry()?;
+    Ok(captured)
 }
 
 impl<'role> PreparedInitialFile<'role> {
@@ -525,8 +596,16 @@ impl PreparedFileContinuity {
     pub(in crate::security_epoch::storage_authority) fn begin_pending_initial_phase(
         &mut self,
     ) -> Result<PendingPreparedFilePhase<'_>> {
-        let disposition = FilePhaseDisposition::begin(&mut self.valid)?;
-        Ok(PendingPreparedFilePhase {
+        let captured = self.retain_pending_initial_phase();
+        captured.disposition.require_entry()?;
+        Ok(captured)
+    }
+
+    /// Actual external input custody only. No role, file I/O or positive
+    /// permission is obtained; false entry state remains permanently false.
+    fn retain_pending_initial_phase(&mut self) -> PendingPreparedFilePhase<'_> {
+        let disposition = FilePhaseDisposition::retain(&mut self.valid);
+        PendingPreparedFilePhase {
             volume: &mut self.volume,
             selection: &self.selection,
             directory: &self.directory,
@@ -537,7 +616,7 @@ impl PreparedFileContinuity {
             process: self.process,
             thread: self.thread,
             disposition,
-        })
+        }
     }
 
     /// Close the SAME original file before readiness I/O. The pending input
@@ -546,9 +625,17 @@ impl PreparedFileContinuity {
     pub(in crate::security_epoch::storage_authority) fn begin_pending_physical_phase(
         &mut self,
     ) -> Result<PendingPhysicalFilePhase<'_>> {
-        Ok(PendingPhysicalFilePhase {
-            inputs: self.begin_pending_initial_phase()?,
-        })
+        let captured = self.retain_pending_physical_phase();
+        captured.require_entry()?;
+        Ok(captured)
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn retain_pending_physical_phase(
+        &mut self,
+    ) -> PendingPhysicalFilePhase<'_> {
+        PendingPhysicalFilePhase {
+            inputs: self.retain_pending_initial_phase(),
+        }
     }
 
     /// Read-only continuity observation; it grants no peer, P3 or writer
@@ -559,6 +646,31 @@ impl PreparedFileContinuity {
 }
 
 impl<'file> PendingPhysicalFilePhase<'file> {
+    pub(in crate::security_epoch::storage_authority) fn post_owner_input(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.inputs.volume.post_retained_input_owner(stage)
+        }));
+        if !matches!(&posted, Ok(Ok(()))) {
+            self.refuse_entry();
+        }
+        match posted {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn refuse_entry(&mut self) {
+        self.inputs.disposition.refuse();
+        self.inputs.volume.refuse_retained_inputs();
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn require_entry(&self) -> Result<()> {
+        self.inputs.disposition.require_entry()
+    }
+
     pub(in crate::security_epoch::storage_authority) fn acquire<'role>(
         self,
         stage: EnrolledRoleStage<'role>,
@@ -929,7 +1041,7 @@ impl<'role> CurrentPhysicalFilePhase<'_, 'role> {
         Ok(pending)
     }
 
-    pub(in crate::security_epoch::storage_authority) fn check_scheduled_backup_root(
+    pub(in crate::security_epoch) fn check_scheduled_backup_root(
         &mut self,
         pending: &mut crate::security_epoch::storage_authority::PendingBackupRoot,
     ) -> Result<()> {
@@ -979,6 +1091,36 @@ impl<'role> CurrentPhysicalFilePhase<'_, 'role> {
         }
         requested?;
         checked
+    }
+
+    /// Inspect only the SAME admitted source-parent directory. Extra provider,
+    /// rollout or companion state is unsupported, never silently omitted.
+    pub(in crate::security_epoch) fn check_backup_archive_graph(
+        &mut self,
+        journal: &mut crate::security_epoch::storage_authority::PendingBackupRoot,
+        exclusion: &mut crate::security_epoch::storage_authority::PendingBackupOperationLock,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check()?;
+            self.inner.phase.check_backup_archive_graph(
+                self.inner.directory,
+                self.inner.anchor,
+                journal,
+                exclusion,
+            )
+        }));
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&checked, Ok(Ok(()))) {
+            self.refuse();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(())) => match checked {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result,
+            },
+        }
     }
 
     pub(in crate::security_epoch::storage_authority) fn check_admin_database(
@@ -1444,37 +1586,74 @@ mod phase_disposition_tests {
     use super::FilePhaseDisposition;
 
     #[test]
+    fn captured_false_entry_stays_false_through_checks_completion_and_recapture() {
+        let mut continuation = false;
+        {
+            let phase = FilePhaseDisposition::retain(&mut continuation);
+            assert!(!phase.active);
+            assert!(!*phase.continuation);
+            assert_eq!(
+                phase.require_entry().unwrap_err().to_string(),
+                "retained_preparation_refused"
+            );
+            assert!(phase.check().is_err());
+            assert!(phase.complete().is_err());
+        }
+        assert!(!continuation);
+        let phase = FilePhaseDisposition::retain(&mut continuation);
+        assert!(phase.require_entry().is_err());
+        assert!(phase.complete().is_err());
+        assert!(!continuation);
+    }
+
+    #[test]
+    fn capture_spends_true_entry_before_any_later_check_and_refusal_never_rearms_it() {
+        let mut continuation = true;
+        {
+            let mut phase = FilePhaseDisposition::retain(&mut continuation);
+            assert!(phase.active);
+            assert!(!*phase.continuation);
+            phase.require_entry().unwrap();
+            phase.check().unwrap();
+            phase.refuse();
+            assert!(phase.require_entry().is_err());
+            assert!(phase.complete().is_err());
+        }
+        assert!(!continuation);
+    }
+
+    #[test]
     fn abandoning_an_unsettled_phase_cannot_rearm_continuity() {
         let mut continuation = true;
         {
-            let phase = FilePhaseDisposition::begin(&mut continuation).unwrap();
+            let phase = super::checked_file_disposition(&mut continuation).unwrap();
             phase.check().unwrap();
         }
         assert!(!continuation);
-        assert!(FilePhaseDisposition::begin(&mut continuation).is_err());
+        assert!(super::checked_file_disposition(&mut continuation).is_err());
     }
 
     #[test]
     fn a_refused_phase_cannot_complete_or_start_another_phase() {
         let mut continuation = true;
-        let mut phase = FilePhaseDisposition::begin(&mut continuation).unwrap();
+        let mut phase = super::checked_file_disposition(&mut continuation).unwrap();
         phase.check().unwrap();
         phase.refuse();
         assert!(phase.check().is_err());
         assert!(phase.complete().is_err());
         assert!(!continuation);
-        assert!(FilePhaseDisposition::begin(&mut continuation).is_err());
+        assert!(super::checked_file_disposition(&mut continuation).is_err());
     }
 
     #[test]
     fn only_known_completion_restores_the_continuation_gate() {
         let mut continuation = true;
-        FilePhaseDisposition::begin(&mut continuation)
+        super::checked_file_disposition(&mut continuation)
             .unwrap()
             .complete()
             .unwrap();
         assert!(continuation);
-        let next = FilePhaseDisposition::begin(&mut continuation).unwrap();
+        let next = super::checked_file_disposition(&mut continuation).unwrap();
         next.check().unwrap();
         next.complete().unwrap();
         assert!(continuation);
@@ -1483,7 +1662,7 @@ mod phase_disposition_tests {
     #[test]
     fn a_previously_refused_file_stays_refused() {
         let mut continuation = false;
-        assert!(FilePhaseDisposition::begin(&mut continuation).is_err());
+        assert!(super::checked_file_disposition(&mut continuation).is_err());
         assert!(!continuation);
     }
 }
@@ -1569,18 +1748,103 @@ mod restore_native_retirement_tests {
     fn permanent_old_file_close_cannot_complete_or_reopen_continuation() {
         let mut continuation = true;
         {
-            let mut actual = super::FilePhaseDisposition::begin(&mut continuation).unwrap();
+            let mut actual = super::checked_file_disposition(&mut continuation).unwrap();
             actual.check().unwrap();
             actual.refuse();
             assert!(actual.check().is_err());
             assert!(actual.complete().is_err());
         }
         assert!(!continuation);
-        assert!(super::FilePhaseDisposition::begin(&mut continuation).is_err());
+        assert!(super::checked_file_disposition(&mut continuation).is_err());
     }
 }
 
 impl CurrentPhysicalFilePhase<'_, '_> {
+    pub(in crate::security_epoch::storage_authority) fn prepare_backup_operation_lock(
+        &mut self,
+        pending: &mut crate::security_epoch::storage_authority::native_volume::PendingBackupOperationLock,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check()?;
+            self.inner.phase.prepare_backup_operation_lock(
+                self.inner.directory,
+                self.inner.anchor,
+                pending,
+            )
+        }));
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&checked, Ok(Ok(()))) {
+            pending.refuse();
+            self.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, checked])
+        {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn check_backup_operation_lock(
+        &mut self,
+        pending: &mut crate::security_epoch::storage_authority::native_volume::PendingBackupOperationLock,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check()?;
+            self.inner.phase.check_backup_operation_lock(
+                self.inner.directory,
+                self.inner.anchor,
+                pending,
+            )
+        }));
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&checked, Ok(Ok(()))) {
+            pending.refuse();
+            self.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, checked])
+        {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch::storage_authority) fn post_backup_operation_lock(
+        &mut self,
+        pending: &mut crate::security_epoch::storage_authority::native_volume::PendingBackupOperationLock,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.inner.phase.post_backup_operation_lock(
+                self.inner.directory,
+                self.inner.anchor,
+                pending,
+            )
+        }));
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&checked, Ok(Ok(()))) {
+            pending.refuse();
+            self.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, checked])
+        {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    /// Owed post through this actual retained stage, including partial failure.
+    /// No file/disposition precheck, stage getter or replacement owner is used.
+    pub(in crate::security_epoch) fn post_scheduled_backup_source(
+        &mut self,
+        source_post: &mut crate::security_epoch::bootstrap::ScheduledBackupSourcePostLoan<
+            '_,
+            '_,
+            '_,
+            '_,
+        >,
+    ) -> Result<()> {
+        self.inner.phase.post_scheduled_backup_source(source_post)
+    }
+
     pub(in crate::security_epoch::storage_authority) fn post_counter(
         &mut self,
         counter: &mut PendingCounterRequest<'_>,

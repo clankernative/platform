@@ -10,6 +10,10 @@
 mod birth;
 #[cfg(target_os = "linux")]
 mod channel;
+mod scheduled_backup_action;
+pub(in crate::security_epoch) use scheduled_backup_action::{
+    RootAttemptActionPermit, ScheduledBackupRequesterLoan,
+};
 #[cfg(any(target_os = "linux", test))]
 mod executable_bytes;
 mod handshake;
@@ -44,6 +48,13 @@ pub(in crate::security_epoch) use protected_restore::{
 pub(crate) use protected_restore::{
     ProtectedRestoreReply, ProtectedRestoreRequest, ProtectedRestoreShell,
 };
+pub(in crate::security_epoch) use protocol::backup_handoff::SignedPendingData as ScheduledBackupPendingData;
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::security_epoch) use protocol::backup_handoff::decode_capture_data as decode_scheduled_backup_capture_data;
+#[cfg(target_os = "linux")]
+pub(in crate::security_epoch) use protocol::backup_handoff::encode_capture_data as encode_scheduled_backup_capture_data;
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::security_epoch) use protocol::backup_handoff::tests::pending_fixture_data as scheduled_backup_pending_fixture_data;
 #[cfg(target_os = "linux")]
 mod qualification;
 mod restore_peer_wire;
@@ -284,6 +295,7 @@ pub(crate) enum StoragePeerPurpose {
     BootstrapCreate,
     BootstrapComplete,
     CurrentServing,
+    ScheduledBackupSource,
 }
 
 pub(crate) use day2_capabilities::security_epoch::bootstrap::NativeRole;
@@ -339,3 +351,8 @@ pub(crate) fn qualify(role: &str) -> anyhow::Result<serde_json::Value> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(in crate::security_epoch) use scheduled_backup_action::{
+    linux_source_body, linux_source_body_mut,
+};

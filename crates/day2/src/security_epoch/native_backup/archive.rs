@@ -24,7 +24,14 @@ const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 const ARTIFACT_LIMIT: u64 = 256 * 1024 * 1024;
 const ENTRY_LIMIT: usize = 4096;
+mod container;
+mod container_reader;
 mod immutable;
+#[cfg(test)]
+pub(super) use immutable::resource_lifetime_fixture_data;
+pub(super) use immutable::{
+    ImageCopy as ArchiveImageCopy, ImageDescriptorAttempt, ImmutableArchiveImage,
+};
 
 #[cfg(all(test, target_os = "linux"))]
 pub(super) fn immutable_fixture_cuts(

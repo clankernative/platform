@@ -1895,8 +1895,9 @@ fn issuer_loop_keeps_the_same_closure(source: &str) -> anyhow::Result<bool> {
         }
         fn visit_expr_call(&mut self, call: &'a syn::ExprCall) {
             if matches!(&*call.func,syn::Expr::Path(path) if path.path.is_ident("serve"))
-                && call.args.len() == 6
+                && call.args.len() == 7
                 && matches!(&call.args[2],syn::Expr::Reference(r) if r.mutability.is_some() && matches!(&*r.expr,syn::Expr::Path(p) if p.path.is_ident("issuance")))
+                && matches!(&call.args[6],syn::Expr::Reference(r) if r.mutability.is_some() && matches!(&*r.expr,syn::Expr::Path(p) if p.path.is_ident("attempt")))
             {
                 self.forwarded += 1;
             }
@@ -1937,6 +1938,36 @@ fn actual_issuer_loop_does_not_reconstruct_closure_on_each_request() -> anyhow::
         assert!(!issuer_loop_keeps_the_same_closure(
             &file.to_token_stream().to_string()
         )?);
+    }
+    // The seventh argument is the actual enclosing resource root. Neither
+    // dropping it nor reconstructing a temporary can satisfy this same call.
+    #[derive(Default)]
+    struct Find(Vec<syn::ExprCall>);
+    impl<'ast> syn::visit::Visit<'ast> for Find {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if matches!(&*call.func, syn::Expr::Path(path) if path.path.is_ident("serve")) {
+                self.0.push(call.clone());
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+    }
+    let file = syn::parse_file(source)?;
+    let actual = file.to_token_stream().to_string();
+    let mut found = Find::default();
+    syn::visit::Visit::visit_file(&mut found, &file);
+    assert_eq!(found.0.len(), 1);
+    let call = &found.0[0];
+    let target = call.to_token_stream().to_string();
+    assert_eq!(actual.matches(&target).count(), 1);
+    for remove in [true, false] {
+        let mut changed = call.clone();
+        if remove {
+            changed.args.pop();
+        } else {
+            changed.args[6] = syn::parse_quote!(&mut IssuerConnectionAttempt::empty());
+        }
+        let changed = actual.replacen(&target, &changed.to_token_stream().to_string(), 1);
+        assert!(!issuer_loop_keeps_the_same_closure(&changed)?);
     }
     Ok(())
 }

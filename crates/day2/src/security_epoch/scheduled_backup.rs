@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub(in crate::security_epoch) mod journal;
 pub(in crate::security_epoch) mod requester;
-mod reservation;
+pub(in crate::security_epoch) mod reservation;
 
 const MAX_PAYLOAD: usize = 16_384;
 const SLOT_DOMAIN: &str = "day2-scheduled-backup-slot-v1";
@@ -132,6 +132,7 @@ struct Source {
 #[serde(deny_unknown_fields)]
 struct Transport {
     controller: Digest,
+    issuer: Digest,
     connection: Digest,
     requester_nonce: Digest,
     controller_nonce: Digest,

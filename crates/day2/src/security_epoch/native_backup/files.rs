@@ -61,20 +61,39 @@ pub(super) fn directory_at(parent: &File, name: &str) -> Result<File> {
     )?))
 }
 
-pub(super) fn parent_at(root: &File, path: &Path) -> Result<(File, String)> {
+pub(super) const MEMBER_COMPONENTS: usize = 8;
+pub(super) const MEMBER_NAME_BYTES: usize = 255;
+
+/// The same normalized member profile for disk custody and packed image DATA.
+/// No descriptor, filesystem access or authority is obtained by this check.
+pub(super) fn member_path_data(path: &Path) -> Result<()> {
     let parts: Vec<_> = path.components().collect();
-    ensure!(!parts.is_empty() && parts.len() <= 8, "backup_member_path");
+    ensure!(
+        !parts.is_empty() && parts.len() <= MEMBER_COMPONENTS,
+        "backup_member_path"
+    );
     let mut lexical = std::path::PathBuf::new();
     for part in &parts {
         let Component::Normal(part) = part else {
             anyhow::bail!("backup_member_path")
         };
+        let name = part.to_str().context("backup_member_utf8")?;
+        ensure!(
+            !name.is_empty() && name.len() <= MEMBER_NAME_BYTES && !name.contains(['\\', '\0']),
+            "backup_member_name"
+        );
         lexical.push(part);
     }
     ensure!(
         lexical.as_os_str() == path.as_os_str(),
         "backup_member_alias"
     );
+    Ok(())
+}
+
+pub(super) fn parent_at(root: &File, path: &Path) -> Result<(File, String)> {
+    member_path_data(path)?;
+    let parts: Vec<_> = path.components().collect();
     let mut directory = root.try_clone()?;
     let mut name = String::new();
     for (index, part) in parts.iter().enumerate() {
@@ -82,10 +101,6 @@ pub(super) fn parent_at(root: &File, path: &Path) -> Result<(File, String)> {
             anyhow::bail!("backup_member_path")
         };
         let part = part.to_str().context("backup_member_utf8")?;
-        ensure!(
-            !part.is_empty() && part.len() <= 255 && !part.contains(['\\', '\0']),
-            "backup_member_name"
-        );
         if index + 1 == parts.len() {
             name = part.to_owned();
         } else {

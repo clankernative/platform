@@ -1,7 +1,12 @@
 //! Online SQLite snapshots and restore into a new directory. Never copy a live
 //! main database file without its WAL, overwrite an instance, or resume commands.
 use anyhow::{Context, Result, bail, ensure};
-use day2::{artifact::Instance, authority_state, backup_archive::Manifest, store::Runtime};
+use day2::{
+    artifact::Instance,
+    authority_state,
+    backup_archive::{Manifest, has_security_selection, historical_projection},
+    store::Runtime,
+};
 use ring::digest::{Context as DigestContext, SHA256};
 use rusqlite::{
     Connection, ErrorCode, OpenFlags,
@@ -87,69 +92,6 @@ pub fn inspect(backup: &Path) -> Result<RestoreArchiveInspection> {
     // Keep the same complete graph, artifact, SQLite and historical-authority
     // validation as backup/restore; projection never accepts a supplied manifest.
     RestoreArchiveInspection::from_verified(&verify(backup)?)
-}
-
-fn has_security_selection(instance: &Instance, app: &str) -> bool {
-    instance.apps.get(app).is_some_and(|binding| {
-        !binding.credential_families.is_empty() || !binding.oauth_connections.is_empty()
-    }) || instance
-        .credential_runtime
-        .as_ref()
-        .is_some_and(|runtime| runtime.apps.keys().any(|name| name.as_str() == app))
-        || instance
-            .oauth_runtime
-            .as_ref()
-            .is_some_and(|runtime| runtime.apps.keys().any(|name| name.as_str() == app))
-        || instance.control.as_ref().is_some_and(|control| {
-            control
-                .security_epochs
-                .values()
-                .any(|store| store.scope.app.as_str() == app)
-        })
-}
-
-/// Historical catalogs keep immutable selector validation meaningful. No live
-/// epoch/key proof is stored in the backup, and restore does not admit these
-/// selectors as its current resource selection.
-fn historical_projection(
-    mut instance: Instance,
-    app: &str,
-    binding: day2::artifact::AppBinding,
-) -> Instance {
-    let security = has_security_selection(&instance, app);
-    instance.branding = None;
-    instance.apps = BTreeMap::from([(app.to_owned(), binding)]);
-    if !security {
-        instance.control = None;
-        instance.resources = None;
-        instance.security_shell = None;
-        instance.oauth_shell_transport = None;
-        instance.oauth_clients = None;
-        instance.oauth_runtime = None;
-        instance.credential_runtime = None;
-        return instance;
-    }
-    if let Some(control) = &mut instance.control {
-        // A backup preserves selector history, never an executable initial
-        // bootstrap intent for an existing or restored app database.
-        control.security_bootstraps.clear();
-        control.apps.retain(|name, _| name.as_str() == app);
-        control
-            .sources
-            .retain(|name, _| control.apps.values().any(|binding| binding.source == *name));
-        control
-            .security_epochs
-            .retain(|_, store| store.scope.app.as_str() == app);
-    }
-    instance.oauth_runtime = instance.oauth_runtime.take().map(|mut catalog| {
-        catalog.apps.retain(|name, _| name.as_str() == app);
-        catalog
-    });
-    instance.credential_runtime = instance.credential_runtime.take().and_then(|mut catalog| {
-        catalog.apps.retain(|name, _| name.as_str() == app);
-        (!catalog.apps.is_empty()).then_some(catalog)
-    });
-    instance
 }
 
 fn private_new(path: &Path) -> Result<()> {

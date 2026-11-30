@@ -44,6 +44,9 @@ enum HelloData {
 #[serde(deny_unknown_fields)]
 pub(in crate::security_epoch) struct SubmitOfferData {
     pub(in crate::security_epoch) controller: Digest,
+    // Whole SAME held issuer certificate, not a key/PID or a reply-selected
+    // generation. Untrusted comparison DATA until the real courier joins it.
+    pub(in crate::security_epoch) issuer: Digest,
     pub(in crate::security_epoch) job: Digest,
     pub(in crate::security_epoch) connection: Digest,
     pub(in crate::security_epoch) requester_nonce: Digest,
@@ -56,6 +59,7 @@ impl SubmitOfferData {
     /// cross-process socket-pair identity. Native callers retain the socket.
     pub(in crate::security_epoch) fn new_data(
         controller: Digest,
+        issuer: Digest,
         job: Digest,
         cookie: u64,
         nonces: (Digest, Digest),
@@ -65,10 +69,17 @@ impl SubmitOfferData {
             cookie != 0 && nonces.0 != nonces.1,
             "backup_offer_binding_shape"
         );
-        let connection =
-            Self::connection_data(cookie, &controller, &job, (&nonces.0, &nonces.1), &original)?;
+        let connection = Self::connection_data(
+            cookie,
+            &controller,
+            &issuer,
+            &job,
+            (&nonces.0, &nonces.1),
+            &original,
+        )?;
         Ok(Self {
             controller,
+            issuer,
             job,
             connection,
             requester_nonce: nonces.0,
@@ -80,6 +91,7 @@ impl SubmitOfferData {
     fn connection_data(
         cookie: u64,
         controller: &Digest,
+        issuer: &Digest,
         job: &Digest,
         nonces: (&Digest, &Digest),
         original: &Digest,
@@ -88,6 +100,7 @@ impl SubmitOfferData {
             "day2-scheduled-backup-accepted-endpoint-v1",
             cookie,
             controller,
+            issuer,
             job,
             nonces.0,
             nonces.1,
@@ -102,6 +115,7 @@ impl SubmitOfferData {
                     == Self::connection_data(
                         cookie,
                         &self.controller,
+                        &self.issuer,
                         &self.job,
                         (&self.requester_nonce, &self.controller_nonce),
                         &self.original
@@ -179,6 +193,7 @@ pub(in crate::security_epoch) fn complete_offer_intent_data(
     intent.requester.process = offer.job.clone();
     intent.transport = super::Transport {
         controller: offer.controller.clone(),
+        issuer: offer.issuer.clone(),
         connection: offer.connection.clone(),
         requester_nonce: offer.requester_nonce.clone(),
         controller_nonce: offer.controller_nonce.clone(),
@@ -197,6 +212,7 @@ pub(in crate::security_epoch) fn require_submit_offer_data(
         offer.requester_nonce != offer.controller_nonce
             && intent.requester.process == offer.job
             && intent.transport.controller == offer.controller
+            && intent.transport.issuer == offer.issuer
             && intent.transport.connection == offer.connection
             && intent.transport.requester_nonce == offer.requester_nonce
             && intent.transport.controller_nonce == offer.controller_nonce
@@ -204,6 +220,83 @@ pub(in crate::security_epoch) fn require_submit_offer_data(
         "backup_submit_offer_changed"
     );
     Ok(())
+}
+
+/// Compare the frozen full intent with the actual signer's SAME held issuer
+/// certificate. This is DATA comparison only, never a certificate/owner factory.
+pub(in crate::security_epoch) fn require_issuer_cohort_data(
+    intent: &[u8],
+    expected: &Digest,
+) -> Result<()> {
+    let intent = Intent::decode_data(intent)?;
+    ensure!(
+        &intent.transport.issuer == expected,
+        "backup_issuer_cohort_changed"
+    );
+    Ok(())
+}
+
+/// Frozen source-action comparison DATA. The accepting native factory must
+/// derive this from its SAME retained Submit/offer and saved request, never
+/// accept a digest chosen by the packet or use it as an owner constructor.
+/// The intent covers every target/source/epoch/destination and requester field;
+/// the stable slot and full offer additionally pin deduplication, both nonces,
+/// endpoint, process and the original before any source access.
+pub(in crate::security_epoch) fn source_action_data(
+    bytes: &[u8],
+    offer: &SubmitOfferData,
+) -> Result<Digest> {
+    require_submit_offer_data(bytes, offer)?;
+    let intent = Intent::decode_data(bytes)?;
+    Digest::of(&(
+        "day2-scheduled-backup-source-action-v1",
+        intent.commitment_data()?,
+        intent.slot.key_data()?,
+        offer,
+    ))
+}
+
+/// Complete public completion-cell binding DATA. The actual source must derive
+/// `image` from its held, fully verified immutable archive, and retain that
+/// archive, source, requester and original through signing and final settlement.
+/// This projection neither creates a page nor authenticates any native owner.
+pub(in crate::security_epoch) fn completion_binding_data(
+    bytes: &[u8],
+    image: &Digest,
+) -> Result<day2_completion_page::Binding> {
+    let intent = Intent::decode_data(bytes)?;
+    let destination = Digest::of(&(
+        "day2-scheduled-backup-completion-destination-v1",
+        &intent.destination,
+    ))?;
+    Ok(day2_completion_page::Binding {
+        controller: completion_digest_bytes_data(&intent.transport.controller)?,
+        requester: completion_digest_bytes_data(&intent.requester.process)?,
+        connection: completion_digest_bytes_data(&intent.transport.connection)?,
+        requester_nonce: completion_digest_bytes_data(&intent.transport.requester_nonce)?,
+        controller_nonce: completion_digest_bytes_data(&intent.transport.controller_nonce)?,
+        original: completion_digest_bytes_data(&intent.transport.original)?,
+        operation: completion_digest_bytes_data(&intent.operation)?,
+        intent: completion_digest_bytes_data(&intent.commitment_data()?)?,
+        image: completion_digest_bytes_data(image)?,
+        destination: completion_digest_bytes_data(&destination)?,
+    })
+}
+
+fn completion_digest_bytes_data(value: &Digest) -> Result<[u8; 32]> {
+    let text = value
+        .as_str()
+        .strip_prefix("sha256:")
+        .filter(|text| text.len() == 64)
+        .ok_or_else(|| anyhow::anyhow!("backup_completion_digest_data"))?;
+    let mut bytes = [0; 32];
+    for (slot, pair) in bytes.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
+        let pair = std::str::from_utf8(pair)
+            .map_err(|_| anyhow::anyhow!("backup_completion_digest_data"))?;
+        *slot = u8::from_str_radix(pair, 16)
+            .map_err(|_| anyhow::anyhow!("backup_completion_digest_data"))?;
+    }
+    Ok(bytes)
 }
 
 /// Closed wire DATA, not authenticated admission or an original constructor.
@@ -510,6 +603,30 @@ pub(in crate::security_epoch) fn validate_workload_data(
 ) -> Result<WorkloadData> {
     selected.validate_data()?;
     let intent = Intent::decode_data(intent_bytes)?;
+    let data = collect_workload_observation_data(selected, runtime_subject, responses)?;
+    require_workload_intent(selected, &intent, &data)?;
+    Ok(data)
+}
+
+/// Source-free observation DATA for the fixed pre-observation purpose. This
+/// shares every actual workload comparison with full-intent validation, but
+/// cannot attest CREATE, authorize disclosure, or construct a native owner.
+/// The retained native caller must join the SAME winning workload and slot to
+/// the later full intent, rather than fabricate an Intent to call this helper.
+pub(in crate::security_epoch) fn validate_workload_observation_data(
+    selected: &RequesterPolicy,
+    runtime_subject: &ReviewedSubject,
+    responses: WorkloadResponses<'_>,
+) -> Result<WorkloadData> {
+    selected.validate_data()?;
+    collect_workload_observation_data(selected, runtime_subject, responses)
+}
+
+fn collect_workload_observation_data(
+    selected: &RequesterPolicy,
+    runtime_subject: &ReviewedSubject,
+    responses: WorkloadResponses<'_>,
+) -> Result<WorkloadData> {
     let namespace = decode(responses.namespace)?;
     object(&namespace, "v1", "Namespace", &selected.namespace)?;
     let account = decode(responses.service_account)?;
@@ -706,7 +823,6 @@ pub(in crate::security_epoch) fn validate_workload_data(
         restart_count,
         admission_generation: selected.admission_generation_data()?,
     };
-    require_workload_intent(selected, &intent, &data)?;
     Ok(data)
 }
 
@@ -1080,4 +1196,23 @@ fn dns_label(value: &str) -> bool {
 
 fn dns_name(value: &str) -> bool {
     value.len() <= 253 && value.split('.').all(dns_label)
+}
+
+/// Comparison DATA only. The native caller must derive epoch/artifact from its
+/// SAME checked active snapshot; this function cannot manufacture that owner.
+pub(in crate::security_epoch) fn require_source_selection_data(
+    frozen_intent: &[u8],
+    selected: &day2_capabilities::security_epoch::EpochStore,
+    epoch: day2_capabilities::security_epoch::SecurityEpoch,
+    artifact: &Digest,
+) -> Result<()> {
+    let intent = Intent::decode_data(frozen_intent)?;
+    intent.require_selection_data(selected)?;
+    ensure!(
+        intent.source.authority == selected.authority_key()?
+            && intent.source.epoch == epoch
+            && intent.source.artifact == *artifact,
+        "backup_request_source_selection_changed"
+    );
+    Ok(())
 }

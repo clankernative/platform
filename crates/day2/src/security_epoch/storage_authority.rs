@@ -18,6 +18,10 @@ use std::{collections::BTreeMap, fs::File, marker::PhantomData, rc::Rc, thread::
 mod initial;
 #[cfg(test)]
 pub(super) use initial::request_binding_fixture;
+pub(in crate::security_epoch) use initial::{
+    AppBackupPhysical, ControllerBackupPhysical, PendingControllerStorageAcquisition,
+    PendingControllerStoragePhase,
+};
 mod native_volume;
 pub(crate) use initial::{
     AppInitialStorageContinuity, CurrentAppStorageBootstrapPhase, CurrentAppStoragePhase,
@@ -28,7 +32,7 @@ pub(crate) use native_volume::AuthenticationStoreFiles;
 pub(in crate::security_epoch) use native_volume::HistoricalKeyAvailability;
 pub(crate) use native_volume::NativeApprovalSource;
 use native_volume::NativeVolumeObservation;
-pub(in crate::security_epoch) use native_volume::PendingBackupRoot;
+pub(in crate::security_epoch) use native_volume::{PendingBackupOperationLock, PendingBackupRoot};
 pub(in crate::security_epoch) use native_volume::{
     RestoreCreatorRoot, restore_staging_root_path_data,
 };
