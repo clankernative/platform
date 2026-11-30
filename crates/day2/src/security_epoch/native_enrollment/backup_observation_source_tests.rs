@@ -154,14 +154,14 @@ fn socket_resource_contract(socket: &str, directory: &str, birth: &str) -> bool 
     })
         && socket.matches(&fragment("finish_checked(requested, checked)")).count() == 2
         && socket.matches(&fragment("stage.storage()?.scheduled_backup_root_selection()?;")).count() == 3
-        // Listener/accept keep their two original wrappers. Submit now has
-        // independently caught posts and a separate checked-whole refusal;
-        // the Offer boundary is unchanged. Bind their actual new sites below.
-        && socket.matches(&fragment("stage.refuse_serving(); original.refuse();")).count() == 5
+        // Two listener/accept refusals, three spent phase gates, and the
+        // send-post and whole-post refusals. The checked-whole return now
+        // refuses its own Pending; the saved action refuses stage/original.
+        && socket.matches(&fragment("stage.refuse_serving(); original.refuse();")).count() == 7
         && socket.matches(&fragment("let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) })); ")).count() == 2
         && socket.contains(&fragment("let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));"))
         && socket.contains(&fragment("let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([ original_post, resource_post, hello_post, sender_post, whole_post, stage_post, ]);"))
-        && socket.contains(&fragment("if ready.is_err() { pending.refuse(); stage.refuse_serving(); original.refuse(); }"))
+        && socket.contains(&fragment("if ready.is_err() { self.refuse(); }"))
         && !["remove_file", "unlink", "receive_issuer", "ProtectedRestoreAdmission", "SignedStage"].iter().any(|forbidden| socket.contains(forbidden))
         && !socket.contains(&fragment("NativeAcquisition::begin"))
         && [
@@ -3033,6 +3033,17 @@ fn actual_outer_backup_action_drop_refuses_real_shared_inputs_and_exposes_no_fin
                 "check_retained".to_owned(),
                 "refuse".to_owned(),
                 "require_entry".to_owned(),
+            ],
+        ),
+        (
+            "ScheduledBackupOfferLoan < '_ >".to_owned(),
+            vec![
+                "check_storage".to_owned(),
+                "identity_data".to_owned(),
+                "post_actor".to_owned(),
+                "prepare_data".to_owned(),
+                "refuse".to_owned(),
+                "retain_data".to_owned(),
             ],
         ),
         (
