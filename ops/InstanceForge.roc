@@ -22,7 +22,8 @@ InstanceForge :: [].{
 	}
 
 	## As the forge bot: check the token's identity, then reconcile each step in order, stopping at the first that fails.
-	## Bool.True when every step reconciled; otherwise no root runs.
+	## A failed app repository is recorded against that app and its step goes on: only that app's roots then stop.
+	## Bool.True when the forge reconciled, apart from such app failures; otherwise no root runs.
 	apply! : (Str => Try(Str, Str)) => Try(Bool, Str)
 	apply! = |host!| {
 		_ = Capability.call!("instance-forge-prepare", "{}", host!)?

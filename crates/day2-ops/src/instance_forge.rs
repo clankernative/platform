@@ -691,9 +691,11 @@ pub struct Item {
     /// The repository it is about.
     pub target: String,
     /// A plan's `unchanged`, `create`, `change`, `unreadable` or `refused`; an
-    /// apply's `unchanged`, `created`, `changed` or `refused`; `failed` when
-    /// this repository's step failed and `skipped` after it did; `unrendered`
-    /// for app CI's workflow and registration without forge.oidc.
+    /// apply's `unchanged`, `created`, `changed` or `refused`, never
+    /// `unreadable`; `failed` when this repository's step failed and `skipped`
+    /// after it did; `unrendered` for app CI's workflow and registration without
+    /// forge.oidc. A plan never reports a repository as `create`: it cannot tell
+    /// a missing one from one it cannot see.
     pub outcome: &'static str,
     /// The platform-owned fields that differ (`change`, `refused`) or changed.
     pub fields: Vec<String>,
@@ -720,13 +722,13 @@ pub struct Failure {
     pub error: String,
 }
 
-/// What a step saw of one desired repository.
+/// The workflow file on `main`, as a step read it.
 #[derive(Clone, Debug, PartialEq)]
-enum Seen<T> {
-    Present(T),
-    /// A plan's missing rule or membership, or an apply's: apply creates it.
+enum File {
+    /// Its blob SHA and bytes.
+    Present(String, Vec<u8>),
     Missing,
-    /// Not readable with this token, or its read failed.
+    /// Not readable with a plan's token.
     Unread,
 }
 
@@ -755,8 +757,11 @@ pub struct Session {
     /// App repositories whose own step failed: only their apps' roots stop.
     failed: BTreeSet<String>,
     identity: Option<String>,
-    repositories: BTreeMap<String, Seen<Repository>>,
-    team: Seen<u64>,
+    /// Each repository the repositories step saw and kept, or None when a plan
+    /// could not read it or it was refused: later steps read nothing more of it.
+    repositories: BTreeMap<String, Option<Repository>>,
+    /// The team's ID, or None when a plan could not read it.
+    team: Option<u64>,
     items: Vec<Item>,
     workflow: Option<WorkflowReport>,
     diff: Vec<String>,
@@ -790,7 +795,7 @@ impl Session {
             failed: BTreeSet::new(),
             identity: None,
             repositories: BTreeMap::new(),
-            team: Seen::Unread,
+            team: None,
             items: Vec::new(),
             workflow: None,
             diff: Vec::new(),
@@ -871,7 +876,15 @@ impl Session {
             "team" => self.team(),
             "workflow" => self.workflow(),
             _ => self.registration(),
-        };
+        }
+        .and_then(|()| {
+            // An apply reads everything it reconciles: it never reports a subject it could not read.
+            if self.applies() && self.items.iter().any(|item| item.outcome == "unreadable") {
+                Err(Hard::code("forge_apply_unreadable"))
+            } else {
+                Ok(())
+            }
+        });
         Ok(match ran {
             Ok(()) => json!({"ok": true}),
             Err(error) => {
@@ -996,6 +1009,8 @@ impl Session {
             }
             401 if self.applies() => Err(Hard::code("forge_token_refused")),
             401 => Err(Hard::code("forge_read_token_refused")),
+            // The bot owns the org, so a 403 is a token without the scopes apply needs.
+            403 if self.applies() => Err(Hard::code("forge_token_scope")),
             408 | 429 | 500.. => Err(Hard::code("forge_temporarily_unavailable")),
             status => Ok(Got::Status(status)),
         }
@@ -1063,7 +1078,7 @@ impl Session {
                 })
             }
             (Method::Put, ["teams", team, "repos", owner, name]) if *owner == org => {
-                self.team == Seen::Present(team.parse().unwrap_or(0))
+                self.team == Some(team.parse().unwrap_or(0))
                     && declared(name).is_some()
                     && body.is_none()
             }
@@ -1161,7 +1176,6 @@ impl Session {
             Got::Body(body) => {
                 day2::json::decode(&body).map_err(|_| anyhow::anyhow!("forge_user_invalid"))?
             }
-            Got::Status(403) => bail!("forge_token_refused"),
             Got::Status(status) => bail!("forge_user_http_{status}"),
         };
         ensure!(
@@ -1178,17 +1192,16 @@ impl Session {
     /// repository that differs otherwise is refused and left for an operator.
     fn repository(&mut self, repository: &str) -> Reconciled {
         if !self.readable() {
-            self.repositories
-                .insert(repository.to_owned(), Seen::Unread);
+            self.repositories.insert(repository.to_owned(), None);
             return Ok(("unreadable", Vec::new()));
         }
         let found = match self.get(&format!("/repos/{repository}"))? {
             Got::Body(body) => Some(self.checked_repository(repository, &body)?),
             Got::Status(404) if self.applies() => None,
-            // A 404 is a missing repository or a private one the read token cannot see.
+            // A plan's 404 is a missing repository or a private one the read token cannot see; an apply's 403 is
+            // already a refused scope.
             Got::Status(403 | 404) => {
-                self.repositories
-                    .insert(repository.to_owned(), Seen::Unread);
+                self.repositories.insert(repository.to_owned(), None);
                 return Ok(("unreadable", Vec::new()));
             }
             Got::Status(301..=308) => bail!("forge_repository_moved"),
@@ -1214,7 +1227,7 @@ impl Session {
             );
             let created = self.actions(repository, created)?;
             self.repositories
-                .insert(repository.to_owned(), Seen::Present(created));
+                .insert(repository.to_owned(), Some(created));
             return Ok(("created", Vec::new()));
         };
         let mut wrong = Vec::new();
@@ -1230,8 +1243,7 @@ impl Session {
             }
         }
         if !wrong.is_empty() {
-            self.repositories
-                .insert(repository.to_owned(), Seen::Unread);
+            self.repositories.insert(repository.to_owned(), None);
             self.item("repository", repository, "refused", wrong);
             bail!("forge_repository_refused");
         }
@@ -1244,7 +1256,7 @@ impl Session {
             (found, "change", vec!["has_actions".to_owned()])
         };
         self.repositories
-            .insert(repository.to_owned(), Seen::Present(repository_seen));
+            .insert(repository.to_owned(), Some(repository_seen));
         Ok((outcome, fields))
     }
 
@@ -1294,10 +1306,8 @@ impl Session {
     /// missing rule and normalizes every platform-owned field of a drifted one.
     /// Any other rule is refused, never deleted or reordered.
     fn protection(&mut self, repository: &str) -> Reconciled {
-        match self.repositories.get(repository).cloned() {
-            Some(Seen::Present(_)) => {}
-            Some(Seen::Missing) => return Ok(("create", Vec::new())),
-            _ => return Ok(("unreadable", Vec::new())),
+        if !matches!(self.repositories.get(repository), Some(Some(_))) {
+            return Ok(("unreadable", Vec::new()));
         }
         let canonical = self.request.rule(repository);
         let Some(rules) = self.rules(repository)? else {
@@ -1372,16 +1382,16 @@ impl Session {
                         .filter(|found| found.name == team)
                         .collect();
                     match matching.as_slice() {
-                        [found] if found.id > 0 => Seen::Present(found.id),
+                        [found] if found.id > 0 => Some(found.id),
                         [] if teams.data.len() < TEAM_PAGE => bail!("forge_team_missing"),
                         _ => bail!("forge_teams_ambiguous"),
                     }
                 }
-                Got::Status(403 | 404) if !self.applies() => Seen::Unread,
+                Got::Status(403 | 404) if !self.applies() => None,
                 Got::Status(status) => bail!("forge_teams_http_{status}"),
             }
         } else {
-            Seen::Unread
+            None
         };
         self.team = found;
         self.each("team", "team", Self::membership)
@@ -1389,13 +1399,11 @@ impl Session {
 
     /// One repository's membership in the team.
     fn membership(&mut self, repository: &str) -> Reconciled {
-        let Seen::Present(id) = self.team else {
+        let Some(id) = self.team else {
             return Ok(("unreadable", Vec::new()));
         };
-        match self.repositories.get(repository).cloned() {
-            Some(Seen::Present(_)) => {}
-            Some(Seen::Missing) => return Ok(("create", Vec::new())),
-            _ => return Ok(("unreadable", Vec::new())),
+        if !matches!(self.repositories.get(repository), Some(Some(_))) {
+            return Ok(("unreadable", Vec::new()));
         }
         let name = repository.rsplit('/').next().unwrap_or_default().to_owned();
         let path = format!("/teams/{id}/repos/{}/{name}", self.request.org);
@@ -1452,16 +1460,11 @@ impl Session {
             rendered: digest.clone(),
             current: None,
         });
-        if self.applies() && self.reviewed.as_deref() != Some(digest.as_str()) {
-            self.item("workflow", &ci, "failed", Vec::new());
-            bail!("forge_workflow_unreviewed");
-        }
-        let current = match self.repositories.get(&ci).cloned() {
-            Some(Seen::Present(_)) => self.current_file(&ci, &workflow.path)?,
-            Some(Seen::Missing) => Seen::Missing,
-            _ => Seen::Unread,
+        let current = match self.repositories.get(&ci) {
+            Some(Some(_)) => self.current_file(&ci, &workflow.path)?,
+            _ => File::Unread,
         };
-        if let Seen::Present((_, bytes)) = &current {
+        if let File::Present(_, bytes) = &current {
             if let Some(report) = self.workflow.as_mut() {
                 report.current = Some(day2::digest(bytes));
             }
@@ -1470,19 +1473,24 @@ impl Session {
             }
         }
         let (outcome, sha) = match current {
-            Seen::Unread => {
+            File::Unread => {
                 self.item("workflow", &ci, "unreadable", Vec::new());
                 return Ok(());
             }
-            Seen::Present((_, bytes)) if bytes.as_slice() == rendered => {
+            File::Present(_, bytes) if bytes.as_slice() == rendered => {
                 self.item("workflow", &ci, "unchanged", Vec::new());
                 return Ok(());
             }
-            Seen::Present((sha, _)) => (self.outcome("change", "changed"), Some(sha)),
-            Seen::Missing => (self.outcome("create", "created"), None),
+            File::Present(sha, _) => (self.outcome("change", "changed"), Some(sha)),
+            File::Missing => (self.outcome("create", "created"), None),
         };
         let mut commit = None;
         if self.applies() {
+            // Only the file the reviewed plan rendered is ever committed.
+            if self.reviewed.as_deref() != Some(digest.as_str()) {
+                self.item("workflow", &ci, "failed", Vec::new());
+                bail!("forge_workflow_unreviewed");
+            }
             let path = format!("/repos/{ci}/contents/{}", workflow.path);
             let mut body = json!({
                 "content": base64(rendered),
@@ -1512,7 +1520,7 @@ impl Session {
             );
             // The commit is on main only if the file now reads back as rendered.
             match self.current_file(&ci, &workflow.path)? {
-                Seen::Present((_, bytes)) if bytes.as_slice() == rendered => {}
+                File::Present(_, bytes) if bytes.as_slice() == rendered => {}
                 _ => bail!("forge_workflow_not_committed"),
             }
             commit = Some(reply.commit.sha);
@@ -1528,16 +1536,16 @@ impl Session {
     }
 
     /// The workflow file on main: its blob SHA and bytes, Missing when absent.
-    fn current_file(&mut self, ci: &str, path: &str) -> Result<Seen<(String, Vec<u8>)>> {
+    fn current_file(&mut self, ci: &str, path: &str) -> Result<File> {
         if !self.readable() {
-            return Ok(Seen::Unread);
+            return Ok(File::Unread);
         }
         let contents: Contents =
             match self.get(&format!("/repos/{ci}/contents/{path}?ref={BRANCH}"))? {
                 Got::Body(body) => day2::json::decode(&body)
                     .map_err(|_| anyhow::anyhow!("forge_contents_invalid"))?,
-                Got::Status(404) => return Ok(Seen::Missing),
-                Got::Status(403) if !self.applies() => return Ok(Seen::Unread),
+                Got::Status(404) => return Ok(File::Missing),
+                Got::Status(403) => return Ok(File::Unread),
                 Got::Status(status) => bail!("forge_contents_http_{status}"),
             };
         ensure!(
@@ -1550,7 +1558,7 @@ impl Session {
         let bytes = unbase64(contents.content.as_deref().unwrap_or_default())
             .map_err(|_| anyhow::anyhow!("forge_contents_invalid"))?;
         ensure!(bytes.len() <= WORKFLOW_LIMIT, "forge_contents_too_large");
-        Ok(Seen::Present((contents.sha, bytes)))
+        Ok(File::Present(contents.sha, bytes))
     }
 
     /// `<org>/day2-ci` is a registered scoped-workflow source and its workflow is

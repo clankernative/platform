@@ -359,7 +359,6 @@ forge_outcome = |item, team| {
 		(_, "skipped") => "not reconciled: an earlier step failed for this repository"
 		("repository", "refused") => "refused: ${fields} differ; an operator fixes it, never apply"
 		("protection", "refused") => "refused: another protection rule than main exists; an operator removes it"
-		("repository", "create") => "missing; apply creates it private, on main, with Actions"
 		("repository", "created") => "created private, with one initial commit on main, with Actions"
 		("protection", "create") => "no main rule; apply creates the canonical rule"
 		("protection", "created") => "created the canonical main rule"
@@ -1806,7 +1805,7 @@ planned_receipt =
 	\\{"format":3,"mode":"plan","ok":false,"commit":"c","stacks_tree":"t","checkout":"/p","instance":"/i",
 	\\"instance_commit":"","instance_clean":false,"engine":{"version":"1.12.3","digest":"sha256:e"},
 	\\"forge":{"mode":"plan","ok":true,"token":"read","identity":null,"failures":[],"items":[
-	\\{"kind":"repository","target":"tools/go","outcome":"create","fields":[],"commit":null},
+	\\{"kind":"repository","target":"tools/go","outcome":"change","fields":["has_actions"],"commit":null},
 	\\{"kind":"protection","target":"tools/day2-ci","outcome":"unreadable","fields":[],"commit":null},
 	\\{"kind":"workflow","target":"tools/day2-ci","outcome":"change","fields":[],"commit":null}],
 	\\"workflow":{"path":".gitea/scoped_workflows/verification.yml","rendered":"sha256:r","current":"sha256:c",
@@ -1869,8 +1868,8 @@ applied_receipt =
 		.replace_first("\"mode\":\"plan\"", "\"mode\":\"apply\"")
 		.replace_first("\"status\":\"failed_plan\"", "\"status\":\"refused_destroy\"")
 
-# The plan's text reports the forge read-only: a repository apply creates, a rule the read token cannot read, and the
-# workflow file's diff.
+# The plan's text reports the forge read-only: a repository setting apply changes, a rule the read token cannot read,
+# and the workflow file's diff.
 expect match (
 	Cli.parse(["instance", "plan", "d", "p", "o"]),
 	InstanceSpec.from_json(planned_spec),
@@ -1881,7 +1880,7 @@ expect match (
 		body = Output.new(Output.Outcome.Ran(request, path, spec, receipt)).body()
 		body.contains("FORGE  /  tools on https://git.example.com, read-only, with the read token")
 			and body.contains("repository tools/go")
-				and body.contains("missing; apply creates it private, on main, with Actions")
+				and body.contains("differs (has_actions); apply normalizes it")
 					and body.contains("missing or not readable with the plan's token; instance apply reconciles it")
 						and body.contains("workflow diff in /o/forge-workflow.diff")
 	}

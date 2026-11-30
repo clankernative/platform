@@ -240,9 +240,10 @@ against the roots it renders, and reconciled by
    the plan or apply. Apply commits it through the contents API when it
    differs, as the bot, with the fixed message `Render app CI's workflow from
    day2.json`, straight to `main`: there is no pull request. Apply commits
-   only the file the reviewed plan rendered: its rendered digest must equal
-   the reviewed receipt's `forge.workflow.rendered`
-   (`forge_workflow_unreviewed`). If the CLI could not read the workflow's
+   only the file the reviewed plan rendered: right before a commit, its
+   rendered digest must equal the reviewed receipt's
+   `forge.workflow.rendered` (`forge_workflow_unreviewed`). An apply with
+   nothing to commit needs no such match. If the CLI could not read the workflow's
    inputs, this step fails (`forge_workflow_unrendered`) and the CLI's reason
    is written to `forge-workflow.error` beside the receipt.
 6. **registration**: with `forge.oidc`, `<org>/day2-ci` is a registered
@@ -274,6 +275,12 @@ the other steps still run.
     access its bootstrap already grants for the DNS token. The plan identity
     must never: never add `day2-forge-token` to the instance CI integration's
     `plan_secret_ids`. A plan never reads it.
+  - The token needs exactly the scopes `read:user` (the identity step),
+    `write:repository` (repositories, rules, contents) and
+    `write:organization` (the team and the registration). The bot owns the
+    org, so an apply treats a 403 on any forge read as a token without them
+    (`forge_token_scope`) and stops. An apply never reports a subject as
+    `unreadable` (`forge_apply_unreadable`).
 - **Failures.** A failure of one app's repository (its repository, its rule
   or its team access is refused or fails) is that app's alone: its later
   forge steps are `skipped`, the other repositories reconcile, and only that
@@ -283,6 +290,18 @@ the other steps still run.
   any read the forge did not answer, stops the apply: no root runs, every
   root is `skipped`, and the apply exits 6. Either way the receipt is not
   `ok`.
+- **A new app** takes two runs. Its plan cannot read the repository that does
+  not exist yet, so its `app-edge` (and, on a fresh instance, `project`, for a
+  missing `<org>/day2-ci`) is `failed_forge`. Apply accepts that reviewed plan:
+  its forge step creates the repository, with its rule and team access, and
+  the other roots apply as reviewed. The edge has no reviewed changes, so it
+  is `refused_unreviewed` (exit 6) and its `day2-app` root is `skipped`. The
+  next plan reads the repository, and the next apply applies the edge; the
+  app's `day2-app` root applies once the app has a release selection. In
+  instance CI that next run is the apply workflow's next run on `main`: the
+  next push there, or a `workflow_dispatch` of it right after the first. A
+  fresh instance's `project` root is a shared root, so its refusal stops the
+  roots after it until that next run.
 - **Apply** never deletes, renames, transfers, archives or reorders anything.
   Beyond the workflow's digest it is not bound to the reviewed plan: the rest
   of the desired state is the committed `day2.json`'s (apply already requires
@@ -563,6 +582,9 @@ applies them as reviewed. Only operators apply by hand; app owners never do.
   roots before it. A root whose plan depends on what an earlier root just
   applied, such as tenancy right after the cluster is created, differs from the
   reviewed plan and is refused; plan, review and apply again for the next step.
+  The same holds for a root whose repository the forge step just created, such
+  as a [new app](#forge)'s edge: the reviewed plan recorded it as
+  `failed_forge`, which an apply accepts, and it applies on the next run.
 - **Committed.** The instance must be a clean git checkout whose `day2.json` and
   every committed input equal their bytes at `HEAD`.
 - **day2-app roots,** after their release: init, plan, show and apply as every

@@ -1173,7 +1173,13 @@ fn reviewed_changes(
                 reviewed.releases.insert(label.clone(), None);
             }
             Some("failed_inputs" | "failed_release") if day2_app => {}
-            Some("failed_credentials" | "failed_init" | "failed_plan" | "failed_show") => {}
+            // A root whose repository the plan could not read, such as a new app's edge before the forge step
+            // creates its repository, is reviewed as unplanned: the apply's forge step still runs, and the root is
+            // refused unless it has nothing to change, until the next plan reads the repository.
+            Some(
+                "failed_credentials" | "failed_forge" | "failed_init" | "failed_plan"
+                | "failed_show",
+            ) => {}
             _ => bail!("the reviewed receipt has an unknown status for {label}"),
         }
     }
@@ -4686,6 +4692,121 @@ mod tests {
         );
         assert!(session.forge_prepare(effects()).is_err());
         assert_eq!(session.receipt().unwrap()["forge"], Value::Null);
+    }
+
+    #[test]
+    fn a_new_app_s_repository_is_created_and_its_edge_applies_on_the_next_plan() {
+        let scratch = tempfile::tempdir().unwrap();
+        let request = ci_request(Mode::Apply);
+        let labels = |prefix: &str| -> BTreeMap<String, String> {
+            request
+                .roots
+                .iter()
+                .map(|root| {
+                    (
+                        root.label.clone(),
+                        format!("sha256:{prefix}-{}", root.label),
+                    )
+                })
+                .collect()
+        };
+        let (inputs, rendered) = (labels("i"), labels("v"));
+        // The reviewed plan could not read links' repository, which does not exist yet: its edge failed_forge, and
+        // its app has no release.
+        let status = |label: &str| match label {
+            "app-edge/links" => "failed_forge",
+            "day2-app/links" => "unreleased",
+            _ => "changes",
+        };
+        let receipt = json!({"format": RECEIPT_FORMAT, "mode": "plan", "ok": false, "commit": request.commit,
+            "stacks_tree": "tree", "roots": request.roots.iter().map(|root| json!({
+                "label": root.label,
+                "backend": {"bucket": root.bucket, "prefix": root.prefix},
+                "inputs": {"path": root.inputs, "digest": inputs[&root.label]},
+                "variables": rendered[&root.label],
+                "status": status(&root.label),
+                "review": format!("sha256:r-{}", root.label),
+            })).collect::<Vec<_>>()});
+        fs::write(
+            scratch.path().join("receipt.json"),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        // The apply accepts that plan: the edge simply has no reviewed changes.
+        let reviewed =
+            reviewed_changes(scratch.path(), &request, "tree", &inputs, &rendered).unwrap();
+        assert!(!reviewed.changes.contains_key("app-edge/links"));
+        assert_eq!(reviewed.changes["project"], "sha256:r-project");
+        // Its forge step creates the repository, with its rule and team access, and reconciles.
+        let (forge, written) = crate::instance_forge::tests::applied_without(
+            request.forge.clone().unwrap(),
+            "tools/links",
+        );
+        assert_eq!(
+            written,
+            [
+                "/orgs/tools/repos",
+                "/repos/tools/links",
+                "/repos/tools/links/branch_protections",
+                "/teams/106/repos/tools/links",
+            ]
+        );
+        assert!(forge.reconciled() && forge.ok() && forge.failed_apps().is_empty());
+        // The shared roots apply as reviewed; the edge, which the reviewed plan could not plan, is refused until the
+        // next plan reads the repository, and its day2-app root waits for it.
+        let change = [json!({"address": "google_storage_bucket.ci", "actions": ["create"]})];
+        assert_eq!(
+            apply_gate(
+                Mode::Apply,
+                &change,
+                &[],
+                "sha256:r-project",
+                reviewed.changes.get("project")
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            apply_gate(
+                Mode::Apply,
+                &change,
+                &[],
+                "sha256:r-edge",
+                reviewed.changes.get("app-edge/links")
+            )
+            .unwrap_err()
+            .0,
+            Failure::Unreviewed
+        );
+        let (candidate, manifest) = crate::instance_candidate::tests::selected_candidate();
+        let (_scratch, mut session) = staged(request, selection(&candidate), &manifest, &[]);
+        session.forge = Some(forge);
+        session.fail_forge_apps().unwrap();
+        assert!(session.app_ci_failed.is_empty());
+        for label in ["project", "cluster", "tenancy"] {
+            let progress = session.progress.get_mut(label).unwrap();
+            progress.done = [Stage::Init, Stage::Plan, Stage::Show, Stage::Apply].into();
+            progress.changes = change.to_vec();
+        }
+        session.progress.get_mut("app-edge/links").unwrap().failed = Some(Failure::Unreviewed);
+        let receipt = session.receipt().unwrap();
+        let statuses: Vec<&str> = receipt["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|root| root["status"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                "applied",
+                "applied",
+                "applied",
+                "refused_unreviewed",
+                "skipped"
+            ]
+        );
+        assert_eq!(receipt["forge"]["ok"], true);
+        assert_eq!(receipt["ok"], false);
     }
 
     #[test]

@@ -76,6 +76,8 @@ struct World {
     actions_by_default: bool,
     /// The user each token belongs to.
     users: BTreeMap<String, String>,
+    /// Tokens without repository or organization scope: every read but `/user` is a 403.
+    scopeless: BTreeSet<String>,
     /// Write paths the forge answers with 422.
     unprocessable: BTreeSet<String>,
     gets: Vec<String>,
@@ -151,26 +153,35 @@ impl World {
 
     /// A forge already exactly in the desired state, every repository readable.
     fn reconciled() -> Self {
+        Self::reconciled_for(&request())
+    }
+
+    /// A forge already exactly in `desired`'s state, every repository readable.
+    fn reconciled_for(desired: &Request) -> Self {
         let mut world = Self::new();
-        let desired = request();
         for (index, full) in desired.repositories().into_iter().enumerate() {
             let mut repo = Repo::new(200 + index as u64);
-            repo.rules.insert(BRANCH.to_owned(), (1, canonical(full)));
+            repo.rules.insert(
+                BRANCH.to_owned(),
+                (1, serde_json::to_value(desired.rule(full)).unwrap()),
+            );
             world.repos.insert(full.to_owned(), repo);
             world.readable.insert(full.to_owned());
             world.team_repos.insert((TEAM_ID, full.to_owned()));
         }
-        world.repos.get_mut("tools/day2-ci").unwrap().files.insert(
-            WORKFLOW_PATH.into(),
-            ("a".repeat(40), RENDERED.as_bytes().to_vec()),
-        );
-        world.sources.insert(
-            "tools/day2-ci".into(),
-            BTreeMap::from([(
-                "verification.yml".to_owned(),
-                (true, vec![PATTERN.to_owned()]),
-            )]),
-        );
+        if let Some(workflow) = &desired.workflow {
+            let text = workflow.text.clone().unwrap_or_default();
+            world
+                .repos
+                .get_mut(&desired.ci_repository)
+                .unwrap()
+                .files
+                .insert(workflow.path.clone(), ("a".repeat(40), text.into_bytes()));
+            world.sources.insert(
+                desired.ci_repository.clone(),
+                BTreeMap::from([(workflow.id.clone(), (true, workflow.patterns.clone()))]),
+            );
+        }
         world
     }
 
@@ -188,6 +199,9 @@ impl World {
         let admin = bot || self.reader_admin;
         let (route, query) = path.split_once('?').unwrap_or((path, ""));
         let segments: Vec<&str> = route.trim_start_matches('/').split('/').collect();
+        if token.is_some_and(|token| self.scopeless.contains(token)) && segments != ["user"] {
+            return status(403, Value::Null);
+        }
         let sees = |full: &str| bot || (user.is_some() && self.readable.contains(full));
         match segments.as_slice() {
             ["user"] => match user {
@@ -1173,10 +1187,50 @@ fn an_apply_commits_only_the_workflow_its_reviewed_plan_rendered() {
             b"name: old\n"
         );
     }
+    // An apply with nothing to commit is not stopped: the check binds only what is committed.
+    let (fake, mut session) = prepared(
+        World::reconciled(),
+        request(),
+        Mode::Apply,
+        Ok(Some(BOT_TOKEN.into())),
+        None,
+    );
+    assert_eq!(run(&mut session, Mode::Apply), [true; 6]);
+    assert!(session.ok() && writes(&fake).is_empty());
     // A plan records the digest an apply must match.
     let (_, mut session) = session_with(World::reconciled(), Mode::Plan);
     run(&mut session, Mode::Plan);
     assert_eq!(session.rendered(), reviewed().as_deref());
+}
+
+#[test]
+fn a_bot_token_without_repository_scope_fails_the_apply_instead_of_reading_nothing() {
+    let mut world = World::reconciled();
+    world.scopeless.insert(BOT_TOKEN.into());
+    let (fake, mut session) = session_with(world, Mode::Apply);
+    // The identity reads; the first repository read is a 403, which stops the apply.
+    assert_eq!(run(&mut session, Mode::Apply), [true, false]);
+    assert_eq!(session.failures[0].error, "forge_token_scope");
+    assert_eq!(session.failures[0].repository, None);
+    assert!(!session.reconciled() && !session.ok());
+    assert!(
+        session
+            .items
+            .iter()
+            .all(|item| item.outcome != "unreadable")
+    );
+    assert!(writes(&fake).is_empty());
+}
+
+#[test]
+fn an_apply_never_reports_a_subject_it_could_not_read() {
+    let (_, mut session) = session_with(World::reconciled(), Mode::Apply);
+    session.item("repository", "tools/go", "unreadable", Vec::new());
+    assert_eq!(
+        session.step("identity").unwrap(),
+        json!({"ok": false, "error": "forge_apply_unreadable"})
+    );
+    assert!(!session.reconciled());
 }
 
 #[test]
@@ -1286,7 +1340,7 @@ fn a_missing_team_fails_the_apply_and_creates_no_team() {
 #[test]
 fn only_declared_repositories_and_canonical_bodies_are_admitted() {
     let (_, mut session) = session_with(World::reconciled(), Mode::Apply);
-    session.team = Seen::Present(TEAM_ID);
+    session.team = Some(TEAM_ID);
     let admitted = |method, path: &str, body: Option<Value>| {
         session.admit(&Planned {
             method,
@@ -1760,6 +1814,29 @@ impl Write for Unreachable {
     ) -> Result<Response> {
         panic!("unexpected forge write {url}")
     }
+}
+
+/// An apply's forge step on a forge in `desired`'s state except that `missing`
+/// does not exist yet, run to its end: the session, and the paths it wrote.
+pub(crate) fn applied_without(desired: Request, missing: &str) -> (Session, Vec<String>) {
+    let mut world = World::reconciled_for(&desired);
+    world.repos.remove(missing);
+    world.team_repos.remove(&(TEAM_ID, missing.to_owned()));
+    let reviewed = desired
+        .workflow
+        .as_ref()
+        .and_then(|workflow| workflow.text.as_ref())
+        .map(|text| day2::digest(text.as_bytes()));
+    let (fake, mut session) = prepared(
+        world,
+        desired,
+        Mode::Apply,
+        Ok(Some(BOT_TOKEN.into())),
+        reviewed,
+    );
+    assert_eq!(run(&mut session, Mode::Apply), [true; 6]);
+    let written = writes(&fake).into_iter().map(|(_, path)| path).collect();
+    (session, written)
 }
 
 /// A forge step of `mode` that ran every step: reconciled, stopped at its

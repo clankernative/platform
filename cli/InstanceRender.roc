@@ -381,7 +381,7 @@ InstanceRender :: [].{
 
 	## One forge subject, as the forge step reports it: what (`repository`, `protection`, `team`, `workflow`,
 	## `registration` or `required`), which repository, the outcome (a plan's `unchanged`, `create`, `change`,
-	## `unreadable` or `refused`; an apply's `unchanged`, `created`, `changed` or `refused`; `failed` when this
+	## `unreadable` or `refused`; an apply's `unchanged`, `created`, `changed` or `refused`, never `unreadable`; `failed` when this
 	## repository's step failed and `skipped` after it did; `unrendered` without forge.oidc), the platform-owned fields
 	## that differ or changed, and the workflow commit an apply made.
 	ForgeItem : { kind : Str, target : Str, outcome : Str, fields : List(Str), commit : Try(Str, [Null]) }
