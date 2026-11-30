@@ -1118,7 +1118,7 @@ mod tests {
             let mut retired = RetiredBackupAppNative { stage: self, original: None };
             let stage = &mut retired.stage;
             stage.require_current_role()?;
-            ensure!(stage.owner.role == NativeRole::AppHost, "native_backup_app_retirement_role_changed",);
+            ensure!(stage.owner.role == NativeRole::AppHost, "native_backup_app_retirement_role_changed");
             #[cfg(not(target_os = "linux"))]
             { anyhow::bail!("native_backup_app_retirement_platform_unsupported"); }
             #[cfg(target_os = "linux")]
