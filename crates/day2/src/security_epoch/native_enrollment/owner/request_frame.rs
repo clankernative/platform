@@ -910,13 +910,18 @@ mod tests {
                 }
                 3 => connection = clock_pair().0,
                 4 => negative.refuse(),
-                5 => { frame.retire_owned(&mut connection).unwrap(); }
+                5 => {
+                    frame.retire_owned(&mut connection).unwrap();
+                }
                 _ => unreachable!(),
             }
             assert!(frame.retire_owned(&mut connection).is_err(), "cut {cut}");
             fixture_observe_at(frame.as_mut(), Duration::from_secs(100));
             assert!(frame.as_mut().remaining().is_err(), "cut {cut}");
-            assert!(connection.bind_captured_current(self::original()).is_err(), "cut {cut}");
+            assert!(
+                connection.bind_captured_current(self::original()).is_err(),
+                "cut {cut}"
+            );
         }
     }
 
@@ -1112,15 +1117,25 @@ mod tests {
         }).flat_map(|item|&item.items).filter_map(|item|match item {
             syn::ImplItem::Fn(item) if item.sig.ident=="retire_backup_app_native" => Some(item), _ => None,
         }).collect::<Vec<_>>();
-        if found.len() != 1 { return false; }
+        if found.len() != 1 {
+            return false;
+        }
         let actual = found[0];
         let expected: syn::Block = syn::parse_quote!({
-            let mut retired = RetiredBackupAppNative { stage: self, original: None };
+            let mut retired = RetiredBackupAppNative {
+                stage: self,
+                original: None,
+            };
             let stage = &mut retired.stage;
             stage.require_current_role()?;
-            ensure!(stage.owner.role == NativeRole::AppHost, "native_backup_app_retirement_role_changed");
+            ensure!(
+                stage.owner.role == NativeRole::AppHost,
+                "native_backup_app_retirement_role_changed"
+            );
             #[cfg(not(target_os = "linux"))]
-            { anyhow::bail!("native_backup_app_retirement_platform_unsupported"); }
+            {
+                anyhow::bail!("native_backup_app_retirement_platform_unsupported");
+            }
             #[cfg(target_os = "linux")]
             {
                 stage.acquisition.check_guard(stage.owner, stage.purpose)?;
@@ -1133,39 +1148,58 @@ mod tests {
     }
 
     #[test]
-    fn actual_backup_app_retirement_owns_cleanup_before_checks_and_has_only_moves_after_last_sample() {
+    fn actual_backup_app_retirement_owns_cleanup_before_checks_and_has_only_moves_after_last_sample()
+     {
         let source = include_str!("../owner.rs");
         assert!(backup_app_retirement_guard(source));
         let mut source: syn::File = syn::parse_file(source).unwrap();
         let actual = owner_method("EnrolledRoleStage", "retire_backup_app_native")
-            .block.to_token_stream().to_string();
+            .block
+            .to_token_stream()
+            .to_string();
         for (target, replacement) in [
             ("stage : self", "stage : replacement"),
             ("stage . require_current_role () ? ;", ""),
             ("NativeRole :: AppHost", "NativeRole :: EpochController"),
-            ("stage . acquisition . check_guard (stage . owner , stage . purpose) ? ;", ""),
-            ("stage . acquisition . retire_owned (& mut stage . owner . clock) ?", "unrelated () ?"),
-            ("retired . original = Some (original) ;", "stage . check () ? ; retired . original = Some (original) ;"),
+            (
+                "stage . acquisition . check_guard (stage . owner , stage . purpose) ? ;",
+                "",
+            ),
+            (
+                "stage . acquisition . retire_owned (& mut stage . owner . clock) ?",
+                "unrelated () ?",
+            ),
+            (
+                "retired . original = Some (original) ;",
+                "stage . check () ? ; retired . original = Some (original) ;",
+            ),
         ] {
             assert_eq!(actual.matches(target).count(), 1, "{target}");
-            let replacement: syn::Block = syn::parse_str(&actual.replacen(target,replacement,1)).unwrap();
+            let replacement: syn::Block =
+                syn::parse_str(&actual.replacen(target, replacement, 1)).unwrap();
             for item in &mut source.items {
                 if let syn::Item::Impl(item) = item
                     && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="EnrolledRoleStage"))
                 {
                     for part in &mut item.items {
-                        if let syn::ImplItem::Fn(part) = part && part.sig.ident=="retire_backup_app_native" {
-                            part.block=replacement.clone();
+                        if let syn::ImplItem::Fn(part) = part
+                            && part.sig.ident == "retire_backup_app_native"
+                        {
+                            part.block = replacement.clone();
                         }
                     }
                 }
             }
-            assert!(!backup_app_retirement_guard(&source.to_token_stream().to_string()), "{target}");
+            assert!(
+                !backup_app_retirement_guard(&source.to_token_stream().to_string()),
+                "{target}"
+            );
         }
     }
 
     #[test]
-    fn actual_backup_app_retirement_drop_poisons_real_role_frame_and_retained_original_without_checks() {
+    fn actual_backup_app_retirement_drop_poisons_real_role_frame_and_retained_original_without_checks()
+     {
         let source = include_str!("../owner.rs");
         let file = syn::parse_file(source).unwrap();
         let actual = file.items.iter().find_map(|item|match item {
@@ -1175,14 +1209,26 @@ mod tests {
         let expected: syn::Block = syn::parse_quote!({
             self.stage.owner.refused = true;
             self.stage.acquisition.refuse();
-            if let Some(original) = &self.original { original.refuse(); }
+            if let Some(original) = &self.original {
+                original.refuse();
+            }
         });
-        assert_eq!(retirement_layout(&actual.block), retirement_layout(&expected));
+        assert_eq!(
+            retirement_layout(&actual.block),
+            retirement_layout(&expected)
+        );
         let body = retirement_layout(&actual.block);
-        for target in ["self . stage . owner . refused = true ;", "self . stage . acquisition . refuse () ;", "original . refuse () ;"] {
-            assert_eq!(body.matches(target).count(),1);
-            let replacement: syn::Block = syn::parse_str(&body.replacen(target,"",1)).unwrap();
-            assert_ne!(retirement_layout(&replacement), retirement_layout(&expected));
+        for target in [
+            "self . stage . owner . refused = true ;",
+            "self . stage . acquisition . refuse () ;",
+            "original . refuse () ;",
+        ] {
+            assert_eq!(body.matches(target).count(), 1);
+            let replacement: syn::Block = syn::parse_str(&body.replacen(target, "", 1)).unwrap();
+            assert_ne!(
+                retirement_layout(&replacement),
+                retirement_layout(&expected)
+            );
         }
     }
 }
