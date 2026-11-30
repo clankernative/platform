@@ -88,6 +88,7 @@ mod serving_peer;
 mod serving_peer_native;
 mod serving_peer_wire;
 mod storage_peer;
+pub(in crate::security_epoch) use storage_peer::FrozenBackupAppDisposed;
 #[cfg(target_os = "linux")]
 mod storage_peer_native;
 mod storage_peer_wire;
@@ -309,7 +310,7 @@ pub(in crate::security_epoch) use owner::{
     RetiredRestoredAppNative,
 };
 pub(crate) use owner::{
-    EnrolledCurrentRequest, EnrolledOriginalClock, EnrolledProcessRoleOwner, EnrolledRoleStage,
+    AppBackupTerminal, AppBackupCarrierTail, AppBackupSourceAttempt, AppBackupTerminalCommit,    EnrolledCurrentRequest, EnrolledOriginalClock, EnrolledProcessRoleOwner, EnrolledRoleStage,
     EnrolledStorageStage, FrozenRoleIssuer, NativeConsumerCompletion, NativeConsumerOrigin,
     RestoredAppRefusal, RestoredAppRequestSettlement, SameEnrolledOwner, UnselectedShellRequest,
 };

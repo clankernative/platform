@@ -13,6 +13,7 @@ pub(in crate::security_epoch) use post::{
 };
 mod retained_reads;
 mod source;
+pub(in crate::security_epoch) use source::settle_source_result;
 pub(in crate::security_epoch) use source::{
     AppBackupSourceObservation, ControllerBackupSourceLoan, ScheduledBackupSourceGuards,
 };

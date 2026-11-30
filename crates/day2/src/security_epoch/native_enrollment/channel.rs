@@ -54,7 +54,21 @@ pub(in crate::security_epoch::native_enrollment) struct FrozenBackupAppDisposedP
     refused: Rc<std::cell::Cell<bool>>,
     bytes: Vec<u8>,
     delivered: Transcript,
+    failure: Option<anyhow::Error>,
 }
+
+/// Prepared before terminal removal. Updating the exact actual send cause is
+/// allocation-free; the fixed diagnostic never formats foreign error text.
+#[derive(Debug)]
+struct BackupAppDisposedSendFailure { errno: Option<Errno>, short: Option<usize> }
+impl std::fmt::Display for BackupAppDisposedSendFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.errno.is_some() { "native_backup_app_disposal_send_io" }
+            else if self.short.is_some() { "native_backup_app_disposal_send_short" }
+            else { "native_backup_app_disposal_send_not_completed" })
+    }
+}
+impl std::error::Error for BackupAppDisposedSendFailure {}
 
 impl Channel {
     /// Only queued-DATA observation on this retained socket. No packet is

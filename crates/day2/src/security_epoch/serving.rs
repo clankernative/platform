@@ -452,7 +452,8 @@ impl ServingParticipant {
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
         hold: &mut crate::oauth::native_management::AppBackupExclusion<'_>,
-    ) -> Result<std::convert::Infallible> {
+        carrier: crate::security_epoch::native_enrollment::AppBackupCarrierTail<'_>,
+    ) -> Result<()> {
         ensure!(
             self.response.current.is_none(),
             "native_backup_response_hold_live"
@@ -460,7 +461,7 @@ impl ServingParticipant {
         let ParticipantOwner::App(app) = &mut self.native else {
             anyhow::bail!("native_backup_app_keeper_required");
         };
-        app.backup_source(stage, hold)
+        app.backup_source(stage, hold, carrier)
     }
 
     /// Negative-only teardown, including failures before a request existed.

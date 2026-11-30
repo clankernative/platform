@@ -466,6 +466,7 @@ pub(in crate::security_epoch) struct AppBackupPhysical<'storage, 'ledger> {
     continuation: &'storage mut AppContinuation,
     hold: &'storage mut crate::oauth::native_management::AppBackupExclusion<'ledger>,
     request: crate::security_epoch::native_enrollment::StoragePeerRequest,
+    completed: bool,
 }
 
 impl AppInitialStorageContinuity {
@@ -530,6 +531,7 @@ impl AppInitialStorageContinuity {
             continuation: &mut self.ready,
             hold,
             request,
+            completed: false,
         };
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // Common completion performed real packet I/O. Recheck the SAME
@@ -651,6 +653,106 @@ impl AppBackupPhysical<'_, '_> {
 
 impl Drop for AppBackupPhysical<'_, '_> {
     fn drop(&mut self) {
-        self.refuse();
+        if !self.completed { self.refuse(); }
     }
 }
+
+/// Nonescaping actual physical custody, split only inside finish_source. It
+/// contains no hold: the original hold retains its exact borrowed ledger slot
+/// through the terminal call. No reader, descriptor, stage or packet is lent.
+pub(in crate::security_epoch) struct AppBackupPhysicalTail<'terminal, 'storage> {
+    file: &'terminal mut AppFileContinuity,
+    peer: &'terminal mut CurrentStoragePeerPhase<'storage>,
+    continuation: &'terminal mut AppContinuation,
+    physical_completed: &'terminal mut bool,
+    request: &'terminal crate::security_epoch::native_enrollment::StoragePeerRequest,
+    completed: bool,
+}
+
+impl AppBackupPhysicalTail<'_, '_> {
+    pub(in crate::security_epoch) fn check(&mut self, stage: &mut EnrolledRoleStage<'_>) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.continuation.check()?;
+            self.file.require_sqlite(stage)?;
+            self.peer.check(stage)?;
+            ensure!(self.peer.request() == self.request, "app_backup_terminal_request_changed");
+            let (cohort, _) = self.request.backup_source_data()?;
+            ensure!(&self.file.sqlite_cohort(stage)? == cohort, "app_backup_terminal_keeper_changed");
+            Ok(())
+        }));
+        let file = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.file.check_current(stage)));
+        let peer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.peer.check(stage)));
+        let posts = settle_scheduled_backup_posts([file, peer]);
+        crate::security_epoch::bootstrap::settle_source_result(requested, posts)
+    }
+
+    pub(in crate::security_epoch) fn freeze(&mut self, stage: &mut EnrolledRoleStage<'_>)
+        -> Result<crate::security_epoch::native_enrollment::FrozenBackupAppDisposed> {
+        self.peer.freeze_backup_app_disposed(stage)
+    }
+
+    pub(in crate::security_epoch) fn send_and_publish(&mut self,
+        frozen: crate::security_epoch::native_enrollment::FrozenBackupAppDisposed) -> Result<()> {
+        self.peer.send_and_publish_backup_app_disposed(frozen)
+    }
+
+    pub(in crate::security_epoch) fn commit_ready(&mut self) {
+        *self.continuation = AppContinuation::Ready;
+        *self.physical_completed = true;
+        self.completed = true;
+    }
+
+    pub(in crate::security_epoch) fn refuse(&mut self) {
+        *self.continuation = AppContinuation::Refused;
+        self.file.refuse();
+        self.peer.refuse();
+    }
+}
+
+impl Drop for AppBackupPhysicalTail<'_, '_> {
+    fn drop(&mut self) { if !self.completed { self.refuse(); } }
+}
+
+impl<'storage, 'ledger> AppBackupPhysical<'storage, 'ledger> {
+    pub(in crate::security_epoch) fn finish_source<'terminal, 'counter, 'parents, 'stage, 'role, 'carrier>(
+        &'terminal mut self,
+        observation: AppBackupSourceObservation<'counter, 'parents>,
+        stage: &'stage mut EnrolledRoleStage<'role>,
+        carrier: crate::security_epoch::native_enrollment::AppBackupCarrierTail<'carrier>,
+        source_completed: &'terminal mut bool,
+        app_valid: &'terminal mut bool,
+    ) -> Result<()> {
+        let physical = AppBackupPhysicalTail { file: self.file, peer: &mut self.peer,
+            continuation: self.continuation, physical_completed: &mut self.completed,
+            request: &self.request, completed: false };
+        let mut terminal = crate::security_epoch::native_enrollment::AppBackupTerminal::capture(
+            physical, observation, stage, carrier, source_completed, app_valid);
+        let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| terminal.prepare()));
+        self.hold.post_source_action(prepared)?;
+        self.hold.finish_source(&mut terminal)
+    }
+}
+
+const _: () = {
+    macro_rules! assert_not_impl {
+        ($owner:ty,$bound:path) => {{
+            trait Ambiguous<T> { fn check() {} }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <$owner as Ambiguous<_>>::check;
+        }};
+    }
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Clone);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Copy);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Default);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::fmt::Debug);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Send);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, Sync);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::ops::Deref);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::os::fd::AsFd);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::os::fd::AsRawFd);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, std::os::fd::IntoRawFd);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, AsRef<std::fs::File>);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, serde::Serialize);
+    assert_not_impl!(AppBackupPhysicalTail<'static, 'static>, serde::Deserialize<'static>);
+};

@@ -1128,6 +1128,7 @@ mod tests {
             let retired = RetiredBackupAppNative {
                 stage: self,
                 original: None,
+                completed: false,
             };
             let stage = &mut *retired.stage;
             stage.require_current_role()?;
@@ -1212,6 +1213,7 @@ mod tests {
             _=>None,
         }).unwrap();
         let expected: syn::Block = syn::parse_quote!({
+            if self.completed { return; }
             self.stage.owner.refused = true;
             self.stage.acquisition.refuse();
             if let Some(original) = &self.original {

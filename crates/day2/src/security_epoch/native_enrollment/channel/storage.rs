@@ -153,6 +153,7 @@ impl Channel {
             delivered.begin(Direction::Send, Self::observation(acquisition))?;
             delivered.delivered(frame, Self::observation(acquisition))?;
             self.check_storage_open(stage, acquisition)?;
+            let delivered = delivered.prepare_backup_app_disposed_cursor()?;
             // Inert whole moves only; the actual channel cursor has NOT been
             // advanced and no packet has been sent or externally published.
             Ok(FrozenBackupAppDisposedPacket {
@@ -160,6 +161,7 @@ impl Channel {
                 refused: Rc::clone(&self.refused),
                 bytes,
                 delivered,
+                failure: Some(anyhow::Error::new(super::BackupAppDisposedSendFailure { errno: None, short: None })),
             })
         })();
         if result.is_err() {
@@ -167,6 +169,31 @@ impl Channel {
             acquisition.refuse();
         }
         result
+    }
+
+    /// Called only inside the actual armed App terminal root, after its own
+    /// same-peer prevalidation and actual old-original retirement. Exactly ONE
+    /// nonblocking send; no wait/retry/check/clock/signing/allocation follows.
+    pub(in crate::security_epoch::native_enrollment) fn send_frozen_backup_app_disposed(
+        &mut self, mut frozen: FrozenBackupAppDisposedPacket,
+    ) -> Result<()> {
+        let sent = net::send(&frozen.socket, &frozen.bytes, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+        let (errno, short) = match sent {
+            Ok(written) if written == frozen.bytes.len() => {
+                self.transcript = Some(frozen.delivered);
+                return Ok(());
+            }
+            Ok(written) => (None, Some(written)),
+            Err(error) => (Some(error), None),
+        };
+        self.refuse();
+        frozen.refused.set(true);
+        let mut failure = frozen.failure.take().expect("prepared terminal send error");
+        let actual = failure.downcast_mut::<super::BackupAppDisposedSendFailure>()
+            .expect("prepared terminal send cause");
+        actual.errno = errno;
+        actual.short = short;
+        Err(failure)
     }
 
     pub(in crate::security_epoch::native_enrollment) fn receive_storage(
