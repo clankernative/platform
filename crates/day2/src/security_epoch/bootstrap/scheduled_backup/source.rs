@@ -940,6 +940,32 @@ pub(in crate::security_epoch) struct AppBackupSourceObservation<'counter, 'paren
 }
 
 impl AppBackupSourceObservation<'_, '_> {
+    /// The fixed terminal root calls this only after every final OLD/physical
+    /// post and frozen-packet preparation. A completed counter cannot be used
+    /// for an ordinary lineage post, so only the independent native parent is
+    /// sampled after finish, including its error and unwind paths.
+    pub(in crate::security_epoch) fn finish_counter(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.reads.finish(stage)
+        }));
+        let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage.check_current_selection(self.policy, self.selection, NativeRole::AppHost)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&native, Ok(Ok(()))) {
+            self.refuse();
+            stage.refuse_serving();
+        }
+        settle_source_result(requested, native)
+    }
+
+    pub(in crate::security_epoch) fn refuse(&mut self) {
+        self.reads.refuse();
+        self.observed.refuse();
+    }
+
     pub(in crate::security_epoch) fn check(
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,

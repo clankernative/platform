@@ -47,6 +47,15 @@ pub(super) struct Channel {
     local: PhantomData<Rc<()>>,
 }
 
+/// Opaque same-socket terminal DATA, prepared entirely while the original is
+/// live. No raw byte/FD getter, caller constructor or send operation exists.
+pub(in crate::security_epoch::native_enrollment) struct FrozenBackupAppDisposedPacket {
+    socket: Rc<File>,
+    refused: Rc<std::cell::Cell<bool>>,
+    bytes: Vec<u8>,
+    delivered: Transcript,
+}
+
 impl Channel {
     /// Only queued-DATA observation on this retained socket. No packet is
     /// consumed, transcript advanced, role issued or clock acquired while idle.
@@ -852,6 +861,30 @@ pub(super) fn wait(
     acquisition.remaining()?;
     Ok(())
 }
+
+const _: () = {
+    macro_rules! closed {
+        ($bound:path) => {{
+            trait Ambiguous<T> { fn check() {} }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <FrozenBackupAppDisposedPacket as Ambiguous<_>>::check;
+        }};
+    }
+    closed!(Clone);
+    closed!(Copy);
+    closed!(Default);
+    closed!(std::fmt::Debug);
+    closed!(Send);
+    closed!(Sync);
+    closed!(std::ops::Deref);
+    closed!(std::os::fd::AsFd);
+    closed!(std::os::fd::AsRawFd);
+    closed!(std::os::fd::IntoRawFd);
+    closed!(AsRef<std::fs::File>);
+    closed!(serde::Serialize);
+    closed!(serde::Deserialize<'static>);
+};
 
 #[cfg(test)]
 mod tests {
