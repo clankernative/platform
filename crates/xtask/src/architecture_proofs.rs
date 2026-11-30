@@ -36,7 +36,7 @@ use syn::{
 const POLICY: &str = "architecture-proofs.json";
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 // Aggregate Source/retention owners stay individually reviewed; candidate requests remain bounded.
-const MAX_POLICY_PROOFS: usize = 434;
+const MAX_POLICY_PROOFS: usize = 435;
 // The retained stage Source operations remain individually pinned within this finite ceiling.
 const MAX_REVIEWED_METHODS: usize = 39;
 const MAX_CANDIDATE_PROOFS: usize = 128;
@@ -2743,7 +2743,7 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_proof_catalog_has_a_finite_434_entry_budget() -> Result<()> {
+    fn reviewed_proof_catalog_has_a_finite_435_entry_budget() -> Result<()> {
         for count in [
             130, 256, 263, 320, 321, 326, 339, 348, 349, 354, 355, 356, 360, 361, 362, 364, 366,
             367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 382, 384, 385,
@@ -2752,13 +2752,13 @@ mod tests {
         ] {
             validate_policy(&serde_json::from_value(proof_catalog(count))?)?;
         }
-        for count in [0, 435] {
+        for count in [0, 436] {
             let error = validate_policy(&serde_json::from_value(proof_catalog(count))?)
                 .err()
                 .context("out-of-budget proof catalog admitted")?;
             ensure!(error.to_string() == "proof policy entry budget");
         }
-        for count in [430, 431, 432, 433, 434] {
+        for count in [430, 431, 432, 433, 434, 435] {
             let mut duplicate = proof_catalog(count);
             duplicate["proofs"][count - 1] = duplicate["proofs"][0].clone();
             ensure!(
@@ -2786,7 +2786,7 @@ mod tests {
 
     #[test]
     fn expanded_catalog_enforces_actual_source_after_the_former_limit() -> Result<()> {
-        for count in [430, 431, 432, 433, 434] {
+        for count in [430, 431, 432, 433, 434, 435] {
             let fixture = tempfile::tempdir()?;
             let root = fixture.path().canonicalize()?;
             let policy = proof_catalog(count);
@@ -2820,7 +2820,7 @@ mod tests {
         let policy: Policy = day2::json::decode_evidence(bytes)?;
         validate_policy(&policy)?;
         ensure!(
-            policy.proofs.len() == 434,
+            policy.proofs.len() == 435,
             "reviewed repository proof count"
         );
         let mut changed: serde_json::Value = day2::json::decode_evidence(bytes)?;

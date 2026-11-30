@@ -1080,6 +1080,53 @@
     },
     {
       "source": "crates/day2/src/oauth/native_management.rs",
+      "type_name": "AppBackupSourceAttempt",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/oauth/native_management/consumer_context.rs",
+          "registration": {
+            "source": "crates/day2/src/oauth/native_management.rs",
+            "module": "consumer_context"
+          }
+        },
+        {
+          "source": "crates/day2/src/oauth/native_management/protected_restore.rs",
+          "registration": {
+            "source": "crates/day2/src/oauth/native_management.rs",
+            "module": "protected_restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/oauth/native_management/request.rs",
+          "registration": {
+            "source": "crates/day2/src/oauth/native_management.rs",
+            "module": "request"
+          }
+        },
+        {
+          "source": "crates/day2/src/oauth/native_management/response.rs",
+          "registration": {
+            "source": "crates/day2/src/oauth/native_management.rs",
+            "module": "response"
+          }
+        },
+        {
+          "source": "crates/day2/src/oauth/native_management/response_tickets.rs",
+          "registration": {
+            "source": "crates/day2/src/oauth/native_management.rs",
+            "module": "response_tickets"
+          }
+        }
+      ],
+      "methods": [],
+      "factories": [],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/oauth/native_management.rs",
       "type_name": "AppCreator",
       "owning_children": [
         {
