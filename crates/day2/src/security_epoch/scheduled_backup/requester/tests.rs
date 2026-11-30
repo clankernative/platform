@@ -386,143 +386,39 @@ fn source_action_data_keeps_the_actual_offer_original_nonces_endpoint_and_proces
 }
 
 #[test]
-fn hello_and_offer_are_strict_canonical_bounded_comparison_data() -> Result<()> {
+fn hello_is_strict_canonical_bounded_data_and_offer_keeps_its_connection_binding() -> Result<()> {
     let offer = offer_data();
     offer.require_connection_data(17)?;
     assert!(offer.require_connection_data(18).is_err());
     assert!(offer.require_connection_data(0).is_err());
-    assert!(
-        SubmitOfferData::new_data(
-            offer.controller.clone(),
-            offer.issuer.clone(),
-            offer.job.clone(),
-            0,
-            (
-                offer.requester_nonce.clone(),
-                offer.controller_nonce.clone()
-            ),
-            offer.original.clone()
-        )
-        .is_err()
-    );
+    assert!(SubmitOfferData::new_data(
+        offer.controller.clone(), offer.issuer.clone(), offer.job.clone(), 0,
+        (offer.requester_nonce.clone(), offer.controller_nonce.clone()), offer.original.clone(),
+    ).is_err());
     let hello = encode_hello_data(offer.requester_nonce.clone())?;
     assert_eq!(decode_hello_data(&hello)?, offer.requester_nonce);
-    let bytes = encode_offer_data(&offer)?;
-    assert!(decode_offer_data(&bytes)? == offer);
-    assert!(hello.len() < MAX_HELLO_BYTES && bytes.len() < MAX_OFFER_BYTES);
-    let good: Value = serde_json::from_slice(&bytes)?;
+    assert!(hello.len() < MAX_HELLO_BYTES);
     for value in [
         json!({"type":"hello_backup_v1","requester_nonce":offer.requester_nonce,"extra":true}),
         json!({"type":"hello_backup_v2","requester_nonce":offer.requester_nonce}),
         json!({"type":"hello_backup_v1"}),
         json!({"type":"hello_backup_v1","requester_nonce":null}),
-        json!({"type":"hello_backup_v1","requester_nonce":offer.requester_nonce,"offer":good["offer"]}),
-        json!([]),
-        Value::Null,
-    ] {
-        assert!(decode_hello_data(&serde_json::to_vec(&value)?).is_err());
-    }
-    for value in [
-        json!({"type":"offer_backup_v2","offer":good["offer"]}),
-        json!({"type":"offer_backup_v1","offer":good["offer"],"extra":true}),
-        json!({"type":"offer_backup_v1"}),
-        json!({"type":"offer_backup_v1","offer":null}),
-        json!([]),
-        Value::Null,
-    ] {
-        assert!(decode_offer_data(&serde_json::to_vec(&value)?).is_err());
-    }
-    for field in [
-        "controller",
-        "issuer",
-        "job",
-        "connection",
-        "requester_nonce",
-        "controller_nonce",
-        "original",
-    ] {
-        let mut value = good.clone();
-        value["offer"].as_object_mut().unwrap().remove(field);
-        assert!(decode_offer_data(&serde_json::to_vec(&value)?).is_err());
-        let mut value = good.clone();
-        value["offer"][field] = Value::Null;
-        assert!(decode_offer_data(&serde_json::to_vec(&value)?).is_err());
-    }
-    let mut unknown = good.clone();
-    unknown["offer"]["extra"] = json!(true);
-    assert!(decode_offer_data(&serde_json::to_vec(&unknown)?).is_err());
-    let text = String::from_utf8(bytes.clone())?;
-    for (before, after) in [
-        (
-            "\"type\":\"offer_backup_v1\"",
-            "\"type\":\"offer_backup_v1\",\"type\":\"offer_backup_v1\"",
-        ),
-        ("\"connection\":", "\"connection\":null,\"connection\":"),
-        ("\"issuer\":", "\"issuer\":null,\"issuer\":"),
-    ] {
-        assert_eq!(text.matches(before).count(), 1);
-        assert!(decode_offer_data(text.replacen(before, after, 1).as_bytes()).is_err());
-    }
-    let htext = String::from_utf8(hello.clone())?;
-    assert_eq!(htext.matches("\"requester_nonce\":").count(), 1);
-    assert!(
-        decode_hello_data(
-            htext
-                .replacen(
-                    "\"requester_nonce\":",
-                    "\"requester_nonce\":null,\"requester_nonce\":",
-                    1
-                )
-                .as_bytes()
-        )
-        .is_err()
-    );
-    let mut reflected = offer.clone();
-    reflected.controller_nonce = reflected.requester_nonce.clone();
-    assert!(encode_offer_data(&reflected).is_err());
-    let value = json!({"type":"offer_backup_v1","offer":reflected});
-    assert!(decode_offer_data(&serde_json::to_vec(&value)?).is_err());
-    for (original, limit, is_offer) in [
-        (&bytes, MAX_OFFER_BYTES, true),
-        (&hello, MAX_HELLO_BYTES, false),
-    ] {
-        let mut oversized = original.clone();
-        oversized.resize(limit + 1, b' ');
-        // A valid JSON packet, so the bound controls are independent of parsing.
-        let _: Value = serde_json::from_slice(&oversized)?;
-        let oversized_error = if is_offer {
-            decode_offer_data(&oversized).map(|_| ())
-        } else {
-            decode_hello_data(&oversized).map(|_| ())
-        }
-        .unwrap_err();
-        assert_eq!(
-            oversized_error.to_string(),
-            if is_offer {
-                "backup_offer_bound"
-            } else {
-                "backup_hello_bound"
-            }
-        );
-        let mut trailing = original.clone();
-        trailing.push(b'\n');
-        let trailing_error = if is_offer {
-            decode_offer_data(&trailing).map(|_| ())
-        } else {
-            decode_hello_data(&trailing).map(|_| ())
-        }
-        .unwrap_err();
-        assert_eq!(
-            trailing_error.to_string(),
-            if is_offer {
-                "backup_offer_noncanonical"
-            } else {
-                "backup_hello_noncanonical"
-            }
-        );
-    }
-    assert!(decode_offer_data(&hello).is_err());
-    assert!(decode_hello_data(&bytes).is_err());
+        json!({"type":"hello_backup_v1","requester_nonce":offer.requester_nonce,"offer":offer}),
+        json!([]), Value::Null,
+    ] { assert!(decode_hello_data(&serde_json::to_vec(&value)?).is_err()); }
+    let text = String::from_utf8(hello.clone())?;
+    assert_eq!(text.matches("\"requester_nonce\":").count(), 1);
+    assert!(decode_hello_data(text.replacen(
+        "\"requester_nonce\":", "\"requester_nonce\":null,\"requester_nonce\":", 1,
+    ).as_bytes()).is_err());
+    let mut oversized = hello.clone();
+    oversized.resize(MAX_HELLO_BYTES + 1, b' ');
+    let _: Value = serde_json::from_slice(&oversized)?;
+    assert_eq!(decode_hello_data(&oversized).unwrap_err().to_string(), "backup_hello_bound");
+    let mut trailing = hello.clone(); trailing.push(b'\n');
+    assert_eq!(decode_hello_data(&trailing).unwrap_err().to_string(), "backup_hello_noncanonical");
+    let unsigned = serde_json::to_vec(&json!({"type":"offer_backup_v1","offer":offer}))?;
+    assert!(decode_hello_data(&unsigned).is_err());
     Ok(())
 }
 

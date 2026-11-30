@@ -75,6 +75,15 @@ impl From<ControllerOfferWire> for SignedControllerOfferData {
 impl SignedControllerOfferData {
     pub(in crate::security_epoch::native_enrollment) fn encode_data(&self) -> Result<Vec<u8>> {
         ensure!(self.signature.len() == 86, "backup_offer_signature_data");
+        ensure!(
+            self.data.offer.requester_nonce != self.data.offer.controller_nonce,
+            "backup_offer_reflected_nonce"
+        );
+        ensure!(
+            serde_json::to_vec(&self.data.offer)?.len()
+                <= crate::security_epoch::scheduled_backup::requester::MAX_OFFER_BYTES,
+            "backup_offer_bound"
+        );
         let bytes = serde_json::to_vec(self)?;
         ensure!(
             bytes.len() <= MAX_CONTROLLER_OFFER_BYTES,
@@ -175,7 +184,10 @@ pub(in crate::security_epoch::native_enrollment) fn decode_controller_offer_data
         }
         ensure!(selected.is_object(), "backup_offer_proof_map");
     }
-    serde_json::from_value(value).map_err(|_| anyhow::anyhow!("backup_offer_proof_wire"))
+    let signed: SignedControllerOfferData =
+        serde_json::from_value(value).map_err(|_| anyhow::anyhow!("backup_offer_proof_wire"))?;
+    ensure!(signed.encode_data()? == bytes, "backup_offer_noncanonical");
+    Ok(signed)
 }
 
 // This separate response carries the EXISTING full intent without base64 or
