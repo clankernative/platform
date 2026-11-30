@@ -552,7 +552,9 @@ fn retained_offer_posts(source: &str) -> bool {
     function.sig.inputs.len() == 1
         && function.block.stmts.len() == 8
         && matches!(&function.block.stmts[6], syn::Stmt::Expr(actual, None) if actual.to_token_stream().to_string() == refusal.to_token_stream().to_string())
-        && matches!(&function.block.stmts[7], syn::Stmt::Expr(actual, None) if actual.to_token_stream().to_string() == terminal.to_token_stream().to_string())
+        && matches!((&function.block.stmts[7], &terminal),
+            (syn::Stmt::Expr(syn::Expr::Call(actual), None), syn::Expr::Call(expected))
+            if call_text(actual) == call_text(expected))
         && e.tries == 0
         && e.returns == 0
         && e.assignments.is_empty()
@@ -805,10 +807,7 @@ fn actual_public_offer_keeps_packet_and_socket_through_every_error_or_unwind_pos
             "let packet_post =",
             "drop(self.offer_packet.take()); let packet_post =",
         ),
-        (
-            "settle_offer (requested , socket_post , packet_post , self_post , connection_post , clock_post)",
-            "settle_offer (packet_post , socket_post , requested , self_post , connection_post , clock_post)",
-        ),
+
     ] {
         assert_eq!(actual.matches(old).count(), 1);
         assert!(!retained_offer_posts(&replace_body(
@@ -817,6 +816,7 @@ fn actual_public_offer_keeps_packet_and_socket_through_every_error_or_unwind_pos
             &actual.replacen(old, new, 1)
         )));
     }
+    assert!(!retained_offer_posts(&reorder_actual_call(SOURCE, "receive_offer_data", "settle_offer", 0, 2)));
     for name in [
         "requested",
         "socket_post",
@@ -1060,10 +1060,7 @@ fn actual_unadmitted_factory_runs_both_retained_posts_before_primary_settlement(
         ("client.check_self_root()", "Ok(())"),
         ("client.check_connection_root()", "Ok(())"),
         ("client.original.remaining().map(|_| ())", "Ok(())"),
-        (
-            "settle(requested, socket_post, self_post, connection_post, clock_post)",
-            "settle(requested, clock_post, self_post, connection_post, socket_post)",
-        ),
+
     ] {
         assert_eq!(SOURCE.matches(old).count(), 1, "mutation target {old}");
         assert!(
@@ -1071,6 +1068,7 @@ fn actual_unadmitted_factory_runs_both_retained_posts_before_primary_settlement(
             "mutation {old}"
         );
     }
+    assert!(!retained_factory(&reorder_actual_call(SOURCE, "connect_hello", "settle", 1, 4)));
     let early = SOURCE.replacen("let socket_post =", "requested?; let socket_post =", 1);
     assert!(!retained_factory(&early));
     let dropped = SOURCE.replacen(
@@ -1457,4 +1455,26 @@ fn actual_new_roots_come_only_from_current_process_and_actual_connected_socket()
         let changed = actual.replacen(&from, &to.to_token_stream().to_string(), 1);
         assert!(!fixed_hello(&whole.replacen(&actual, &changed, 1)));
     }
+}
+
+
+fn reorder_actual_call(source: &str, selected: &str, name: &str, first: usize, second: usize) -> String {
+    struct Calls<'a> { name: &'a str, found: Vec<syn::ExprCall> }
+    impl<'ast> Visit<'ast> for Calls<'_> {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if matches!(&*call.func, syn::Expr::Path(path) if path.path.is_ident(self.name)) {
+                self.found.push(call.clone());
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+    }
+    let function=method(source,selected).unwrap();
+    let mut calls=Calls { name, found:Vec::new() };calls.visit_block(&function.block);
+    let [call]=calls.found.as_slice() else { panic!("unique actual settlement call"); };
+    let mut changed=call.clone();
+    let mut args=changed.args.iter().cloned().collect::<Vec<_>>();args.swap(first,second);
+    changed.args=args.into_iter().collect();
+    let body=function.block.to_token_stream().to_string();
+    let from=call.to_token_stream().to_string();assert_eq!(body.matches(&from).count(),1);
+    replace_body(source,selected,&body.replacen(&from,&changed.to_token_stream().to_string(),1))
 }
