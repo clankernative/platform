@@ -1723,7 +1723,8 @@ const _: () = {
             'static,
         >,
         serde::Deserialize<'static>
-    );};
+    );
+};
 
 /// Exact lifetime of one installed restored executor. This contains only
 /// direct refusal/cleanup roots; the whole positive parent stays in OWNERS.

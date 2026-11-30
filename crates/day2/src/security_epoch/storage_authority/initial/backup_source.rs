@@ -479,7 +479,8 @@ const _: () = {
     assert_not_impl!(
         AppBackupPhysicalTail<'static, 'static>,
         serde::Deserialize<'static>
-    );};
+    );
+};
 
 /// The real first RW keeper and actual installed negative hold stay borrowed
 /// for this exact authenticated Source exchange. No generic Current completion
