@@ -287,7 +287,7 @@ fn sql_control_core_pin(source: &str) -> Option<&'static str> {
         // path, Connection getter or callback. Exact bytes, never a module-name
         // exemption; each revision requires independent source review.
         "crates/day2/src/security_epoch/native_backup.rs" => {
-            Some("sha256:b029fa3d65429ad9fac78f23e2ca43c47cef0db2e99e7e44ffa9ae87b2243fb9")
+            Some("sha256:5d7327f856638499ef5bd68f3a911bffdafa779845062ed134408db6e8bb64e4")
         }
         "crates/day2/src/security_epoch/native_backup/standalone.rs" => {
             Some("sha256:2114c7cb6218116ef4e7b59dba7c85457a95cc58423deb42a4889f76a02d7da3")
