@@ -9959,9 +9959,31 @@
       "type_name": "SourceCloseSigningLoan",
       "kind": "private_material",
       "consuming_methods": [],
-      "methods": [],
-      "factories": [],
-      "material_uses": [],
+      "methods": [
+        "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ > , statement : & day2_capabilities :: Digest , exchange : & day2_capabilities :: Digest) -> Result < () >",
+        "pub (in crate :: security_epoch) fn refuse (& mut self)",
+        "fn spend (& mut self) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "CapturedNativeBackupSource < '_ , '_ , '_ , '_ , '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn announce_closed_fixed (& mut self) -> Result < () >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "SourceCloseSigningLoan < '_ >",
+          "signature": "fn spend (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "SourceCloseSigningLoan < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ > , statement : & day2_capabilities :: Digest , exchange : & day2_capabilities :: Digest) -> Result < () >"
+        },
+        {
+          "owner": "SourceCloseSigningLoan < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn refuse (& mut self)"
+        }
+      ],
       "owning_children": [],
       "proof_uses": []
     },
@@ -9970,9 +9992,21 @@
       "type_name": "SourceCloseSigningState",
       "kind": "private_material",
       "consuming_methods": [],
-      "methods": [],
-      "factories": [],
-      "material_uses": [],
+      "methods": [
+        "pub (in crate :: security_epoch) fn bind_actual (& mut self , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ > , statement : day2_capabilities :: Digest , exchange : day2_capabilities :: Digest) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": null,
+          "signature": "pub (in crate :: security_epoch) fn capture < 'capture , 'source , 'storage , 'original , 'seal , 'role > (loan : & 'capture mut ControllerBackupSourceLoan < 'source , 'storage , 'original , 'seal , 'role >) -> Result < CapturedNativeBackupSource < 'capture , 'source , 'storage , 'original , 'seal , 'role > >"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "SourceCloseSigningState",
+          "signature": "pub (in crate :: security_epoch) fn bind_actual (& mut self , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ > , statement : day2_capabilities :: Digest , exchange : day2_capabilities :: Digest) -> Result < () >"
+        }
+      ],
       "owning_children": [],
       "proof_uses": []
     },
