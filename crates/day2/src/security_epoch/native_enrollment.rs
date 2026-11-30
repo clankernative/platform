@@ -178,30 +178,6 @@ impl ScheduledBackupOfferLoan<'_> {
     }
 }
 
-const _: () = {
-    macro_rules! assert_not_impl {
-        ($trait:path) => {{
-            trait Ambiguous<A> {
-                fn check() {}
-            }
-            impl<T: ?Sized> Ambiguous<()> for T {}
-            impl<T: ?Sized + $trait> Ambiguous<u8> for T {}
-            let _ = <ScheduledBackupOfferLoan<'static> as Ambiguous<_>>::check;
-        }};
-    }
-    assert_not_impl!(Clone);
-    assert_not_impl!(Copy);
-    assert_not_impl!(Default);
-    assert_not_impl!(std::fmt::Debug);
-    assert_not_impl!(Send);
-    assert_not_impl!(Sync);
-    assert_not_impl!(serde::Serialize);
-    assert_not_impl!(serde::Deserialize<'static>);
-    assert_not_impl!(std::os::fd::AsFd);
-    assert_not_impl!(std::os::fd::AsRawFd);
-    assert_not_impl!(std::ops::Deref);
-};
-
 // Private actual-resource port at the common owning boundary. Only the fixed
 // restored-App attempt fills it. It is neither a public parts API nor a role,
 // SQL, Current or installation permission. Its history always owns the first
@@ -365,6 +341,7 @@ const _: () = {
             let _ = <RestoredCurrentPeerPort<'static> as Ambiguous<_>>::check;
             let _ = <RestoredPeerConnection<'static> as Ambiguous<_>>::check;
             let _ = <CapturedRestoredControllerRequest as Ambiguous<_>>::check;
+            let _ = <ScheduledBackupOfferLoan<'static> as Ambiguous<_>>::check;
         }};
     }
     assert_not_impl!(Clone);
@@ -375,6 +352,17 @@ const _: () = {
     assert_not_impl!(Sync);
     assert_not_impl!(serde::Serialize);
     assert_not_impl!(serde::Deserialize<'static>);
+    macro_rules! assert_offer_not_impl {
+        ($bound:path) => {{
+            trait Ambiguous<T> { fn check() {} }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <ScheduledBackupOfferLoan<'static> as Ambiguous<_>>::check;
+        }};
+    }
+    assert_offer_not_impl!(std::os::fd::AsFd);
+    assert_offer_not_impl!(std::os::fd::AsRawFd);
+    assert_offer_not_impl!(std::ops::Deref);
 };
 
 /// Closed current-peer request DATA, never storage or serving permission.
