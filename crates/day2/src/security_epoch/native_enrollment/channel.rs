@@ -24,7 +24,9 @@ use std::{fs::File, io::IoSliceMut, marker::PhantomData, rc::Rc};
 
 mod protected_restore;
 mod scheduled_backup;
-pub(super) use scheduled_backup::{AdmittedScheduledBackupRequest, ScheduledBackupSocketResource};
+pub(super) use scheduled_backup::{
+    AdmittedScheduledBackupRequest, PendingBackupSubmit, ScheduledBackupSocketResource,
+};
 mod serving;
 mod storage;
 pub(super) use protected_restore::{

@@ -23,6 +23,143 @@ const ISSUER_REPLY_MAGIC: &[u8; 16] = b"DAY2ISSUERREPLY\x01";
 const ISSUER_REPLY_PREFIX: usize = ISSUER_REPLY_MAGIC.len() + day2_completion_page::FRAME_BYTES + 4;
 const MAX_ISSUER_REPLY_BYTES: usize = ISSUER_REPLY_PREFIX + MAX_DATA_BYTES;
 
+pub(in crate::security_epoch::native_enrollment) const CONTROLLER_OFFER_PURPOSE: &str =
+    "scheduled-backup-controller-offer-key-binding-v1";
+// The full public key lineage is separate from the small logical Offer. This
+// does not widen the generic enrollment frame or any capture/response bound.
+pub(in crate::security_epoch::native_enrollment) const MAX_CONTROLLER_OFFER_BYTES: usize =
+    super::MAX_PACKET;
+
+/// Public key-lineage and fresh comparison DATA from the fixed Controller
+/// producer. The admission is historical key attribution, NOT a fresh stage,
+/// physical peer check, recipient, protected CREATE or source permission.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::security_epoch::native_enrollment) struct ControllerOfferData {
+    pub offer: crate::security_epoch::scheduled_backup::requester::SubmitOfferData,
+    pub certificate: IssuerCertificate,
+    pub controller_admission: super::SignedStage,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ControllerOfferWire", into = "ControllerOfferWire")]
+pub(in crate::security_epoch::native_enrollment) struct SignedControllerOfferData {
+    pub data: ControllerOfferData,
+    pub signature: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+enum ControllerOfferWire {
+    #[serde(rename = "signed_backup_controller_offer_v1")]
+    Offer {
+        data: ControllerOfferData,
+        signature: String,
+    },
+}
+
+impl From<SignedControllerOfferData> for ControllerOfferWire {
+    fn from(value: SignedControllerOfferData) -> Self {
+        let SignedControllerOfferData { data, signature } = value;
+        Self::Offer { data, signature }
+    }
+}
+
+impl From<ControllerOfferWire> for SignedControllerOfferData {
+    fn from(value: ControllerOfferWire) -> Self {
+        let ControllerOfferWire::Offer { data, signature } = value;
+        Self { data, signature }
+    }
+}
+
+impl SignedControllerOfferData {
+    pub(in crate::security_epoch::native_enrollment) fn encode_data(&self) -> Result<Vec<u8>> {
+        ensure!(self.signature.len() == 86, "backup_offer_signature_data");
+        let bytes = serde_json::to_vec(self)?;
+        ensure!(bytes.len() <= MAX_CONTROLLER_OFFER_BYTES, "backup_offer_proof_bound");
+        Ok(bytes)
+    }
+
+    /// Comparison only under an independently selected policy and nonce.
+    /// Callers cannot use this to construct an owner or select trust from this
+    /// reply. In particular this does not authenticate the Job's receiving
+    /// endpoint, defeat a relay, or grant permission to forward private rights.
+    pub(in crate::security_epoch::native_enrollment) fn verify_key_lineage_data(
+        &self,
+        policy: &EnrollmentPolicy,
+        expected_nonce: &Digest,
+    ) -> Result<()> {
+        self.data.certificate.verify(policy)?;
+        let admission = &self.data.controller_admission;
+        let issuer = self.data.certificate.digest()?;
+        admission.data.purpose.require_role(super::NativeRole::EpochController)?;
+        let historical_span = admission.data.deadline_ns.checked_sub(admission.data.origin_ns)
+            .ok_or_else(|| anyhow::anyhow!("backup_offer_key_lineage_changed"))?;
+        ensure!(
+            policy.scheduled_backup.is_some()
+                && admission.data.issuer == issuer
+                && admission.data.policy == policy.digest()?
+                && admission.data.role == super::NativeRole::EpochController
+                && historical_span > 0
+                && u128::from(historical_span) <= admission.data.purpose.limit().as_nanos()
+                && admission.data.process.code == *policy.code(super::NativeRole::EpochController)
+                && self.data.offer.issuer == issuer
+                && &self.data.offer.requester_nonce == expected_nonce
+                && self.data.offer.requester_nonce != self.data.offer.controller_nonce
+                && self.data.offer.controller == Digest::of(&(
+                    "day2-scheduled-backup-controller-v1",
+                    &admission.data.public_key,
+                    &admission.data.process,
+                ))?,
+            "backup_offer_key_lineage_changed"
+        );
+        verify(
+            &self.data.certificate.data.public_key,
+            "role-stage",
+            &admission.data,
+            &admission.signature,
+        )?;
+        verify(
+            &admission.data.public_key,
+            CONTROLLER_OFFER_PURPOSE,
+            &self.data,
+            &self.signature,
+        )
+    }
+}
+
+pub(in crate::security_epoch::native_enrollment) fn decode_controller_offer_data(
+    bytes: &[u8],
+) -> Result<SignedControllerOfferData> {
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= MAX_CONTROLLER_OFFER_BYTES,
+        "backup_offer_proof_bound"
+    );
+    let value: serde_json::Value =
+        crate::json::decode(bytes).map_err(|_| anyhow::anyhow!("backup_offer_proof_wire"))?;
+    for path in [
+        &[][..],
+        &["data"][..],
+        &["data", "offer"][..],
+        &["data", "certificate"][..],
+        &["data", "certificate", "data"][..],
+        &["data", "certificate", "data", "process"][..],
+        &["data", "certificate", "data", "provisioner"][..],
+        &["data", "controller_admission"][..],
+        &["data", "controller_admission", "data"][..],
+        &["data", "controller_admission", "data", "process"][..],
+        &["data", "controller_admission", "data", "runtime"][..],
+        &["data", "controller_admission", "data", "runtime", "container"][..],
+    ] {
+        let mut selected = &value;
+        for part in path {
+            selected = selected.get(*part).ok_or_else(|| anyhow::anyhow!("backup_offer_proof_map"))?;
+        }
+        ensure!(selected.is_object(), "backup_offer_proof_map");
+    }
+    serde_json::from_value(value).map_err(|_| anyhow::anyhow!("backup_offer_proof_wire"))
+}
+
 // This separate response carries the EXISTING full intent without base64 or
 // JSON-string expansion. Only its small descriptor is signed by the future
 // actual held Controller action; the generic enrollment frame stays 8192.

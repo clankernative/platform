@@ -7,7 +7,7 @@ use super::{PATH, configure, idle_open, require_idle_socket_profile, wait};
 use crate::security_epoch::{
     native_clock::NativeAcquisition,
     native_enrollment::{
-        protocol,
+        protocol::{self, backup_handoff},
         scheduled_backup_client_result::{settle, settle_offer},
     },
     scheduled_backup::requester,
@@ -42,7 +42,7 @@ pub(super) struct UnadmittedScheduledBackupClient {
     original: NativeAcquisition,
     requester_nonce: Option<Digest>,
     offer_packet: Option<net::ReceivedPidfdPacket>,
-    offer: Option<requester::SubmitOfferData>,
+    offer: Option<backup_handoff::SignedControllerOfferData>,
     progress: Progress,
     process: u32,
     thread: ThreadId,
@@ -122,7 +122,7 @@ impl UnadmittedScheduledBackupClient {
         // Spend before receive, wait, parsing or any subsequent post. Neither
         // a failed attempt nor a valid-looking packet permits another receive.
         self.progress = Progress::OfferAttempted;
-        let mut bytes = [0_u8; requester::MAX_OFFER_BYTES];
+        let mut bytes = [0_u8; backup_handoff::MAX_CONTROLLER_OFFER_BYTES];
         let socket = self
             .socket
             .as_ref()
@@ -141,14 +141,15 @@ impl UnadmittedScheduledBackupClient {
             .as_ref()
             .expect("retained Offer packet")
             .bytes;
-        let offer = requester::decode_offer_data(&bytes[..count])?;
+        self.offer = Some(backup_handoff::decode_controller_offer_data(&bytes[..count])?);
+        let offer = self.offer.as_ref().expect("retained whole offer proof");
         ensure!(
-            self.requester_nonce.as_ref() == Some(&offer.requester_nonce),
+            self.requester_nonce.as_ref() == Some(&offer.data.offer.requester_nonce),
             "backup_client_offer_nonce_changed"
         );
         // Do not compare endpoint-local socket cookies across the pair. The
-        // returned Controller fields remain untrusted public comparison DATA.
-        self.offer = Some(offer);
+        // returned lineage remains untrusted public comparison DATA here.
+        // This client supplies neither independent trust nor peer admission.
         self.progress = Progress::OfferReceived;
         Ok(())
     }
@@ -163,7 +164,7 @@ impl UnadmittedScheduledBackupClient {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("backup_client_offer_packet_missing"))?;
         ensure!(
-            packet.bytes > 0 && packet.bytes <= requester::MAX_OFFER_BYTES,
+            packet.bytes > 0 && packet.bytes <= backup_handoff::MAX_CONTROLLER_OFFER_BYTES,
             "backup_client_offer_packet_bound"
         );
         ensure!(

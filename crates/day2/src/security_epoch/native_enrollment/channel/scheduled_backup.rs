@@ -62,6 +62,8 @@ pub(in crate::security_epoch::native_enrollment) struct CapturedScheduledBackupS
     sender: ScheduledJobSender,
     hello_sender: ScheduledJobSender,
     offer: crate::security_epoch::scheduled_backup::requester::SubmitOfferData,
+    offer_proof: super::super::protocol::backup_handoff::SignedControllerOfferData,
+    offer_proof_wire: Vec<u8>,
     intent: Vec<u8>,
     original: BackupSubmitOriginal,
     refused: bool,
@@ -384,7 +386,7 @@ impl ScheduledBackupConnection {
 
 /// One actual accepted exchange, including every partial packet and successful
 /// sender. No stage/FD/getter, new original, admission or source permission.
-struct PendingBackupSubmit {
+pub(in crate::security_epoch::native_enrollment) struct PendingBackupSubmit {
     connection: Option<ScheduledBackupConnection>,
     original: Option<BackupSubmitOriginal>,
     hello_packet: Option<rustix::net::ReceivedPidfdPacket>,
@@ -392,6 +394,9 @@ struct PendingBackupSubmit {
     submit_packet: Option<rustix::net::ReceivedPidfdPacket>,
     sender: Option<ScheduledJobSender>,
     offer: Option<crate::security_epoch::scheduled_backup::requester::SubmitOfferData>,
+    offer_signing_attempted: bool,
+    offer_proof: Option<super::super::protocol::backup_handoff::SignedControllerOfferData>,
+    offer_proof_wire: Option<Vec<u8>>,
     intent: Option<Vec<u8>>,
     submit: Option<CapturedScheduledBackupSubmit>,
     attempted: bool,
@@ -417,6 +422,9 @@ impl PendingBackupSubmit {
             submit_packet: None,
             sender: None,
             offer: None,
+            offer_signing_attempted: false,
+            offer_proof: None,
+            offer_proof_wire: None,
             intent: None,
             submit: None,
             attempted: false,
@@ -515,8 +523,7 @@ impl PendingBackupSubmit {
             (requester_nonce, controller_nonce),
             domain,
         )?);
-        let offer_bytes =
-            requester::encode_offer_data(self.offer.as_ref().expect("installed actual offer"))?;
+        stage.storage()?.sign_backup_controller_offer(self, original)?;
         let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
             self.post_original(original)?;
             self.post_resources()?;
@@ -524,13 +531,17 @@ impl PendingBackupSubmit {
             stage.check_serving_acquisition(original)?;
             loop {
                 original.remaining()?;
+                let offer_bytes = self
+                    .offer_proof_wire
+                    .as_ref()
+                    .expect("retained fixed Controller offer proof");
                 match net::send(
                     &self
                         .connection
                         .as_ref()
                         .expect("captured actual connection")
                         .socket,
-                    &offer_bytes,
+                    offer_bytes,
                     SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
                 ) {
                     Ok(count) => {
@@ -628,6 +639,9 @@ impl PendingBackupSubmit {
                 && self.hello_sender.is_some()
                 && self.sender.is_some()
                 && self.offer.is_some()
+                && self.offer_signing_attempted
+                && self.offer_proof.is_some()
+                && self.offer_proof_wire.is_some()
                 && self.intent.is_some()
                 && self.hello_packet.is_none()
                 && self.submit_packet.is_none()
@@ -648,12 +662,16 @@ impl PendingBackupSubmit {
             .take()
             .expect("prevalidated actual Submit sender");
         let offer = self.offer.take().expect("prevalidated actual offer");
+        let offer_proof = self.offer_proof.take().expect("prevalidated actual offer proof");
+        let offer_proof_wire = self.offer_proof_wire.take().expect("prevalidated exact offer proof wire");
         let intent = self.intent.take().expect("prevalidated actual intent");
         self.submit = Some(CapturedScheduledBackupSubmit {
             connection,
             sender,
             hello_sender,
             offer,
+            offer_proof,
+            offer_proof_wire,
             intent,
             original: original_guard,
             refused: false,
@@ -674,6 +692,52 @@ impl PendingBackupSubmit {
         saved
             .ok_or_else(|| anyhow::anyhow!("backup_submit_original_missing"))?
             .check(original)
+    }
+
+    /// Only the fixed key-owning facade can consume this real accepted
+    /// Hello/original. No caller-selected statement, callback or socket escapes.
+    pub(in crate::security_epoch::native_enrollment) fn prepare_controller_offer_data(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        original: &mut NativeAcquisition,
+    ) -> Result<crate::security_epoch::scheduled_backup::requester::SubmitOfferData> {
+        ensure!(
+            !std::mem::replace(&mut self.offer_signing_attempted, true)
+                && self.attempted && !self.refused && !self.checked && !self.transferred
+                && self.offer_proof.is_none() && self.offer_proof_wire.is_none()
+                && self.hello_sender.is_some() && self.submit.is_none(),
+            "backup_offer_signing_spent"
+        );
+        self.post_original(original)?;
+        self.post_resources()?;
+        self.post_hello(original)?;
+        stage.check_serving_acquisition(original)?;
+        Ok(self.offer.as_ref().ok_or_else(|| anyhow::anyhow!("backup_offer_missing"))?.clone())
+    }
+
+    /// The signer prevalidates this empty one-shot slot before crypto. The
+    /// whole returned value is installed BEFORE encoding or any later check.
+    pub(in crate::security_epoch::native_enrollment) fn retain_controller_offer_data(
+        &mut self,
+        signed: super::super::protocol::backup_handoff::SignedControllerOfferData,
+        policy: &super::super::policy::EnrollmentPolicy,
+    ) -> Result<()> {
+        self.offer_proof = Some(signed);
+        let proof = self.offer_proof.as_ref().expect("installed whole Controller offer proof");
+        ensure!(self.offer.as_ref() == Some(&proof.data.offer), "backup_offer_proof_changed");
+        proof.verify_key_lineage_data(
+            policy,
+            &self.offer.as_ref().expect("same actual offer").requester_nonce,
+        )?;
+        self.offer_proof_wire = Some(proof.encode_data()?);
+        Ok(())
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn post_controller_offer_sender(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        self.post_hello(original).map(|_| ())
     }
 
     fn post_resources(&mut self) -> Result<()> {
@@ -731,6 +795,9 @@ impl PendingBackupSubmit {
                 && self.hello_sender.is_none()
                 && self.sender.is_none()
                 && self.offer.is_none()
+                && self.offer_proof.is_none()
+                && self.offer_proof_wire.is_none()
+                && self.offer_signing_attempted
                 && self.intent.is_none()
                 && self.hello_packet.is_none()
                 && self.submit_packet.is_none(),
@@ -746,7 +813,7 @@ impl PendingBackupSubmit {
             .expect("prevalidated actual whole Submit")
     }
 
-    fn refuse(&mut self) {
+    pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) {
         self.refused = true;
         if let Some(connection) = &self.connection {
             connection.refused.set(true);
@@ -892,6 +959,11 @@ impl CapturedScheduledBackupSubmit {
                 .check_same_submit_actor(&mut self.sender, original)?;
             self.offer
                 .require_connection_data(net::sockopt::socket_cookie(&self.connection.socket)?)?;
+            ensure!(
+                self.offer_proof.data.offer == self.offer
+                    && super::super::protocol::backup_handoff::decode_controller_offer_data(&self.offer_proof_wire)? == self.offer_proof,
+                "backup_offer_proof_changed"
+            );
             crate::security_epoch::scheduled_backup::requester::require_submit_offer_data(
                 &self.intent,
                 &self.offer,
