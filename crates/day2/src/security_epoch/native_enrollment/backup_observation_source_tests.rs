@@ -222,7 +222,10 @@ fn dedicated_socket_keeps_fixed_child_actual_name_original_posts_and_no_permissi
         ),
         ("whole_post, stage_post,", "whole_post,"),
         ("controller_post, hello_receive_post,", "controller_post,"),
-        ("hello_receive_post, submit_receive_post,", "hello_receive_post,"),
+        (
+            "hello_receive_post, submit_receive_post,",
+            "hello_receive_post,",
+        ),
         ("if ready.is_err()", "if false"),
     ] {
         let from = fragment(from);
