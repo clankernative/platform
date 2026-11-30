@@ -2,10 +2,12 @@
 //! DATA; only this executor's live registry can resolve an original. No lookup
 //! restores it after restart or transfers it to a different thread.
 
-use crate::security_epoch::native_enrollment::{AppBackupCarrierTail, AppBackupSourceAttempt, AppBackupTerminalCommit};
 use super::{
     fresh_auth::FreshIntent,
     native_original::{Clock, Original},
+};
+use crate::security_epoch::native_enrollment::{
+    AppBackupCarrierTail, AppBackupSourceAttempt, AppBackupTerminalCommit,
 };
 use crate::security_epoch::native_enrollment::{
     EnrolledOriginalClock, EnrolledProcessRoleOwner, EnrolledRoleStage, NativeRole,
@@ -33,11 +35,11 @@ mod protected_restore;
 mod request;
 mod response;
 mod response_tickets;
-pub(crate) use response_tickets::AppBackupTerminalSlot;
 pub(crate) use consumer_context::{
     NativeConsumerAffinity, NativeConsumerContext, NativeRequestFinalContext,
 };
 use response::RuntimeRequest;
+pub(crate) use response_tickets::AppBackupTerminalSlot;
 pub(crate) use response_tickets::{AppAuthorityStop, AppBackupExclusion};
 
 /// Presentation/correlation DATA from the same installed Shell selection.
@@ -2425,9 +2427,7 @@ pub(crate) fn backup_source_pending(runtime: &crate::store::Runtime) -> Result<b
 /// Fixed source endpoint. No human/response context, callback or caller-chosen
 /// request can turn this negative App hold into native backup authorization.
 /// The accepting Source and source-stop suppliers remain explicitly closed.
-pub(crate) fn await_controller_backup_source(
-    runtime: &crate::store::Runtime,
-) -> Result<()> {
+pub(crate) fn await_controller_backup_source(runtime: &crate::store::Runtime) -> Result<()> {
     ensure!(
         runtime.uses_native_storage(),
         "native_backup_runtime_required"
@@ -2469,7 +2469,9 @@ pub(crate) fn await_controller_backup_source(
             // observations. It has no disposal API; failures stay denied.
             source.run(&mut hold)
         }));
-        if !matches!(&requested, Ok(Ok(()))) { initial.storage.refuse(); }
+        if !matches!(&requested, Ok(Ok(()))) {
+            initial.storage.refuse();
+        }
         match requested {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(result) => result,
@@ -7372,15 +7374,25 @@ mod backup_source_carrier_tests {
     }
 
     fn run_guard(source: &str) -> bool {
-        let actual=method(source,"run");
-        let signature:syn::Signature=syn::parse_quote!(fn run(mut self,hold:&mut AppBackupExclusion<'_>)->Result<()>);
-        let expected:syn::Block=syn::parse_quote!({
+        let actual = method(source, "run");
+        let signature: syn::Signature =
+            syn::parse_quote!(fn run(mut self,hold:&mut AppBackupExclusion<'_>)->Result<()>);
+        let expected: syn::Block = syn::parse_quote!({
             self.stage.check_for(self.scope, NativeRole::AppHost)?;
-            let Self { storage, stage, completed, .. } = &mut self;
-            let carrier = AppBackupCarrierTail { completed, local: std::marker::PhantomData };
+            let Self {
+                storage,
+                stage,
+                completed,
+                ..
+            } = &mut self;
+            let carrier = AppBackupCarrierTail {
+                completed,
+                local: std::marker::PhantomData,
+            };
             storage.backup_source(stage, hold, carrier)
         });
-        normalized(&actual.sig)==normalized(&signature) && normalized(&actual.block)==normalized(&expected)
+        normalized(&actual.sig) == normalized(&signature)
+            && normalized(&actual.block) == normalized(&expected)
     }
 
     fn rewrite(source: &str, name: &str, block: syn::Block) -> String {
@@ -7473,10 +7485,7 @@ mod backup_source_carrier_tests {
                 "AppBackupSourceAttempt :: capture (storage , stage , & scope)",
                 "AppBackupSourceAttempt :: capture (storage , replacement , & scope)",
             ),
-            (
-                "source . check_entry () ? ;",
-                "",
-            ),
+            ("source . check_entry () ? ;", ""),
             ("source . run (& mut hold)", "Ok (impossible)"),
             (
                 "let mut source = AppBackupSourceAttempt :: capture (storage , stage , & scope) ;",
@@ -7519,24 +7528,37 @@ mod backup_source_carrier_tests {
 
     #[test]
     fn actual_app_source_carrier_lends_only_its_actual_stage_storage_and_completion_duty() {
-        let source=include_str!("../security_epoch/native_enrollment/owner.rs");
+        let source = include_str!("../security_epoch/native_enrollment/owner.rs");
         assert!(run_guard(source));
-        let actual=normalized(&method(source,"run").block);
-        for (target,replacement) in [
-            ("self . stage . check_for (self . scope , NativeRole :: AppHost) ? ;", ""),
-            ("AppBackupCarrierTail { completed , local : std :: marker :: PhantomData }", "AppBackupCarrierTail { completed : unrelated , local : std :: marker :: PhantomData }"),
-            ("storage . backup_source (stage , hold , carrier)", "unrelated ()"),
-            ("storage . backup_source (stage , hold , carrier)", "storage . backup_source (other , hold , carrier)"),
+        let actual = normalized(&method(source, "run").block);
+        for (target, replacement) in [
+            (
+                "self . stage . check_for (self . scope , NativeRole :: AppHost) ? ;",
+                "",
+            ),
+            (
+                "AppBackupCarrierTail { completed , local : std :: marker :: PhantomData }",
+                "AppBackupCarrierTail { completed : unrelated , local : std :: marker :: PhantomData }",
+            ),
+            (
+                "storage . backup_source (stage , hold , carrier)",
+                "unrelated ()",
+            ),
+            (
+                "storage . backup_source (stage , hold , carrier)",
+                "storage . backup_source (other , hold , carrier)",
+            ),
         ] {
-            assert_eq!(actual.matches(target).count(),1,"{target}");
-            let block=syn::parse_str(&actual.replacen(target,replacement,1)).unwrap();
-            assert!(!run_guard(&rewrite(source,"run",block)),"{target}");
+            assert_eq!(actual.matches(target).count(), 1, "{target}");
+            let block = syn::parse_str(&actual.replacen(target, replacement, 1)).unwrap();
+            assert!(!run_guard(&rewrite(source, "run", block)), "{target}");
         }
         // A stale live post after the consuming root could check a completed
         // counter/original. It cannot be restored as an outer success path.
-        let mut body=method(source,"run").block;
-        body.stmts.insert(3,syn::parse_quote!(hold.check_drained()?;));
-        assert!(!run_guard(&rewrite(source,"run",body)));
+        let mut body = method(source, "run").block;
+        body.stmts
+            .insert(3, syn::parse_quote!(hold.check_drained()?;));
+        assert!(!run_guard(&rewrite(source, "run", body)));
     }
 
     #[test]
@@ -7544,7 +7566,10 @@ mod backup_source_carrier_tests {
         let source = include_str!("../security_epoch/native_enrollment/owner.rs");
         let actual = method(source, "drop").block;
         let expected: syn::Block = syn::parse_quote!({
-            if !self.completed { self.stage.refuse(); self.storage.refuse(); }
+            if !self.completed {
+                self.stage.refuse();
+                self.storage.refuse();
+            }
         });
         assert_eq!(normalized(&actual), normalized(&expected));
         let body = normalized(&actual);
@@ -7559,7 +7584,9 @@ mod backup_source_carrier_tests {
 const _: () = {
     macro_rules! assert_not_impl {
         ($owner:ty,$bound:path) => {{
-            trait Ambiguous<T> { fn check() {} }
+            trait Ambiguous<T> {
+                fn check() {}
+            }
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <$owner as Ambiguous<_>>::check;
@@ -7578,17 +7605,186 @@ const _: () = {
     assert_not_impl!(AppBackupCarrierTail<'static>, AsRef<std::fs::File>);
     assert_not_impl!(AppBackupCarrierTail<'static>, serde::Serialize);
     assert_not_impl!(AppBackupCarrierTail<'static>, serde::Deserialize<'static>);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, Clone);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, Copy);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, Default);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, std::fmt::Debug);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, Send);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, Sync);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, std::ops::Deref);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, std::os::fd::AsFd);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, std::os::fd::AsRawFd);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, std::os::fd::IntoRawFd);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, AsRef<std::fs::File>);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, serde::Serialize);
-    assert_not_impl!(AppBackupTerminalCommit<'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static, 'static>, serde::Deserialize<'static>);
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        Clone
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        Copy
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        Default
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        std::fmt::Debug
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        Send
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        Sync
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        std::ops::Deref
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        std::os::fd::AsFd
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        std::os::fd::AsRawFd
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        std::os::fd::IntoRawFd
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        AsRef<std::fs::File>
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        serde::Serialize
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        serde::Deserialize<'static>
+    );
 };

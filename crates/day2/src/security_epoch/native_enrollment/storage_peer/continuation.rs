@@ -2185,9 +2185,11 @@ impl CurrentStoragePeerPhase<'_> {
                     "backup_app_disposal_freeze_context"
                 );
                 self.owner.disposition.check(self.exchange.sequence)?;
-                ensure!(matches!(&self.owner, PeerPhaseOwner::Borrowed(_))
-                    && self.owner.origin == ConnectionOrigin::Initial,
-                    "backup_app_disposal_initial_owner_required");
+                ensure!(
+                    matches!(&self.owner, PeerPhaseOwner::Borrowed(_))
+                        && self.owner.origin == ConnectionOrigin::Initial,
+                    "backup_app_disposal_initial_owner_required"
+                );
                 self.completion = Completion::Refused;
                 self.check(stage)?;
                 #[cfg(not(target_os = "linux"))]
@@ -2241,13 +2243,19 @@ impl CurrentStoragePeerPhase<'_> {
     /// The actual root supplies only its own frozen value, prepared from this
     /// same borrowed peer before counter finish. No post-retirement live check.
     pub(in crate::security_epoch) fn send_and_publish_backup_app_disposed(
-        &mut self, frozen: FrozenBackupAppDisposed,
+        &mut self,
+        frozen: FrozenBackupAppDisposed,
     ) -> Result<()> {
         #[cfg(not(target_os = "linux"))]
-        { let _ = frozen; anyhow::bail!("storage_peer_platform_unsupported"); }
+        {
+            let _ = frozen;
+            anyhow::bail!("storage_peer_platform_unsupported");
+        }
         #[cfg(target_os = "linux")]
         {
-            self.owner.channel.send_frozen_backup_app_disposed(frozen.native)?;
+            self.owner
+                .channel
+                .send_frozen_backup_app_disposed(frozen.native)?;
             self.owner.last_local_request = frozen.last_local_request;
             self.owner.last_remote_request = frozen.last_remote_request;
             self.owner.disposition = Disposition::Ready(frozen.sequence);
@@ -4424,11 +4432,17 @@ mod backup_disposal_receiver_controls {
         let bootstrap = include_str!("../../bootstrap/scheduled_backup/source.rs");
         let actual = selected(bootstrap, "AppBackupSourcePhase", "dispose");
         let body = actual.block.to_token_stream().to_string();
-        assert!(ordered(&body, &[
-            "self . check () ?", "self . await_source_closed () ?",
-            "self . await_source_stopped () ?", "self . check () ?",
-            "AppBackupSourceObservation", "self . physical . finish_source",
-        ]));
+        assert!(ordered(
+            &body,
+            &[
+                "self . check () ?",
+                "self . await_source_closed () ?",
+                "self . await_source_stopped () ?",
+                "self . check () ?",
+                "AppBackupSourceObservation",
+                "self . physical . finish_source",
+            ]
+        ));
         assert_eq!(body.matches("self . await_source_stopped ()").count(), 1);
         assert!(!body.contains("Ready") && !body.contains("finish_known"));
     }
@@ -4563,11 +4577,13 @@ mod backup_disposal_receiver_controls {
             && fields(
                 &actual,
                 "FrozenBackupAppDisposed",
-                &[("native", "native"),
+                &[
+                    ("native", "native"),
                     ("last_local_request", "self.local.original.clone()"),
                     ("last_remote_request", "self.remote_request.clone()"),
                     ("sequence", "self.exchange.sequence"),
-                    ("local", "std::marker::PhantomData")],
+                    ("local", "std::marker::PhantomData"),
+                ],
             )
             && body.matches("self . check (stage)").count() == 2
             && body.matches("AppDisposedSigningLoan {").count() == 1
@@ -4663,7 +4679,10 @@ mod backup_disposal_receiver_controls {
                     ("refused", "Rc::clone(&self.refused)"),
                     ("bytes", "bytes"),
                     ("delivered", "delivered"),
-                    ("failure", "Some(anyhow::Error::new(super::BackupAppDisposedSendFailure { errno: None, short: None }))"),
+                    (
+                        "failure",
+                        "Some(anyhow::Error::new(super::BackupAppDisposedSendFailure { errno: None, short: None }))",
+                    ),
                 ],
             )
             && body

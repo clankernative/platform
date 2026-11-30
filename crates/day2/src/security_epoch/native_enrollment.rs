@@ -310,7 +310,8 @@ pub(in crate::security_epoch) use owner::{
     RetiredRestoredAppNative,
 };
 pub(crate) use owner::{
-    AppBackupTerminal, AppBackupCarrierTail, AppBackupSourceAttempt, AppBackupTerminalCommit,    EnrolledCurrentRequest, EnrolledOriginalClock, EnrolledProcessRoleOwner, EnrolledRoleStage,
+    AppBackupCarrierTail, AppBackupSourceAttempt, AppBackupTerminal, AppBackupTerminalCommit,
+    EnrolledCurrentRequest, EnrolledOriginalClock, EnrolledProcessRoleOwner, EnrolledRoleStage,
     EnrolledStorageStage, FrozenRoleIssuer, NativeConsumerCompletion, NativeConsumerOrigin,
     RestoredAppRefusal, RestoredAppRequestSettlement, SameEnrolledOwner, UnselectedShellRequest,
 };
