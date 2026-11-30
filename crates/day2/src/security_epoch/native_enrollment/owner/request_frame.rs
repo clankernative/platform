@@ -217,10 +217,7 @@ impl EnrolledRequestFrame {
     /// Historical binding checks only, never a fresh native sample, completion
     /// witness or permission to cross an I/O boundary. Both entry and final
     /// retirement inspect these SAME actual fields; no ceiling is copied.
-    fn require_backup_original(
-        &mut self,
-        original: &mut NativeAcquisition,
-    ) -> Result<()> {
+    fn require_backup_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         let requested = (|| {
             ensure!(
                 self.inner.guard.is_none(),
@@ -894,7 +891,11 @@ mod tests {
         // Binding is historical comparison, never a fresh grant. The final
         // actual clock must still reject equality, even after entry passed.
         frame.require_backup_original(&mut narrower).unwrap();
-        assert!(frame.retire_scheduled_backup(&mut clock, &mut narrower).is_err());
+        assert!(
+            frame
+                .retire_scheduled_backup(&mut clock, &mut narrower)
+                .is_err()
+        );
         assert!(frame.original_mut().remaining().is_err());
         fixture_observe_at(&mut narrower, backup.0);
         assert!(narrower.remaining().is_err());
