@@ -939,36 +939,55 @@ mod tests {
         // Transport DATA fixture only: NOT an authenticated Source, native
         // original, role, first holder, retirement or disposal permission.
         FrozenBackupAppDisposedPacket {
-            socket: Rc::clone(&channel.socket), refused: Rc::clone(&channel.refused),
-            bytes: bytes.to_vec(), delivered: Transcript::new(Protocol::InitialStorage, Actor::App),
-            failure: Some(anyhow::Error::new(BackupAppDisposedSendFailure { errno: None, short: None })),
+            socket: Rc::clone(&channel.socket),
+            refused: Rc::clone(&channel.refused),
+            bytes: bytes.to_vec(),
+            delivered: Transcript::new(Protocol::InitialStorage, Actor::App),
+            failure: Some(anyhow::Error::new(BackupAppDisposedSendFailure {
+                errno: None,
+                short: None,
+            })),
         }
     }
 
     #[test]
-    fn actual_terminal_single_send_publishes_cursor_only_after_the_whole_kernel_packet() -> Result<()> {
-        let (mut channel, peer)=data_channel(SocketType::SEQPACKET)?;
-        let payload=b"terminal packet component DATA";
-        let packet=terminal_data_packet(&channel,payload);
+    fn actual_terminal_single_send_publishes_cursor_only_after_the_whole_kernel_packet()
+    -> Result<()> {
+        let (mut channel, peer) = data_channel(SocketType::SEQPACKET)?;
+        let payload = b"terminal packet component DATA";
+        let packet = terminal_data_packet(&channel, payload);
         channel.send_frozen_backup_app_disposed(packet)?;
         assert!(!channel.refused.get());
-        assert!(channel.transcript.as_ref().and_then(Transcript::next)
-            .is_some_and(|(_,frame)|frame.protocol==Protocol::InitialStorage));
-        let mut peer=File::from(peer);
-        let mut bytes=[0_u8;128];
-        let count=std::io::Read::read(&mut peer,&mut bytes)?;
-        assert_eq!(&bytes[..count],payload);
-        assert_eq!(std::io::Read::read(&mut peer,&mut bytes).unwrap_err().kind(),std::io::ErrorKind::WouldBlock);
+        assert!(
+            channel
+                .transcript
+                .as_ref()
+                .and_then(Transcript::next)
+                .is_some_and(|(_, frame)| frame.protocol == Protocol::InitialStorage)
+        );
+        let mut peer = File::from(peer);
+        let mut bytes = [0_u8; 128];
+        let count = std::io::Read::read(&mut peer, &mut bytes)?;
+        assert_eq!(&bytes[..count], payload);
+        assert_eq!(
+            std::io::Read::read(&mut peer, &mut bytes)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
         Ok(())
     }
 
     #[test]
-    fn actual_terminal_closed_peer_preserves_the_actual_errno_and_never_publishes_cursor() -> Result<()> {
-        let (mut channel, peer)=data_channel(SocketType::SEQPACKET)?;
-        let packet=terminal_data_packet(&channel,b"closed peer component DATA");
+    fn actual_terminal_closed_peer_preserves_the_actual_errno_and_never_publishes_cursor()
+    -> Result<()> {
+        let (mut channel, peer) = data_channel(SocketType::SEQPACKET)?;
+        let packet = terminal_data_packet(&channel, b"closed peer component DATA");
         drop(peer);
-        let error=channel.send_frozen_backup_app_disposed(packet).unwrap_err();
-        let actual=error.downcast_ref::<BackupAppDisposedSendFailure>().unwrap();
+        let error = channel.send_frozen_backup_app_disposed(packet).unwrap_err();
+        let actual = error
+            .downcast_ref::<BackupAppDisposedSendFailure>()
+            .unwrap();
         assert!(actual.errno.is_some() && actual.short.is_none());
         assert!(channel.refused.get() && channel.transcript.is_none());
         Ok(())
@@ -976,23 +995,32 @@ mod tests {
 
     #[test]
     fn actual_terminal_full_queue_does_not_wait_retry_or_publish_a_cursor() -> Result<()> {
-        let (mut channel, _peer)=data_channel(SocketType::SEQPACKET)?;
-        let payload=[0x5a_u8;MAX_PACKET];
-        let mut full=false;
+        let (mut channel, _peer) = data_channel(SocketType::SEQPACKET)?;
+        let payload = [0x5a_u8; MAX_PACKET];
+        let mut full = false;
         // Bounded setup fills this real local socket only. The actual method
         // below receives the same whole packet size and gets ONE attempt.
         for _ in 0..4096 {
-            match net::send(&channel.socket,&payload,SendFlags::DONTWAIT|SendFlags::NOSIGNAL) {
-                Ok(count)=>assert_eq!(count,payload.len()),
-                Err(Errno::WOULDBLOCK)=>{full=true;break;},
-                Err(error)=>return Err(error.into()),
+            match net::send(
+                &channel.socket,
+                &payload,
+                SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+            ) {
+                Ok(count) => assert_eq!(count, payload.len()),
+                Err(Errno::WOULDBLOCK) => {
+                    full = true;
+                    break;
+                }
+                Err(error) => return Err(error.into()),
             }
         }
-        ensure!(full,"terminal fixture queue did not fill");
-        let packet=terminal_data_packet(&channel,&payload);
-        let error=channel.send_frozen_backup_app_disposed(packet).unwrap_err();
-        let actual=error.downcast_ref::<BackupAppDisposedSendFailure>().unwrap();
-        assert!(actual.errno==Some(Errno::WOULDBLOCK) && actual.short.is_none());
+        ensure!(full, "terminal fixture queue did not fill");
+        let packet = terminal_data_packet(&channel, &payload);
+        let error = channel.send_frozen_backup_app_disposed(packet).unwrap_err();
+        let actual = error
+            .downcast_ref::<BackupAppDisposedSendFailure>()
+            .unwrap();
+        assert!(actual.errno == Some(Errno::WOULDBLOCK) && actual.short.is_none());
         assert!(channel.refused.get() && channel.transcript.is_none());
         Ok(())
     }
