@@ -13,7 +13,7 @@ pub(in crate::security_epoch) mod journal;
 pub(in crate::security_epoch) mod requester;
 pub(in crate::security_epoch) mod reservation;
 
-const MAX_PAYLOAD: usize = 16_384;
+pub(in crate::security_epoch) const MAX_PAYLOAD: usize = 16_384;
 const SLOT_DOMAIN: &str = "day2-scheduled-backup-slot-v1";
 const INTENT_DOMAIN: &str = "day2-scheduled-backup-intent-v1";
 

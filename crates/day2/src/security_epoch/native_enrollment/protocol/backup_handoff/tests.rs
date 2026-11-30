@@ -4,6 +4,507 @@ use super::*;
 use crate::security_epoch::native_enrollment::protocol::{IssuerData, KeyOwner, ProcessData};
 use serde_json::{Value, json};
 
+fn controller_descriptor(
+    key: &KeyOwner,
+    intent: &[u8],
+    pending: &[u8],
+) -> Result<SignedControllerSourceData> {
+    let data = ControllerSourceDescriptorData {
+        issuer: Digest::new(b"synthetic whole certificate"),
+        policy: Digest::new(b"synthetic policy"),
+        action: Digest::new(b"synthetic SAME saved action"),
+        original: Digest::new(b"synthetic SAME original"),
+        courier_request: Digest::new(b"synthetic exact request wire"),
+        receiver_challenge: Digest::new(b"synthetic Job challenge"),
+        issuer_challenge: Digest::new(b"synthetic distinct issuer challenge"),
+        intent_wire: Digest::new(intent),
+        pending_wire: Digest::new(pending),
+    };
+    Ok(SignedControllerSourceData {
+        signature: key.sign(CONTROLLER_RESPONSE_PURPOSE, &data)?,
+        data,
+    })
+}
+
+fn controller_raw_frame(intent: &[u8], pending: &[u8], descriptor: &[u8]) -> Vec<u8> {
+    let mut bytes = CONTROLLER_RESPONSE_MAGIC.to_vec();
+    for n in [intent.len(), pending.len(), descriptor.len()] {
+        bytes.extend_from_slice(&u32::try_from(n).unwrap().to_le_bytes());
+    }
+    bytes.extend_from_slice(intent);
+    bytes.extend_from_slice(pending);
+    bytes.extend_from_slice(descriptor);
+    bytes
+}
+
+fn issuer_challenge(f: &Fixture) -> Result<(Vec<u8>, SignedIssuerControllerChallengeData)> {
+    let request = CourierRequestData {
+        intent: Digest::new(b"synthetic raw held intent"),
+        pending: f.pending.digest_data()?,
+        receiver_challenge: Digest::new(b"synthetic Job reply challenge"),
+    };
+    let wire = request.encode_data()?;
+    let data = IssuerControllerChallengeData {
+        issuer: f.certificate.digest()?,
+        policy: f.policy.digest()?,
+        controller_process: Digest::new(b"synthetic real-peer comparison only"),
+        courier_request: courier_request_commitment_data(&wire)?,
+        intent: request.intent,
+        pending: request.pending,
+        receiver_challenge: request.receiver_challenge,
+        issuer_challenge: Digest::new(b"synthetic distinct issuer challenge"),
+    };
+    let signature = f.issuer.sign(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &data)?;
+    Ok((
+        wire,
+        SignedIssuerControllerChallengeData { data, signature },
+    ))
+}
+
+#[test]
+fn live_issuer_challenge_separates_independent_local_bindings_from_authenticated_introduced_data()
+-> Result<()> {
+    let f = fixture()?;
+    let (request, signed) = issuer_challenge(&f)?;
+    let local = ControllerChallengeLocalData {
+        controller_process: signed.data.controller_process.clone(),
+        intent: signed.data.intent.clone(),
+        pending: signed.data.pending.clone(),
+    };
+    signed.verify_for_controller_data(&f.policy, &f.certificate, &local)?;
+    signed.require_request_data(&request)?;
+    let wire = signed.encode_data()?;
+    assert!(wire.len() <= MAX_DATA_BYTES);
+    assert!(decode_issuer_controller_challenge_data(&wire)? == signed);
+    for field in [
+        "issuer",
+        "policy",
+        "controller_process",
+        "intent",
+        "pending",
+    ] {
+        let mut changed = serde_json::to_value(&signed)?;
+        changed["data"][field] = serde_json::to_value(Digest::new(field.as_bytes()))?;
+        let mut changed: SignedIssuerControllerChallengeData = serde_json::from_value(changed)?;
+        changed.signature = f
+            .issuer
+            .sign(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &changed.data)?;
+        assert!(
+            changed
+                .verify_for_controller_data(&f.policy, &f.certificate, &local)
+                .is_err()
+        );
+    }
+    // These fields are authentic introduced DATA, not preknown Controller
+    // state. The issuer's OWN frozen request/nonce must reject a changed echo.
+    for field in ["courier_request", "receiver_challenge", "issuer_challenge"] {
+        let mut value = serde_json::to_value(&signed)?;
+        value["data"][field] = serde_json::to_value(Digest::new(field.as_bytes()))?;
+        let mut changed: SignedIssuerControllerChallengeData = serde_json::from_value(value)?;
+        changed.signature = f
+            .issuer
+            .sign(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &changed.data)?;
+        changed.verify_for_controller_data(&f.policy, &f.certificate, &local)?;
+        assert!(changed.data != signed.data);
+        if field != "issuer_challenge" {
+            assert!(changed.require_request_data(&request).is_err());
+        } else {
+            assert_ne!(changed.data.issuer_challenge, signed.data.issuer_challenge);
+        }
+    }
+    let mut reflected = signed.clone();
+    reflected.data.issuer_challenge = reflected.data.receiver_challenge.clone();
+    reflected.signature = f
+        .issuer
+        .sign(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &reflected.data)?;
+    assert!(
+        reflected
+            .verify_for_controller_data(&f.policy, &f.certificate, &local)
+            .is_err()
+    );
+    assert!(reflected.require_request_data(&request).is_err());
+    for purpose in [
+        PENDING_PURPOSE,
+        COMPARISON_PURPOSE,
+        CONTROLLER_RESPONSE_PURPOSE,
+    ] {
+        let mut other = signed.clone();
+        other.signature = f.issuer.sign(purpose, &other.data)?;
+        assert!(
+            other
+                .verify_for_controller_data(&f.policy, &f.certificate, &local)
+                .is_err()
+        );
+    }
+    let mut wrong_key = signed.clone();
+    wrong_key.signature = f
+        .controller
+        .sign(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &wrong_key.data)?;
+    assert!(
+        wrong_key
+            .verify_for_controller_data(&f.policy, &f.certificate, &local)
+            .is_err()
+    );
+    let same_key_foreign_certificate = certificate(&f.root, &f.issuer, &f.policy, 2)?;
+    assert!(
+        signed
+            .verify_for_controller_data(&f.policy, &same_key_foreign_certificate, &local)
+            .is_err()
+    );
+    let mut reencoded = request.clone();
+    reencoded.push(b' ');
+    assert!(decode_courier_request_data(&reencoded)? == decode_courier_request_data(&request)?);
+    assert!(signed.require_request_data(&reencoded).is_err());
+    Ok(())
+}
+
+#[test]
+fn live_issuer_challenge_wire_is_one_bounded_unique_key_map_with_private_errors() -> Result<()> {
+    let f = fixture()?;
+    let (_, signed) = issuer_challenge(&f)?;
+    let value = serde_json::to_value(&signed)?;
+    let baseline = serde_json::to_string(&value)?;
+    assert!(decode_issuer_controller_challenge_data(baseline.as_bytes())? == signed);
+    let data = serde_json::to_string(&value["data"])?;
+    assert_eq!(baseline.matches(&data).count(), 1);
+    for field in [
+        "issuer",
+        "policy",
+        "controller_process",
+        "courier_request",
+        "intent",
+        "pending",
+        "receiver_challenge",
+        "issuer_challenge",
+    ] {
+        let mut missing = value.clone();
+        missing["data"].as_object_mut().unwrap().remove(field);
+        assert!(decode_issuer_controller_challenge_data(&serde_json::to_vec(&missing)?).is_err());
+        let duplicate = format!("{{{field:?}:{},{}", value["data"][field], &data[1..]);
+        let changed = baseline.replacen(&data, &duplicate, 1);
+        assert_ne!(changed, baseline);
+        assert!(decode_issuer_controller_challenge_data(changed.as_bytes()).is_err());
+    }
+    for field in ["kind", "data", "signature"] {
+        let mut missing = value.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(decode_issuer_controller_challenge_data(&serde_json::to_vec(&missing)?).is_err());
+        let duplicate = format!("{{{field:?}:{},{}", value[field], &baseline[1..]);
+        assert!(decode_issuer_controller_challenge_data(duplicate.as_bytes()).is_err());
+    }
+    let mut private = value.clone();
+    private["private"] = json!("SYNTHETIC_PRIVATE_NEVER_FORMAT");
+    let error = decode_issuer_controller_challenge_data(&serde_json::to_vec(&private)?)
+        .err()
+        .unwrap();
+    assert!(!error.to_string().contains("SYNTHETIC_PRIVATE"));
+    let mut version = value;
+    version["kind"] = json!("live_issuer_controller_challenge_v2");
+    assert!(decode_issuer_controller_challenge_data(&serde_json::to_vec(&version)?).is_err());
+    for shape in [
+        json!([]),
+        json!(null),
+        json!("synthetic non-map"),
+        json!([
+            signed.data.issuer,
+            signed.data.policy,
+            signed.data.controller_process,
+            signed.data.courier_request,
+            signed.data.intent,
+            signed.data.pending,
+            signed.data.receiver_challenge,
+            signed.data.issuer_challenge,
+        ]),
+    ] {
+        let mut changed = serde_json::to_value(&signed)?;
+        changed["data"] = shape;
+        assert!(decode_issuer_controller_challenge_data(&serde_json::to_vec(&changed)?).is_err());
+    }
+    for invalid in [b"[]".as_slice(), b"null", b"{}", b"{", b""] {
+        assert!(decode_issuer_controller_challenge_data(invalid).is_err());
+    }
+    assert!(decode_issuer_controller_challenge_data(&vec![b' '; 1_025]).is_err());
+    Ok(())
+}
+
+#[test]
+fn held_controller_frame_preserves_maximum_raw_bytes_without_widening_generic_packets() -> Result<()>
+{
+    let f = fixture()?;
+    let intent = vec![b'"'; crate::security_epoch::scheduled_backup::MAX_PAYLOAD];
+    let mut pending = serde_json::to_vec(&f.pending)?;
+    pending.resize(MAX_DATA_BYTES, b' ');
+    let signed = controller_descriptor(&f.controller, &intent, &pending)?;
+    let descriptor = serde_json::to_vec(&signed)?;
+    assert_eq!(descriptor.len(), 939);
+    assert!(descriptor.len() <= MAX_DATA_BYTES);
+    assert_eq!(MAX_CONTROLLER_RESPONSE_BYTES, 18_460);
+    assert_eq!(super::super::MAX_PACKET, 8_192);
+    let wire = encode_controller_response_data(&intent, &pending, &signed)?;
+    assert_eq!(wire, controller_raw_frame(&intent, &pending, &descriptor));
+    assert_eq!(wire.len(), 28 + 16_384 + 1_024 + descriptor.len());
+    let decoded = decode_controller_response_data(&wire)?;
+    assert_eq!(decoded.intent, intent);
+    assert_eq!(decoded.pending, pending);
+    assert!(decoded.signed == signed);
+    let mut full_descriptor = descriptor.clone();
+    full_descriptor.resize(MAX_DATA_BYTES, b' ');
+    let full = controller_raw_frame(&intent, &pending, &full_descriptor);
+    assert_eq!(full.len(), MAX_CONTROLLER_RESPONSE_BYTES);
+    let full_decoded = decode_controller_response_data(&full)?;
+    assert_eq!(full_decoded.intent, intent);
+    assert_eq!(full_decoded.pending, pending);
+    assert!(full_decoded.signed == signed);
+    verify(
+        &f.controller.public(),
+        CONTROLLER_RESPONSE_PURPOSE,
+        &decoded.signed.data,
+        &decoded.signed.signature,
+    )?;
+    for purpose in [PENDING_PURPOSE, COMPARISON_PURPOSE] {
+        assert!(
+            verify(
+                &f.controller.public(),
+                purpose,
+                &decoded.signed.data,
+                &decoded.signed.signature
+            )
+            .is_err()
+        );
+    }
+    // This is a raw framing fixture, deliberately not a native intent or a
+    // valid source. A signature and complete bytes construct no native owner.
+    assert!(
+        crate::security_epoch::scheduled_backup::requester::require_issuer_cohort_data(
+            decoded.intent,
+            &signed.data.issuer
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn held_controller_lengths_reject_all_truncations_tails_and_oversized_parts_before_parsing()
+-> Result<()> {
+    let f = fixture()?;
+    let intent = b"synthetic raw intent";
+    let pending = serde_json::to_vec(&f.pending)?;
+    let signed = controller_descriptor(&f.controller, intent, &pending)?;
+    let wire = encode_controller_response_data(intent, &pending, &signed)?;
+    for n in 0..wire.len() {
+        assert!(decode_controller_response_data(&wire[..n]).is_err());
+    }
+    let mut tail = wire.clone();
+    tail.push(0);
+    assert!(decode_controller_response_data(&tail).is_err());
+    for slot in 0..3 {
+        for length in [0, u32::MAX, 18_460] {
+            let mut changed = wire.clone();
+            let start = 16 + slot * 4;
+            changed[start..start + 4].copy_from_slice(&length.to_le_bytes());
+            assert!(decode_controller_response_data(&changed).is_err());
+        }
+    }
+    for position in 0..16 {
+        let mut changed = wire.clone();
+        changed[position] ^= 1;
+        assert!(decode_controller_response_data(&changed).is_err());
+    }
+    for (i, p, s) in [
+        (16_385, 1, 1),
+        (1, 1_025, 1),
+        (1, 1, 1_025),
+        (usize::MAX, 1, 1),
+    ] {
+        assert!(controller_response_size(i, p, s).is_err());
+    }
+    assert!(encode_controller_response_data(&vec![0; 16_385], &pending, &signed).is_err());
+    assert!(encode_controller_response_data(intent, &vec![0; 1_025], &signed).is_err());
+    assert!(decode_controller_response_data(&vec![0; 18_461]).is_err());
+    Ok(())
+}
+
+#[test]
+fn held_controller_descriptor_is_strict_and_binds_original_wire_and_distinct_challenges()
+-> Result<()> {
+    let f = fixture()?;
+    let intent = b"synthetic frozen raw intent";
+    let pending = serde_json::to_vec(&f.pending)?;
+    let signed = controller_descriptor(&f.controller, intent, &pending)?;
+    let descriptor = serde_json::to_vec(&signed)?;
+    let value = serde_json::to_value(&signed)?;
+    // Both the outer baseline and its searched inner object come from the
+    // SAME Value serialization. Typed struct field order is different.
+    let sorted_baseline = serde_json::to_string(&value)?;
+    let sorted_data = serde_json::to_string(&value["data"])?;
+    assert_eq!(sorted_baseline.matches(&sorted_data).count(), 1);
+    assert!(
+        decode_controller_response_data(&controller_raw_frame(
+            intent,
+            &pending,
+            sorted_baseline.as_bytes()
+        ))?
+        .signed
+            == signed
+    );
+    for field in ["kind", "data", "signature"] {
+        let mut missing = value.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(
+            decode_controller_response_data(&controller_raw_frame(
+                intent,
+                &pending,
+                &serde_json::to_vec(&missing)?
+            ))
+            .is_err()
+        );
+        let duplicate = format!(
+            "{{{field:?}:{},{}",
+            value[field],
+            &std::str::from_utf8(&descriptor)?[1..]
+        );
+        assert!(
+            decode_controller_response_data(&controller_raw_frame(
+                intent,
+                &pending,
+                duplicate.as_bytes()
+            ))
+            .is_err()
+        );
+    }
+    for field in [
+        "issuer",
+        "policy",
+        "action",
+        "original",
+        "courier_request",
+        "receiver_challenge",
+        "issuer_challenge",
+        "intent_wire",
+        "pending_wire",
+    ] {
+        let mut missing = value.clone();
+        missing["data"].as_object_mut().unwrap().remove(field);
+        assert!(
+            decode_controller_response_data(&controller_raw_frame(
+                intent,
+                &pending,
+                &serde_json::to_vec(&missing)?
+            ))
+            .is_err()
+        );
+        let duplicate = format!("{{{field:?}:{},{}", value["data"][field], &sorted_data[1..]);
+        let changed = sorted_baseline.replacen(&sorted_data, &duplicate, 1);
+        assert_ne!(changed, sorted_baseline);
+        assert!(
+            decode_controller_response_data(&controller_raw_frame(
+                intent,
+                &pending,
+                changed.as_bytes()
+            ))
+            .is_err()
+        );
+    }
+    let mut private = value.clone();
+    private["private"] = json!("SYNTHETIC_PRIVATE_NEVER_FORMAT");
+    let error = decode_controller_response_data(&controller_raw_frame(
+        intent,
+        &pending,
+        &serde_json::to_vec(&private)?,
+    ))
+    .err()
+    .unwrap();
+    assert!(!error.to_string().contains("SYNTHETIC_PRIVATE"));
+    let mut version = value;
+    version["kind"] = json!("held_controller_response_v2");
+    assert!(
+        decode_controller_response_data(&controller_raw_frame(
+            intent,
+            &pending,
+            &serde_json::to_vec(&version)?
+        ))
+        .is_err()
+    );
+    let mut changed = intent.to_vec();
+    changed.push(b' ');
+    assert!(encode_controller_response_data(&changed, &pending, &signed).is_err());
+    let mut changed_pending = pending.clone();
+    changed_pending.push(b' ');
+    assert!(encode_controller_response_data(intent, &changed_pending, &signed).is_err());
+    let mut reflected = signed.clone();
+    reflected.data.issuer_challenge = reflected.data.receiver_challenge.clone();
+    assert!(encode_controller_response_data(intent, &pending, &reflected).is_err());
+    let mut signature = signed.clone();
+    signature.signature = "!".repeat(86);
+    assert!(encode_controller_response_data(intent, &pending, &signature).is_err());
+    for shape in [
+        json!([]),
+        json!(null),
+        json!("synthetic non-map"),
+        json!([
+            signed.data.issuer,
+            signed.data.policy,
+            signed.data.action,
+            signed.data.original,
+            signed.data.courier_request,
+            signed.data.receiver_challenge,
+            signed.data.issuer_challenge,
+            signed.data.intent_wire,
+            signed.data.pending_wire,
+        ]),
+    ] {
+        let mut changed = serde_json::to_value(&signed)?;
+        changed["data"] = shape;
+        assert!(
+            decode_controller_response_data(&controller_raw_frame(
+                intent,
+                &pending,
+                &serde_json::to_vec(&changed)?
+            ))
+            .is_err()
+        );
+    }
+    // Recompute and genuinely sign the descriptor for these changed bytes so
+    // a stale digest cannot hide a missing Pending map-shape guard.
+    for data in [
+        serde_json::to_value(&f.pending.data)?,
+        json!([
+            f.pending.data.issuer,
+            f.pending.data.policy,
+            f.pending.data.controller_key,
+            f.pending.data.envelope,
+        ]),
+    ] {
+        let array = serde_json::to_vec(&json!([data, f.pending.signature]))?;
+        let correctly_bound = controller_descriptor(&f.controller, intent, &array)?;
+        assert!(encode_controller_response_data(intent, &array, &correctly_bound).is_err());
+        assert!(
+            decode_controller_response_data(&controller_raw_frame(
+                intent,
+                &array,
+                &serde_json::to_vec(&correctly_bound)?
+            ))
+            .is_err()
+        );
+    }
+    let nested = serde_json::to_vec(&json!({"data":[
+        f.pending.data.issuer, f.pending.data.policy,
+        f.pending.data.controller_key, f.pending.data.envelope,
+    ],"signature":f.pending.signature}))?;
+    let correctly_bound = controller_descriptor(&f.controller, intent, &nested)?;
+    assert!(encode_controller_response_data(intent, &nested, &correctly_bound).is_err());
+    assert!(
+        decode_controller_response_data(&controller_raw_frame(
+            intent,
+            &nested,
+            &serde_json::to_vec(&correctly_bound)?
+        ))
+        .is_err()
+    );
+    Ok(())
+}
+
 struct Fixture {
     root: KeyOwner,
     issuer: KeyOwner,
@@ -12,6 +513,7 @@ struct Fixture {
     certificate: IssuerCertificate,
     pending: SignedPendingData,
     comparison: SignedRecipientData,
+    issuer_page: EnvelopeData,
 }
 
 fn certificate(
@@ -81,12 +583,14 @@ fn fixture() -> Result<Fixture> {
         signature: controller.sign(PENDING_PURPOSE, &data)?,
         data,
     };
+    let issuer_page = EnvelopeData::from_bytes_data([29; day2_completion_page::FRAME_BYTES]);
     let data = RecipientData {
         issuer: certificate.digest()?,
         policy: policy.digest()?,
         pending: pending.digest_data()?,
         courier_request: Digest::new(b"synthetic actual request bytes"),
         receiver_challenge: Digest::new(b"synthetic receiver challenge"),
+        issuer_page: issuer_page.issuer_reply_digest_data()?,
     };
     let comparison = SignedRecipientData {
         signature: issuer.sign(COMPARISON_PURPOSE, &data)?,
@@ -100,6 +604,7 @@ fn fixture() -> Result<Fixture> {
         certificate,
         pending,
         comparison,
+        issuer_page,
     })
 }
 
@@ -113,6 +618,7 @@ impl Fixture {
                 &self.pending.data,
                 &self.comparison.data.courier_request,
                 &self.comparison.data.receiver_challenge,
+                &self.issuer_page,
             ),
         )
     }
@@ -194,6 +700,7 @@ fn actual_signed_data_refuses_same_root_generation_mixing_and_every_recipient_jo
         "pending",
         "courier_request",
         "receiver_challenge",
+        "issuer_page",
     ] {
         let mut value = serde_json::to_value(&f.comparison.data)?;
         value[field] = serde_json::to_value(Digest::new(b"different comparison field"))?;
@@ -227,6 +734,7 @@ fn actual_signed_data_refuses_same_root_generation_mixing_and_every_recipient_jo
                     &f.pending.data,
                     &f.comparison.data.courier_request,
                     &f.comparison.data.receiver_challenge,
+                    &f.issuer_page,
                 )
             )
             .is_err()
@@ -267,9 +775,7 @@ fn receiver_ack_joins_the_exact_prior_comparison_and_replay_never_selects_a_fres
     let ack = f.ack()?;
     for _ in 0..2 {
         let bytes = PacketData::Ack { ack: ack.clone() }.encode_data()?;
-        let PacketData::Ack { ack: decoded } = decode_data(&bytes)? else {
-            panic!("wrong fixed kind")
-        };
+        let PacketData::Ack { ack: decoded } = decode_data(&bytes)?;
         assert!(decoded == ack);
         decoded.require_exact_data(&f.pending, &f.comparison)?;
         // DATA is replayable. A fresh context still has a different challenge
@@ -287,7 +793,7 @@ fn receiver_ack_joins_the_exact_prior_comparison_and_replay_never_selects_a_fres
                         &f.policy,
                         &f.certificate,
                         &f.pending,
-                        (&f.pending.data, request, challenge)
+                        (&f.pending.data, request, challenge, &f.issuer_page)
                     )
                     .is_err()
             );
@@ -318,47 +824,266 @@ fn receiver_ack_joins_the_exact_prior_comparison_and_replay_never_selects_a_fres
 fn bounded_fixed_codec_rejects_duplicate_unknown_sequence_and_noncanonical_envelope_data()
 -> Result<()> {
     let f = fixture()?;
-    let records = [
-        PacketData::Comparison {
-            comparison: f.comparison.clone(),
-        },
-        PacketData::Ack { ack: f.ack()? },
-    ];
-    for (packet, exact_bytes) in records.into_iter().zip([583, 380]) {
-        let bytes = packet.encode_data()?;
-        assert!(decode_data(&bytes)? == packet);
-        assert_eq!(bytes.len(), exact_bytes);
-        assert!(bytes.len() <= MAX_DATA_BYTES);
-        let original: Value = serde_json::from_slice(&bytes)?;
-        for extra in ["private_unrecognized_field", "another_field"] {
-            let mut changed = original.clone();
-            changed[extra] = json!("SYNTHETIC_FOREIGN_VALUE_NEVER_FORMAT");
-            let error = decode_data(&serde_json::to_vec(&changed)?).err().unwrap();
-            assert!(!error.to_string().contains("SYNTHETIC_FOREIGN_VALUE"));
-        }
-        let text = String::from_utf8(bytes.clone())?;
-        let duplicate = text.replacen("{", "{\"kind\":\"ack\",", 1);
-        assert!(decode_data(duplicate.as_bytes()).is_err());
+    let packet = PacketData::Ack { ack: f.ack()? };
+    let bytes = packet.encode_data()?;
+    assert!(decode_data(&bytes)? == packet);
+    assert_eq!(bytes.len(), 380);
+    assert!(bytes.len() <= MAX_DATA_BYTES);
+    let original: Value = serde_json::from_slice(&bytes)?;
+    for extra in ["private_unrecognized_field", "another_field"] {
         let mut changed = original.clone();
-        changed["kind"] = json!("unsupported");
-        assert!(decode_data(&serde_json::to_vec(&changed)?).is_err());
-        for pointer in match packet {
-            PacketData::Comparison { .. } => &["/comparison", "/comparison/data"][..],
-            PacketData::Ack { .. } => &["/ack"][..],
-        } {
-            let mut changed = original.clone();
-            *changed.pointer_mut(pointer).unwrap() = json!([]);
-            assert!(decode_data(&serde_json::to_vec(&changed)?).is_err());
-            let mut changed = original.clone();
-            changed.pointer_mut(pointer).unwrap()["extra"] = json!(0);
-            assert!(decode_data(&serde_json::to_vec(&changed)?).is_err());
-        }
+        changed[extra] = json!("SYNTHETIC_FOREIGN_VALUE_NEVER_FORMAT");
+        let error = decode_data(&serde_json::to_vec(&changed)?).err().unwrap();
+        assert!(!error.to_string().contains("SYNTHETIC_FOREIGN_VALUE"));
     }
-    assert!(decode_data(br#"{"kind":"pending","pending":{}}"#).is_err());
+    let text = String::from_utf8(bytes)?;
+    let duplicate = text.replacen("{", "{\"kind\":\"ack\",", 1);
+    assert!(decode_data(duplicate.as_bytes()).is_err());
+    let mut changed = original.clone();
+    changed["kind"] = json!("unsupported");
+    assert!(decode_data(&serde_json::to_vec(&changed)?).is_err());
+    let mut changed = original.clone();
+    changed["ack"] = json!([]);
+    assert!(decode_data(&serde_json::to_vec(&changed)?).is_err());
+    let mut changed = original.clone();
+    changed["ack"]["extra"] = json!(0);
+    assert!(decode_data(&serde_json::to_vec(&changed)?).is_err());
+    // The old standalone Pending form remains refused; Pending is carried
+    // only in the retained capture packet. No dual parser is restored.
+    let old_pending = serde_json::to_vec(&json!({"kind":"pending","pending":f.pending}))?;
+    assert_eq!(old_pending.len(), 874);
+    assert!(decode_data(&old_pending).is_err());
     assert!(decode_data(&[]).is_err());
     assert!(decode_data(&vec![b' '; MAX_DATA_BYTES + 1]).is_err());
     assert!(decode_data(b"[]").is_err());
     assert!(decode_data(b"{\"kind\":\"ack\"}").is_err());
+    Ok(())
+}
+
+impl Fixture {
+    fn reply(&self) -> IssuerReplyData {
+        IssuerReplyData {
+            comparison: self.comparison.clone(),
+            issuer_page: self.issuer_page.clone(),
+        }
+    }
+}
+
+// Independent malformed-wire builder. Positive roundtrips always use the
+// production encoder; this helper deliberately bypasses its digest guard.
+fn issuer_wire(frame: &EnvelopeData, json: &[u8]) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(ISSUER_REPLY_MAGIC);
+    bytes.extend_from_slice(&frame.bytes_data()?);
+    bytes.extend_from_slice(&u32::try_from(json.len())?.to_le_bytes());
+    bytes.extend_from_slice(json);
+    Ok(bytes)
+}
+
+#[test]
+fn fixed_issuer_reply_binds_every_page_byte_to_transmitted_and_independent_expected_data()
+-> Result<()> {
+    let f = fixture()?;
+    let reply = f.reply();
+    let encoded = reply.encode_data()?;
+    assert!(decode_issuer_reply_data(&encoded)? == reply);
+    assert_eq!(MAX_DATA_BYTES, 1024);
+    assert_eq!(ISSUER_REPLY_PREFIX, 388);
+    assert_eq!(MAX_ISSUER_REPLY_BYTES, 1412);
+    assert!(encoded.len() < super::super::MAX_PACKET);
+    assert_eq!(
+        encoded.len(),
+        ISSUER_REPLY_PREFIX + serde_json::to_vec(&f.comparison)?.len()
+    );
+    f.check(&reply.comparison, &f.pending)?;
+    for i in 0..day2_completion_page::FRAME_BYTES {
+        let mut changed = f.issuer_page.bytes_data()?;
+        changed[i] ^= 1;
+        let frame = EnvelopeData::from_bytes_data(changed);
+        let json = serde_json::to_vec(&f.comparison)?;
+        assert!(decode_issuer_reply_data(&issuer_wire(&frame, &json)?).is_err());
+        let mut comparison = f.comparison.clone();
+        comparison.data.issuer_page = frame.issuer_reply_digest_data()?;
+        comparison.signature = f.issuer.sign(COMPARISON_PURPOSE, &comparison.data)?;
+        let changed = IssuerReplyData {
+            comparison,
+            issuer_page: frame,
+        };
+        let decoded = decode_issuer_reply_data(&changed.encode_data()?)?;
+        // Valid codec/signature DATA for a different page does not replace the
+        // expected envelope captured by the actual future context.
+        assert!(f.check(&decoded.comparison, &f.pending).is_err());
+        assert!(
+            f.ack()?
+                .require_exact_data(&f.pending, &decoded.comparison)
+                .is_err()
+        );
+    }
+    let mut mismatch = f.reply();
+    mismatch.issuer_page = f.pending.data.envelope.clone();
+    assert!(mismatch.encode_data().is_err());
+    let mut swapped = f.comparison.clone();
+    swapped.data.issuer_page = f.pending.data.envelope.issuer_reply_digest_data()?;
+    swapped.signature = f.issuer.sign(COMPARISON_PURPOSE, &swapped.data)?;
+    assert!(f.check(&swapped, &f.pending).is_err());
+    assert!(
+        swapped
+            .verify_data(
+                &f.policy,
+                &f.certificate,
+                &f.pending,
+                (
+                    &f.pending.data,
+                    &swapped.data.courier_request,
+                    &swapped.data.receiver_challenge,
+                    &f.pending.data.envelope
+                )
+            )
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn issuer_reply_refuses_old_domains_and_same_key_different_certificate_without_native_authority()
+-> Result<()> {
+    let f = fixture()?;
+    let mut old = f.comparison.clone();
+    old.signature = f
+        .issuer
+        .sign("scheduled-backup-recipient-comparison-v1", &old.data)?;
+    assert!(f.check(&old, &f.pending).is_err());
+    let mut ack = f.ack()?;
+    ack.comparison = Digest::of(&("day2-backup-recipient-comparison-data-v1", &f.comparison))?;
+    assert!(ack.require_exact_data(&f.pending, &f.comparison).is_err());
+    let next = certificate(&f.root, &f.issuer, &f.policy, 4)?;
+    next.verify(&f.policy)?;
+    assert_eq!(next.data.public_key, f.certificate.data.public_key);
+    assert_ne!(next.digest()?, f.certificate.digest()?);
+    let mut pending = f.pending.clone();
+    pending.data.issuer = next.digest()?;
+    pending.signature = f.controller.sign(PENDING_PURPOSE, &pending.data)?;
+    let mut comparison = f.comparison.clone();
+    comparison.data.issuer = next.digest()?;
+    comparison.data.pending = pending.digest_data()?;
+    comparison.signature = f.issuer.sign(COMPARISON_PURPOSE, &comparison.data)?;
+    assert!(f.check(&comparison, &pending).is_err());
+    assert!(
+        comparison
+            .verify_data(
+                &f.policy,
+                &next,
+                &pending,
+                (
+                    &f.pending.data,
+                    &f.comparison.data.courier_request,
+                    &f.comparison.data.receiver_challenge,
+                    &f.issuer_page
+                )
+            )
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn issuer_reply_has_one_exact_binary_codec_and_strict_private_error_maps() -> Result<()> {
+    let f = fixture()?;
+    let bytes = f.reply().encode_data()?;
+    for end in 0..bytes.len() {
+        assert!(
+            decode_issuer_reply_data(&bytes[..end]).is_err(),
+            "truncated at {end}"
+        );
+    }
+    for i in 0..ISSUER_REPLY_MAGIC.len() {
+        let mut changed = bytes.clone();
+        changed[i] ^= 1;
+        assert!(decode_issuer_reply_data(&changed).is_err());
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(decode_issuer_reply_data(&trailing).is_err());
+    for length in [0, 1025, u32::MAX] {
+        let mut changed = bytes.clone();
+        changed[ISSUER_REPLY_PREFIX - 4..ISSUER_REPLY_PREFIX]
+            .copy_from_slice(&length.to_le_bytes());
+        assert!(decode_issuer_reply_data(&changed).is_err());
+    }
+    let old = serde_json::to_vec(&json!({"kind":"comparison","comparison":f.comparison}))?;
+    assert!(decode_data(&old).is_err());
+    assert!(decode_issuer_reply_data(&old).is_err());
+    let pending = serde_json::to_vec(&json!({"kind":"pending","pending":f.pending}))?;
+    assert!(decode_issuer_reply_data(&pending).is_err());
+    assert!(decode_issuer_reply_data(&vec![b' '; MAX_ISSUER_REPLY_BYTES + 1]).is_err());
+    let mut maximal = f.reply();
+    let actual_json = serde_json::to_vec(&maximal.comparison)?.len();
+    assert!(actual_json < MAX_DATA_BYTES);
+    maximal.comparison.signature =
+        "A".repeat(maximal.comparison.signature.len() + MAX_DATA_BYTES - actual_json);
+    assert_eq!(serde_json::to_vec(&maximal.comparison)?.len(), 1024);
+    let maximum = maximal.encode_data()?;
+    assert_eq!(maximum.len(), 1412);
+    assert!(decode_issuer_reply_data(&maximum)? == maximal);
+    assert!(f.check(&maximal.comparison, &f.pending).is_err());
+    maximal.comparison.signature.push('A');
+    let oversize = serde_json::to_vec(&maximal.comparison)?;
+    assert_eq!(oversize.len(), 1025);
+    assert!(maximal.encode_data().is_err());
+    assert!(decode_issuer_reply_data(&issuer_wire(&f.issuer_page, &oversize)?).is_err());
+    let original = serde_json::to_value(&f.comparison)?;
+    for json in [b"[]".as_slice(), b"{}", b"{", b"null", b"0"] {
+        assert!(decode_issuer_reply_data(&issuer_wire(&f.issuer_page, json)?).is_err());
+    }
+    for pointer in ["", "/data"] {
+        let mut changed = original.clone();
+        let target = if pointer.is_empty() {
+            &mut changed
+        } else {
+            changed.pointer_mut(pointer).unwrap()
+        };
+        target["extra"] = json!("SYNTHETIC_FOREIGN_VALUE_NEVER_FORMAT");
+        let error = decode_issuer_reply_data(&issuer_wire(
+            &f.issuer_page,
+            &serde_json::to_vec(&changed)?,
+        )?)
+        .err()
+        .unwrap();
+        assert!(!error.to_string().contains("SYNTHETIC_FOREIGN_VALUE"));
+        let mut changed = original.clone();
+        let target = if pointer.is_empty() {
+            &mut changed
+        } else {
+            changed.pointer_mut(pointer).unwrap()
+        };
+        *target = json!([]);
+        assert!(
+            decode_issuer_reply_data(&issuer_wire(
+                &f.issuer_page,
+                &serde_json::to_vec(&changed)?
+            )?)
+            .is_err()
+        );
+    }
+    let text = serde_json::to_string(&f.comparison)?;
+    for key in [
+        "data",
+        "signature",
+        "issuer",
+        "policy",
+        "pending",
+        "courier_request",
+        "receiver_challenge",
+        "issuer_page",
+    ] {
+        let needle = format!("\"{key}\":");
+        assert_eq!(text.matches(&needle).count(), 1);
+        let duplicate = text.replacen(&needle, &format!("\"{key}\":null,{needle}"), 1);
+        assert!(
+            decode_issuer_reply_data(&issuer_wire(&f.issuer_page, duplicate.as_bytes())?).is_err(),
+            "{key}"
+        );
+    }
     Ok(())
 }
 
@@ -378,6 +1103,210 @@ fn image_frame_fixture_data() -> [u8; IMAGE_BYTES] {
     image[72..80].copy_from_slice(&3u64.to_le_bytes());
     image[80..88].copy_from_slice(&7u64.to_le_bytes());
     image
+}
+
+#[test]
+fn direct_courier_request_is_one_closed_map_and_binds_exact_frozen_wire_bytes() -> Result<()> {
+    let request = CourierRequestData {
+        intent: Digest::new(b"synthetic frozen intent"),
+        pending: Digest::new(b"synthetic signed pending"),
+        receiver_challenge: Digest::new(b"synthetic job reply challenge"),
+    };
+    let bytes = request.encode_data()?;
+    assert_eq!(bytes, format!(
+        "{{\"kind\":\"scheduled_backup_courier_v1\",\"intent\":{},\"pending\":{},\"receiver_challenge\":{}}}",
+        serde_json::to_string(&request.intent)?, serde_json::to_string(&request.pending)?,
+        serde_json::to_string(&request.receiver_challenge)?,
+    ).as_bytes());
+    assert!(decode_courier_request_data(&bytes)? == request);
+    let commitment = courier_request_commitment_data(&bytes)?;
+    assert!(bytes.len() < MAX_DATA_BYTES);
+    for field in ["kind", "intent", "pending", "receiver_challenge"] {
+        let mut changed = serde_json::to_value(&request)?;
+        changed.as_object_mut().unwrap().remove(field);
+        assert!(decode_courier_request_data(&serde_json::to_vec(&changed)?).is_err());
+        let text = String::from_utf8(bytes.clone())?;
+        let value = serde_json::to_string(&serde_json::to_value(&request)?[field])?;
+        let duplicate = text.replacen("{", &format!("{{{field:?}:{value},"), 1);
+        assert_ne!(duplicate, text);
+        assert!(decode_courier_request_data(duplicate.as_bytes()).is_err());
+    }
+    let mut changed = serde_json::to_value(&request)?;
+    changed["kind"] = json!("scheduled_backup_courier_v2");
+    assert!(decode_courier_request_data(&serde_json::to_vec(&changed)?).is_err());
+    for field in ["intent", "pending", "receiver_challenge"] {
+        let mut changed = serde_json::to_value(&request)?;
+        changed[field] = serde_json::to_value(Digest::new(field.as_bytes()))?;
+        let changed = serde_json::to_vec(&changed)?;
+        decode_courier_request_data(&changed)?;
+        assert_ne!(courier_request_commitment_data(&changed)?, commitment);
+        let mut invalid = serde_json::to_value(&request)?;
+        invalid[field] = json!("SYNTHETIC_PRIVATE_VALUE_NEVER_FORMAT");
+        let error = decode_courier_request_data(&serde_json::to_vec(&invalid)?)
+            .err()
+            .unwrap();
+        assert!(!error.to_string().contains("SYNTHETIC_PRIVATE_VALUE"));
+    }
+    let mut unknown = serde_json::to_value(&request)?;
+    unknown["private_unknown"] = json!("SYNTHETIC_PRIVATE_VALUE_NEVER_FORMAT");
+    let error = decode_courier_request_data(&serde_json::to_vec(&unknown)?)
+        .err()
+        .unwrap();
+    assert!(!error.to_string().contains("SYNTHETIC_PRIVATE_VALUE"));
+    for invalid in [b"[]".as_slice(), b"null", b"{}", b"{", b""] {
+        assert!(decode_courier_request_data(invalid).is_err());
+    }
+    assert!(decode_courier_request_data(&vec![b' '; MAX_DATA_BYTES + 1]).is_err());
+    assert!(courier_request_commitment_data(&[]).is_err());
+    assert!(courier_request_commitment_data(&vec![b' '; MAX_DATA_BYTES + 1]).is_err());
+    let mut equivalent = bytes.clone();
+    equivalent.push(b' ');
+    assert!(decode_courier_request_data(&equivalent)? == request);
+    assert_ne!(courier_request_commitment_data(&equivalent)?, commitment);
+    Ok(())
+}
+
+#[test]
+fn pending_receipt_binds_exact_received_wire_as_well_as_typed_reply_without_authority() -> Result<()>
+{
+    let mut f = fixture()?;
+    let request = CourierRequestData {
+        intent: Digest::new(b"synthetic intent"),
+        pending: f.pending.digest_data()?,
+        receiver_challenge: f.comparison.data.receiver_challenge.clone(),
+    }
+    .encode_data()?;
+    f.comparison.data.courier_request = courier_request_commitment_data(&request)?;
+    f.comparison.signature = f.issuer.sign(COMPARISON_PURPOSE, &f.comparison.data)?;
+    let reply = f.reply();
+    let wire = reply.encode_data()?;
+    let receipt = IssuerPendingReceiptData::from_received_data(
+        &request,
+        &reply,
+        &issuer_reply_wire_commitment_data(&wire)?,
+    )?;
+    receipt.require_exact_data(&request, &reply, &wire)?;
+    let encoded = receipt.encode_data()?;
+    assert!(encoded.len() < MAX_DATA_BYTES);
+    assert!(decode_issuer_pending_receipt_data(&encoded)? == receipt);
+    for field in [
+        "courier_request",
+        "comparison",
+        "reply_wire",
+        "issuer_page",
+        "receiver_challenge",
+    ] {
+        let mut value = serde_json::to_value(&receipt)?;
+        value[field] = serde_json::to_value(Digest::new(field.as_bytes()))?;
+        let changed: IssuerPendingReceiptData = serde_json::from_value(value)?;
+        assert!(changed.require_exact_data(&request, &reply, &wire).is_err());
+    }
+    // Typed-equivalent reply DATA is deliberately not the exact sent packet.
+    let mut equivalent_json = serde_json::to_vec(&reply.comparison)?;
+    equivalent_json.push(b' ');
+    let different_wire = issuer_wire(&reply.issuer_page, &equivalent_json)?;
+    assert!(decode_issuer_reply_data(&different_wire)? == reply);
+    assert_ne!(wire, different_wire);
+    assert!(
+        receipt
+            .require_exact_data(&request, &reply, &different_wire)
+            .is_err()
+    );
+    let mut changed_request = request.clone();
+    changed_request.push(b' ');
+    assert!(
+        decode_courier_request_data(&changed_request)? == decode_courier_request_data(&request)?
+    );
+    assert!(
+        receipt
+            .require_exact_data(&changed_request, &reply, &wire)
+            .is_err()
+    );
+    let mut mixed = reply.clone();
+    mixed.comparison.data.courier_request = Digest::new(b"other request");
+    let reconstructed = IssuerPendingReceiptData::from_received_data(
+        &request,
+        &mixed,
+        &issuer_reply_wire_commitment_data(&wire)?,
+    )?;
+    assert!(
+        reconstructed
+            .require_exact_data(&request, &mixed, &wire)
+            .is_err()
+    );
+    let mut not_sent = reply.clone();
+    not_sent.comparison.data.receiver_challenge = Digest::new(b"synthetic valid but unsent reply");
+    not_sent.comparison.signature = f
+        .issuer
+        .sign(COMPARISON_PURPOSE, &not_sent.comparison.data)?;
+    let mixed_wire = IssuerPendingReceiptData::from_received_data(
+        &request,
+        &not_sent,
+        &issuer_reply_wire_commitment_data(&wire)?,
+    )?;
+    assert!(
+        mixed_wire
+            .require_exact_data(&request, &not_sent, &wire)
+            .is_err()
+    );
+    assert_ne!(
+        issuer_reply_wire_commitment_data(b"synthetic bounded input")?,
+        courier_request_commitment_data(b"synthetic bounded input")?
+    );
+    Ok(())
+}
+
+#[test]
+fn pending_receipt_codec_is_closed_bounded_and_never_retains_foreign_error_text() -> Result<()> {
+    let f = fixture()?;
+    let wire = f.reply().encode_data()?;
+    let receipt = IssuerPendingReceiptData::from_received_data(
+        b"synthetic request bytes",
+        &f.reply(),
+        &issuer_reply_wire_commitment_data(&wire)?,
+    )?;
+    let bytes = receipt.encode_data()?;
+    assert_eq!(bytes, format!(
+        "{{\"kind\":\"issuer_pending_receipt_v1\",\"courier_request\":{},\"comparison\":{},\"reply_wire\":{},\"issuer_page\":{},\"receiver_challenge\":{}}}",
+        serde_json::to_string(&receipt.courier_request)?, serde_json::to_string(&receipt.comparison)?,
+        serde_json::to_string(&receipt.reply_wire)?, serde_json::to_string(&receipt.issuer_page)?,
+        serde_json::to_string(&receipt.receiver_challenge)?,
+    ).as_bytes());
+    assert!(decode_issuer_pending_receipt_data(&bytes)? == receipt);
+    let text = String::from_utf8(bytes.clone())?;
+    let original = serde_json::to_value(&receipt)?;
+    for field in [
+        "kind",
+        "courier_request",
+        "comparison",
+        "reply_wire",
+        "issuer_page",
+        "receiver_challenge",
+    ] {
+        let value = serde_json::to_string(&original[field])?;
+        let duplicate = text.replacen("{", &format!("{{{field:?}:{value},"), 1);
+        assert_ne!(duplicate, text);
+        assert!(decode_issuer_pending_receipt_data(duplicate.as_bytes()).is_err());
+        let mut missing = original.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(decode_issuer_pending_receipt_data(&serde_json::to_vec(&missing)?).is_err());
+    }
+    let mut unknown = original.clone();
+    unknown["foreign"] = json!("SYNTHETIC_PRIVATE_VALUE_NEVER_FORMAT");
+    let error = decode_issuer_pending_receipt_data(&serde_json::to_vec(&unknown)?)
+        .err()
+        .unwrap();
+    assert!(!error.to_string().contains("SYNTHETIC_PRIVATE_VALUE"));
+    let mut version = original;
+    version["kind"] = json!("issuer_pending_receipt_v2");
+    assert!(decode_issuer_pending_receipt_data(&serde_json::to_vec(&version)?).is_err());
+    for bad in [b"[]".as_slice(), b"null", b"{}", b"{", b""] {
+        assert!(decode_issuer_pending_receipt_data(bad).is_err());
+    }
+    assert!(decode_issuer_pending_receipt_data(&vec![b' '; MAX_DATA_BYTES + 1]).is_err());
+    assert!(issuer_reply_wire_commitment_data(&[]).is_err());
+    assert!(issuer_reply_wire_commitment_data(&vec![0; MAX_ISSUER_REPLY_BYTES + 1]).is_err());
+    Ok(())
 }
 
 fn changed_capture_body(packet: &[u8], body: &[u8]) -> Vec<u8> {
