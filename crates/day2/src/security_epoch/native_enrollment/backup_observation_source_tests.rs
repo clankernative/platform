@@ -1302,6 +1302,63 @@ fn actual_controller_offer_producer_uses_same_native_stage_sender_original_and_f
     }
 }
 
+#[test]
+fn actual_offer_send_has_one_frozen_proof_binding_and_no_unsigned_or_shadow_payload() {
+    use syn::visit::Visit;
+    fn guarded(method: &syn::ImplItemFn) -> bool {
+        #[derive(Default)]
+        struct Actual {
+            bindings: Vec<syn::Local>,
+            sends: Vec<syn::ExprCall>,
+        }
+        impl<'ast> Visit<'ast> for Actual {
+            fn visit_local(&mut self, local: &'ast syn::Local) {
+                if matches!(&local.pat, syn::Pat::Ident(p) if p.ident == "offer_bytes") {
+                    self.bindings.push(local.clone());
+                }
+                syn::visit::visit_local(self, local);
+            }
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                if call.func.to_token_stream().to_string() == "net :: send" {
+                    self.sends.push(call.clone());
+                }
+                syn::visit::visit_expr_call(self, call);
+            }
+        }
+        let mut actual = Actual::default();
+        actual.visit_block(&method.block);
+        actual.bindings.len() == 1
+            && actual.sends.len() == 1
+            && canonical(actual.bindings[0].to_token_stream()).to_string()
+                == fragment("let offer_bytes = self.offer_proof_wire.as_ref().expect(\"retained fixed Controller offer proof\");")
+            && actual.sends[0].args.get(1).is_some_and(|arg| canonical(arg.to_token_stream()).to_string() == fragment("offer_bytes"))
+            && canonical(method.block.to_token_stream()).to_string().matches(&fragment("stage.storage()?.sign_backup_controller_offer(self, original)?;")).count() == 1
+    }
+    let file = syn::parse_file(include_str!("channel/scheduled_backup.rs")).unwrap();
+    let methods = file.items.iter().filter_map(|item| match item {
+        syn::Item::Impl(item) if item.self_ty.to_token_stream().to_string() == "PendingBackupSubmit" => Some(item),
+        _ => None,
+    }).flat_map(|item| &item.items).filter_map(|item| match item {
+        syn::ImplItem::Fn(method) if method.sig.ident == "prepare" => Some(method),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let [method] = methods.as_slice() else { panic!("unique actual preparation"); };
+    assert!(guarded(method));
+    let raw = method.to_token_stream().to_string();
+    let binding = quote::quote!(let offer_bytes = self.offer_proof_wire.as_ref().expect("retained fixed Controller offer proof");).to_string();
+    assert_eq!(raw.matches(&binding).count(), 1);
+    for replacement in [
+        quote::quote!(let offer_bytes = unrelated_wire;).to_string(),
+        format!("{binding} {}", quote::quote!(let offer_bytes = unsigned_offer;)),
+    ] {
+        let mutant: syn::ImplItemFn = syn::parse_str(&raw.replacen(&binding, &replacement, 1)).unwrap();
+        assert!(!guarded(&mutant));
+    }
+    let signing = quote::quote!(stage.storage()?.sign_backup_controller_offer(self, original)?;).to_string();
+    assert_eq!(raw.matches(&signing).count(), 1);
+    assert!(!guarded(&syn::parse_str(&raw.replacen(&signing, "", 1)).unwrap()));
+}
+
 fn observing_contract(source: &str) -> bool {
     // The caller normalizes once. Commas removed for token comparison must
     // never be reparsed as Rust (argument/field separators no longer exist).
