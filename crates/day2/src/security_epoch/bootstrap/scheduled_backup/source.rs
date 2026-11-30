@@ -1066,7 +1066,7 @@ impl ActiveAppStorageContinuity {
         }));
         let result = match selected {
             Ok(Ok(())) => {
-                'birth: {
+                {
                     let failure = {
                         let policy = &self.policy;
                         let store = &self.store;
