@@ -139,6 +139,11 @@ fn fixed_hello(source: &str) -> bool {
         "protocol :: nonce",
         "requester :: encode_hello_data",
         "net :: send",
+        "rustix :: process :: pidfd_open",
+        "rustix :: process :: getpid",
+        "rustix :: process :: PidfdFlags :: empty",
+        "nix :: sys :: socket :: getsockopt",
+        "root_data",
         "wait",
         "Err",
     ];
@@ -148,6 +153,10 @@ fn fixed_hello(source: &str) -> bool {
         "as_ref",
         "ok_or_else",
         "check_socket",
+        "check_self_root",
+        "check_connection_root",
+        "map",
+        "expect",
         "clone",
         "len",
         "into",
@@ -156,6 +165,10 @@ fn fixed_hello(source: &str) -> bool {
         "self.socket=Some(File::from(socket))",
         "self.progress=Progress::SocketHeld",
         "self.progress=Progress::Connected",
+        "self.self_root=Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty(),)?))",
+        "self.self_root_data=Some(root_data(self.self_root.as_ref().expect(\"installed actual self root\"),&mut self.original,)?)",
+        "self.connection_root=Some(File::from(nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"),nix::sys::socket::sockopt::PeerPidfd,)?))",
+        "self.connection_root_data=Some(root_data(self.connection_root.as_ref().expect(\"installed actual connection root\"),&mut self.original,)?)",
         "self.progress=Progress::HelloAttempted",
         "self.requester_nonce=Some(protocol::nonce(\"scheduled-backup-client-hello\")?)",
         "self.progress=Progress::HelloSent",
@@ -350,6 +363,8 @@ fn retained_factory(source: &str) -> bool {
     let producers = [
         ("requested", "client.connect_and_send_hello()"),
         ("socket_post", "client.check_socket()"),
+        ("self_post", "client.check_self_root()"),
+        ("connection_post", "client.check_connection_root()"),
         ("clock_post", "client.original.remaining().map(|_| ())"),
     ];
     let mut previous = None;
@@ -383,6 +398,8 @@ fn retained_factory(source: &str) -> bool {
                 "id",
                 "connect_and_send_hello",
                 "check_socket",
+                "check_self_root",
+                "check_connection_root",
                 "remaining",
                 "map",
                 "refuse",
@@ -403,15 +420,17 @@ fn retained_factory(source: &str) -> bool {
             .iter()
             .filter(|f| *f == "std :: panic :: catch_unwind")
             .count()
-            == 3
+            == 5
         && ordered(
             &e.ordered,
             &[
                 "NativeAcquisition::begin(5)",
                 "client.connect_and_send_hello()",
                 "client.check_socket()",
+                "client.check_self_root()",
+                "client.check_connection_root()",
                 "client.original.remaining()",
-                "settle(requested, socket_post, clock_post)",
+                "settle(requested, socket_post, self_post, connection_post, clock_post)",
                 "Ok(client)",
             ],
         )
@@ -497,6 +516,8 @@ fn retained_offer_posts(source: &str) -> bool {
         ("requested", "self.receive_offer_once()"),
         ("socket_post", "self.check_socket()"),
         ("packet_post", "self.check_offer_packet()"),
+        ("self_post", "self.check_self_root()"),
+        ("connection_post", "self.check_connection_root()"),
         ("clock_post", "self.original.remaining().map(|_| ())"),
     ];
     let mut prior = None;
@@ -513,6 +534,8 @@ fn retained_offer_posts(source: &str) -> bool {
         if !matches!(&requested, Ok(Ok(())))
             || !matches!(&socket_post, Ok(Ok(())))
             || !matches!(&packet_post, Ok(Ok(())))
+            || !matches!(&self_post, Ok(Ok(())))
+            || !matches!(&connection_post, Ok(Ok(())))
             || !matches!(&clock_post, Ok(Ok(())))
         {
             self.refuse();
@@ -522,12 +545,16 @@ fn retained_offer_posts(source: &str) -> bool {
         requested,
         socket_post,
         packet_post,
+        self_post,
+        connection_post,
         clock_post
     ));
     function.sig.inputs.len() == 1
-        && function.block.stmts.len() == 6
-        && matches!(&function.block.stmts[4], syn::Stmt::Expr(actual, None) if actual.to_token_stream().to_string() == refusal.to_token_stream().to_string())
-        && matches!(&function.block.stmts[5], syn::Stmt::Expr(actual, None) if actual.to_token_stream().to_string() == terminal.to_token_stream().to_string())
+        && function.block.stmts.len() == 8
+        && matches!(&function.block.stmts[6], syn::Stmt::Expr(actual, None) if actual.to_token_stream().to_string() == refusal.to_token_stream().to_string())
+        && matches!((&function.block.stmts[7], &terminal),
+            (syn::Stmt::Expr(syn::Expr::Call(actual), None), syn::Expr::Call(expected))
+            if call_text(actual) == call_text(expected))
         && e.tries == 0
         && e.returns == 0
         && e.assignments.is_empty()
@@ -545,6 +572,8 @@ fn retained_offer_posts(source: &str) -> bool {
                 "receive_offer_once",
                 "check_socket",
                 "check_offer_packet",
+                "check_self_root",
+                "check_connection_root",
                 "remaining",
                 "map",
                 "refuse",
@@ -556,15 +585,17 @@ fn retained_offer_posts(source: &str) -> bool {
             .iter()
             .filter(|name| *name == "std :: panic :: catch_unwind")
             .count()
-            == 4
+            == 6
         && ordered(
             &e.ordered,
             &[
                 "self.receive_offer_once()",
                 "self.check_socket()",
                 "self.check_offer_packet()",
+                "self.check_self_root()",
+                "self.check_connection_root()",
                 "self.original.remaining()",
-                "settle_offer(requested,socket_post,packet_post,clock_post)",
+                "settle_offer(requested,socket_post,packet_post,self_post,connection_post,clock_post)",
             ],
         )
 }
@@ -605,6 +636,8 @@ fn bounded_offer_receive(source: &str) -> bool {
         && e.methods.iter().all(|name| {
             [
                 "check_window",
+                "check_self_root",
+                "check_connection_root",
                 "remaining",
                 "is_none",
                 "as_ref",
@@ -655,6 +688,8 @@ fn bounded_offer_receive(source: &str) -> bool {
 fn single_offer_receive(function: &syn::ImplItemFn) -> bool {
     let expected: syn::Block = syn::parse_quote!({
         self.check_window()?;
+        self.check_self_root()?;
+        self.check_connection_root()?;
         ensure!(
             self.progress == Progress::HelloSent
                 && self.offer_packet.is_none()
@@ -764,15 +799,13 @@ fn actual_public_offer_keeps_packet_and_socket_through_every_error_or_unwind_pos
     for (old, new) in [
         ("self . check_socket ()", "unrelated ()"),
         ("self . check_offer_packet ()", "unrelated ()"),
+        ("self . check_self_root ()", "unrelated ()"),
+        ("self . check_connection_root ()", "unrelated ()"),
         ("self . original . remaining ()", "unrelated ()"),
         ("let socket_post =", "requested?; let socket_post ="),
         (
             "let packet_post =",
             "drop(self.offer_packet.take()); let packet_post =",
-        ),
-        (
-            "settle_offer (requested , socket_post , packet_post , clock_post)",
-            "settle_offer (packet_post , socket_post , requested , clock_post)",
         ),
     ] {
         assert_eq!(actual.matches(old).count(), 1);
@@ -782,7 +815,21 @@ fn actual_public_offer_keeps_packet_and_socket_through_every_error_or_unwind_pos
             &actual.replacen(old, new, 1)
         )));
     }
-    for name in ["requested", "socket_post", "packet_post", "clock_post"] {
+    assert!(!retained_offer_posts(&reorder_actual_call(
+        SOURCE,
+        "receive_offer_data",
+        "settle_offer",
+        0,
+        2
+    )));
+    for name in [
+        "requested",
+        "socket_post",
+        "packet_post",
+        "self_post",
+        "connection_post",
+        "clock_post",
+    ] {
         let old = expr(&format!("!matches!(&{name}, Ok(Ok(())))"));
         assert_eq!(actual.matches(&old).count(), 1);
         assert!(!retained_offer_posts(&replace_body(
@@ -800,10 +847,10 @@ fn actual_public_offer_keeps_packet_and_socket_through_every_error_or_unwind_pos
     )));
     let mut removed = method(SOURCE, "receive_offer_data").unwrap();
     assert!(matches!(
-        &removed.block.stmts[4],
+        &removed.block.stmts[6],
         syn::Stmt::Expr(syn::Expr::If(_), None)
     ));
-    removed.block.stmts.remove(4);
+    removed.block.stmts.remove(6);
     assert!(!retained_offer_posts(&replace_body(
         SOURCE,
         "receive_offer_data",
@@ -1015,11 +1062,9 @@ fn actual_unadmitted_factory_runs_both_retained_posts_before_primary_settlement(
             "client.connect_and_send_hello()?; Ok(())",
         ),
         ("client.check_socket()", "Ok(())"),
+        ("client.check_self_root()", "Ok(())"),
+        ("client.check_connection_root()", "Ok(())"),
         ("client.original.remaining().map(|_| ())", "Ok(())"),
-        (
-            "settle(requested, socket_post, clock_post)",
-            "settle(requested, clock_post, socket_post)",
-        ),
     ] {
         assert_eq!(SOURCE.matches(old).count(), 1, "mutation target {old}");
         assert!(
@@ -1027,6 +1072,13 @@ fn actual_unadmitted_factory_runs_both_retained_posts_before_primary_settlement(
             "mutation {old}"
         );
     }
+    assert!(!retained_factory(&reorder_actual_call(
+        SOURCE,
+        "connect_hello",
+        "settle",
+        1,
+        4
+    )));
     let early = SOURCE.replacen("let socket_post =", "requested?; let socket_post =", 1);
     assert!(!retained_factory(&early));
     let dropped = SOURCE.replacen(
@@ -1085,7 +1137,27 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
             _ => None,
         })
         .unwrap();
-    assert_eq!(owner.fields.len(), 9);
+    let expected: syn::ItemStruct = syn::parse_quote! {
+        struct Expected {
+            socket: Option<File>,
+            original: NativeAcquisition,
+            self_root: Option<File>,
+            self_root_data: Option<(u64, u64, String)>,
+            connection_root: Option<File>,
+            connection_root_data: Option<(u64, u64, String)>,
+            requester_nonce: Option<Digest>,
+            offer_packet: Option<net::ReceivedPidfdPacket>,
+            offer: Option<backup_handoff::SignedControllerOfferData>,
+            progress: Progress,
+            process: u32,
+            thread: ThreadId,
+            local: PhantomData<Rc<()>>,
+        }
+    };
+    assert_eq!(
+        owner.fields.to_token_stream().to_string(),
+        expected.fields.to_token_stream().to_string()
+    );
     assert!(
         owner
             .fields
@@ -1113,6 +1185,8 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
             "receive_offer_once",
             "check_offer_packet",
             "connect_and_send_hello",
+            "check_self_root",
+            "check_connection_root",
             "check_window",
             "check_socket",
             "refuse"
@@ -1169,4 +1243,268 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
         assert!(module.content.is_none() && matches!(module.vis, syn::Visibility::Inherited));
         assert_eq!(module.attrs.iter().filter(|a|matches!(&a.meta,syn::Meta::NameValue(meta) if meta.path.is_ident("path") && matches!(&meta.value,syn::Expr::Lit(lit) if matches!(&lit.lit,syn::Lit::Str(value) if value.value()==path)))).count(),1);
     }
+}
+
+// These are actual source/mutation controls, not a kernel or Job fixture.
+fn root_tokens(stream: proc_macro2::TokenStream) -> String {
+    fn normalize(stream: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+        stream
+            .into_iter()
+            .filter_map(|token| match token {
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == ',' => None,
+                proc_macro2::TokenTree::Group(group) => Some(proc_macro2::TokenTree::Group(
+                    proc_macro2::Group::new(group.delimiter(), normalize(group.stream())),
+                )),
+                proc_macro2::TokenTree::Punct(p) => Some(proc_macro2::TokenTree::Punct(
+                    proc_macro2::Punct::new(p.as_char(), proc_macro2::Spacing::Alone),
+                )),
+                other => Some(other),
+            })
+            .collect()
+    }
+    normalize(stream).to_string()
+}
+
+fn root_function(source: &str) -> Option<syn::ItemFn> {
+    let file = syn::parse_file(source).ok()?;
+    let mut found = file.items.into_iter().filter_map(|item| match item {
+        syn::Item::Fn(item) if item.sig.ident == "root_data" => Some(item),
+        _ => None,
+    });
+    let actual = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    Some(actual)
+}
+
+fn same_root_inspection(source: &str) -> bool {
+    let Some(actual) = root_function(source) else {
+        return false;
+    };
+    let expected: syn::ItemFn = syn::parse_quote! {
+        fn root_data(file: &File, original: &mut NativeAcquisition) -> Result<(u64, u64, String)> {
+            use std::os::unix::fs::MetadataExt;
+            original.remaining()?;
+            ensure!(usize::BITS == 64, "backup_client_root_width_unsupported");
+            ensure!(rustix::fs::fstatfs(file)?.f_type == 0x50494446, "backup_client_root_filesystem");
+            ensure!(rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC),
+                "backup_client_root_cloexec");
+            let metadata = file.metadata()?;
+            ensure!(metadata.ino() != 0, "backup_client_root_inode");
+            let mut polls = [rustix::event::PollFd::new(file, PollFlags::IN)];
+            ensure!(rustix::event::poll(&mut polls, Some(&rustix::event::Timespec { tv_sec: 0, tv_nsec: 0 }))? == 0
+                && polls[0].revents().is_empty(), "backup_client_root_signalled");
+            let boot = crate::security_epoch::native_enrollment::process::boot(original)?;
+            original.remaining()?;
+            Ok((metadata.dev(), metadata.ino(), boot))
+        }
+    };
+    actual.attrs.is_empty()
+        && matches!(actual.vis, syn::Visibility::Inherited)
+        && root_tokens(actual.sig.to_token_stream()) == root_tokens(expected.sig.to_token_stream())
+        && root_tokens(actual.block.to_token_stream())
+            == root_tokens(expected.block.to_token_stream())
+}
+
+fn independent_root_post(source: &str, selected: &str) -> bool {
+    let Some(actual) = method(source, &format!("check_{selected}_root")) else {
+        return false;
+    };
+    let body = format!(
+        r#"{{
+        if let Some(root) = &self.{selected}_root {{
+            let actual = root_data(root, &mut self.original)?;
+            ensure!(self.{selected}_root_data.as_ref() == Some(&actual), "backup_client_{selected}_root_changed");
+        }} else {{
+            ensure!(self.{selected}_root_data.is_none()
+                && matches!(self.progress, Progress::Captured | Progress::SocketHeld | Progress::Connected | Progress::Refused),
+                "backup_client_{selected}_root_missing");
+        }}
+        Ok(())
+    }}"#
+    );
+    let expected: syn::Block = syn::parse_str(&body).unwrap();
+    actual.sig.inputs.len() == 1
+        && actual.attrs.is_empty()
+        && matches!(actual.vis, syn::Visibility::Inherited)
+        && root_tokens(actual.block.to_token_stream()) == root_tokens(expected.to_token_stream())
+}
+
+#[test]
+fn actual_pidfs_inspection_is_full_width_fresh_zero_time_and_bound_to_the_held_file() {
+    assert!(same_root_inspection(SOURCE));
+    let actual = root_function(SOURCE).unwrap();
+    let body = actual.block.to_token_stream().to_string();
+    let whole = syn::parse_file(SOURCE)
+        .unwrap()
+        .to_token_stream()
+        .to_string();
+    assert_eq!(whole.matches(&body).count(), 1);
+    for (from, to) in [
+        ("usize::BITS == 64", "usize::BITS == 32"),
+        ("rustix::fs::fstatfs(file)?.f_type == 0x50494446", "true"),
+        (
+            "rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC)",
+            "true",
+        ),
+        ("file.metadata()?", "std::fs::metadata(\"/proc/self\")?"),
+        ("metadata.ino() != 0", "true"),
+        ("tv_sec: 0", "tv_sec: 1"),
+        ("tv_nsec: 0", "tv_nsec: 1"),
+        ("polls[0].revents().is_empty()", "true"),
+        (
+            "crate::security_epoch::native_enrollment::process::boot(original)?",
+            "String::from(\"cached\")",
+        ),
+        ("metadata.dev()", "0_u64"),
+        ("metadata.ino()", "0_u64"),
+    ] {
+        let from = from
+            .parse::<proc_macro2::TokenStream>()
+            .unwrap()
+            .to_string();
+        let to = to.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        let count = body.matches(&from).count();
+        assert!(count > 0);
+        assert!(!same_root_inspection(&whole.replacen(
+            &body,
+            &body.replacen(&from, &to, 1),
+            1
+        )));
+    }
+    let from = "original . remaining () ? ;";
+    assert_eq!(body.matches(from).count(), 2);
+    for cut in 0..2 {
+        let at = body.match_indices(from).nth(cut).unwrap().0;
+        let mut changed = body.clone();
+        changed.replace_range(at..at + from.len(), "");
+        assert!(!same_root_inspection(&whole.replacen(&body, &changed, 1)));
+    }
+}
+
+#[test]
+fn actual_each_partial_root_is_observed_before_its_saved_data_and_posts_independently() {
+    for selected in ["self", "connection"] {
+        assert!(independent_root_post(SOURCE, selected));
+        let name = format!("check_{selected}_root");
+        for wrong in [
+            "{ Ok(()) }",
+            "{ self.check_socket() }",
+            "{ self.check_window() }",
+        ] {
+            assert!(!independent_root_post(
+                &replace_body(SOURCE, &name, wrong),
+                selected
+            ));
+        }
+        let actual = method(SOURCE, &name)
+            .unwrap()
+            .block
+            .to_token_stream()
+            .to_string();
+        let call = expr("root_data(root, &mut self.original)");
+        assert_eq!(actual.matches(&call).count(), 1);
+        let changed = actual.replacen(&call, "Ok((0_u64, 0_u64, String::new()))", 1);
+        assert!(!independent_root_post(
+            &replace_body(SOURCE, &name, &changed),
+            selected
+        ));
+    }
+    // The real call-site collectors require separate catch closures before
+    // settlement; neither a missing root nor its error can skip the other.
+    assert!(retained_factory(SOURCE));
+    assert!(retained_offer_posts(SOURCE));
+    for phase in ["connect_hello", "receive_offer_data"] {
+        let actual = method(SOURCE, phase)
+            .unwrap()
+            .block
+            .to_token_stream()
+            .to_string();
+        let owner = if phase == "connect_hello" {
+            "client"
+        } else {
+            "self"
+        };
+        let from = expr(&format!("{owner}.check_connection_root()"));
+        let changed = actual.replacen(&from, "Ok(())", 1);
+        assert_ne!(changed, actual);
+        let changed = replace_body(SOURCE, phase, &changed);
+        assert!(!if phase == "connect_hello" {
+            retained_factory(&changed)
+        } else {
+            retained_offer_posts(&changed)
+        });
+    }
+}
+
+#[test]
+fn actual_new_roots_come_only_from_current_process_and_actual_connected_socket() {
+    assert!(fixed_hello(SOURCE));
+    let actual = method(SOURCE, "connect_and_send_hello")
+        .unwrap()
+        .block
+        .to_token_stream()
+        .to_string();
+    let whole = syn::parse_file(SOURCE)
+        .unwrap()
+        .to_token_stream()
+        .to_string();
+    assert_eq!(whole.matches(&actual).count(), 1);
+    for (from, to) in [
+        ("rustix::process::getpid()", "rustix::process::getppid()"),
+        (
+            "nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"),nix::sys::socket::sockopt::PeerPidfd,)?",
+            "rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty())?",
+        ),
+    ] {
+        let from: syn::Expr = syn::parse_str(from).unwrap();
+        let to: syn::Expr = syn::parse_str(to).unwrap();
+        let from = from.to_token_stream().to_string();
+        assert_eq!(actual.matches(&from).count(), 1);
+        let changed = actual.replacen(&from, &to.to_token_stream().to_string(), 1);
+        assert!(!fixed_hello(&whole.replacen(&actual, &changed, 1)));
+    }
+}
+
+fn reorder_actual_call(
+    source: &str,
+    selected: &str,
+    name: &str,
+    first: usize,
+    second: usize,
+) -> String {
+    struct Calls<'a> {
+        name: &'a str,
+        found: Vec<syn::ExprCall>,
+    }
+    impl<'ast> Visit<'ast> for Calls<'_> {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if matches!(&*call.func, syn::Expr::Path(path) if path.path.is_ident(self.name)) {
+                self.found.push(call.clone());
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+    }
+    let function = method(source, selected).unwrap();
+    let mut calls = Calls {
+        name,
+        found: Vec::new(),
+    };
+    calls.visit_block(&function.block);
+    let [call] = calls.found.as_slice() else {
+        panic!("unique actual settlement call");
+    };
+    let mut changed = call.clone();
+    let mut args = changed.args.iter().cloned().collect::<Vec<_>>();
+    args.swap(first, second);
+    changed.args = args.into_iter().collect();
+    let body = function.block.to_token_stream().to_string();
+    let from = call.to_token_stream().to_string();
+    assert_eq!(body.matches(&from).count(), 1);
+    replace_body(
+        source,
+        selected,
+        &body.replacen(&from, &changed.to_token_stream().to_string(), 1),
+    )
 }
