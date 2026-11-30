@@ -363,7 +363,7 @@ fn enrolled_self_guard_requires_unconditional_fallible_checks_of_the_actual_requ
     }
 }
 
-fn owned_request_borrow_shape(source: &str) -> bool {
+pub(super) fn owned_request_borrow_shape(source: &str) -> bool {
     fn field(expression: &syn::Expr, member: &str) -> bool {
         matches!(expression, syn::Expr::Field(value)
             if matches!(&value.member, syn::Member::Named(name) if name == member)
@@ -402,6 +402,23 @@ fn owned_request_borrow_shape(source: &str) -> bool {
     let [function] = functions.as_slice() else {
         return false;
     };
+    let bindings = source.items.iter().filter_map(|item| {
+        let syn::Item::Impl(owner) = item else { return None; };
+        if !matches!(&*owner.self_ty, syn::Type::Path(path) if path.path.is_ident("EnrolledProcessRoleOwner")) {
+            return None;
+        }
+        owner.items.iter().find_map(|item| match item {
+            syn::ImplItem::Fn(function) if function.sig.ident == "check_saved_request" => Some(function),
+            _ => None,
+        })
+    }).collect::<Vec<_>>();
+    let [binding] = bindings.as_slice() else { return false; };
+    let actual_validation = function.block.stmts.len() == 4 && matches!(function.block.stmts.first(), Some(syn::Stmt::Local(local))
+        if matches!(&local.pat, syn::Pat::Ident(name) if name.ident == "deadline")
+        && local.init.as_ref().is_some_and(|init| matches!(&*init.expr, syn::Expr::Try(attempt)
+            if matches!(&*attempt.expr, syn::Expr::MethodCall(call)
+                if path(&call.receiver, "self") && call.method == "check_saved_request"
+                && call.args.len() == 1 && path(&call.args[0], "request")))));
     let inputs = function.sig.inputs.iter().collect::<Vec<_>>();
     let [syn::FnArg::Receiver(owner), syn::FnArg::Typed(request)] = inputs.as_slice() else {
         return false;
@@ -440,7 +457,7 @@ fn owned_request_borrow_shape(source: &str) -> bool {
     {
         return false;
     }
-    let Some(result_body) = function.block.stmts.iter().find_map(|statement| {
+    let Some(result_body) = binding.block.stmts.iter().find_map(|statement| {
         let syn::Stmt::Local(local) = statement else {
             return None;
         };
@@ -463,6 +480,12 @@ fn owned_request_borrow_shape(source: &str) -> bool {
     }) else {
         return false;
     };
+    let native_local = matches!(result_body.stmts.first(), Some(syn::Stmt::Expr(syn::Expr::Try(attempt), Some(_)))
+        if matches!(&*attempt.expr, syn::Expr::MethodCall(call)
+            if call.method == "check_local" && path(&call.receiver, "self") && call.args.is_empty()));
+    let unfinished = result_body.stmts.iter().any(|statement| matches!(statement,
+        syn::Stmt::Macro(statement) if statement.mac.path.is_ident("ensure")
+            && statement.mac.tokens.to_string().replace(' ', "").starts_with("!request.finished,")));
     let original_interval = result_body.stmts.iter().filter(|statement| {
         let syn::Stmt::Local(local) = statement else { return false; };
         let syn::Pat::Tuple(tuple) = &local.pat else { return false; };
@@ -541,6 +564,7 @@ fn owned_request_borrow_shape(source: &str) -> bool {
     }
     let mut copied = CopiedOriginal::default();
     syn::visit::Visit::visit_block(&mut copied, &function.block);
+    syn::visit::Visit::visit_block(&mut copied, &binding.block);
     let stage_check = function
         .block
         .stmts
@@ -551,7 +575,7 @@ fn owned_request_borrow_shape(source: &str) -> bool {
                 if call.method == "check" && path(&call.receiver, "stage") && call.args.is_empty()))
         })
         .count();
-    original_interval == 1
+    actual_validation && native_local && unfinished && original_interval == 1
         && actual_owner
         && bound_owner
         && actual_borrow
