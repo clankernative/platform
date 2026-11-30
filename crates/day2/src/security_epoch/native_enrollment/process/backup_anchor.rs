@@ -248,36 +248,16 @@ impl ScheduledJobSender {
 
     pub(in crate::security_epoch::native_enrollment) fn receive(
         received: rustix::net::ReceivedPidfdPacket,
-        socket: Rc<File>,
         expected_code: &Digest,
         original: &mut NativeAcquisition,
+        pending: &mut PendingJobSender,
     ) -> Result<Self> {
-        let mut pending = PendingJobSender::capture(socket);
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pending.prepare(received, expected_code, original)
         }));
-        let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.post_socket(original)
+        let posts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.post_retained(original)
         }));
-        let proc_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.post_proc(original).map(|_| ())
-        }));
-        let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.post_process(original).map(|_| ())
-        }));
-        let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.post_connector(original).map(|_| ())
-        }));
-        let raw_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pending.post_connector_input(original).map(|_| ())
-        }));
-        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            socket_post,
-            proc_post,
-            process_post,
-            connector_post,
-            raw_post,
-        ]);
         if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
             pending.refuse();
             original.refuse();
@@ -342,8 +322,9 @@ impl ScheduledJobSender {
 /// Custody of actual successful admissions while the remaining sender is built.
 /// Empty/raw slots are not an admitted actor. No parts, FD, role or callback
 /// getter exists; only the existing fixed receive factory can move a whole out.
-struct PendingJobSender {
+pub(in crate::security_epoch::native_enrollment) struct PendingJobSender {
     socket: Rc<File>,
+    packet: Option<rustix::net::ReceivedPidfdPacket>,
     proc: Option<File>,
     process: Option<MessageProcess>,
     connector: Option<MessageProcess>,
@@ -372,9 +353,12 @@ enum SenderPostData {
 }
 
 impl PendingJobSender {
-    fn capture(socket: Rc<File>) -> Self {
+    /// Resource custody only. The actual caller retains this whole attempt
+    /// through its enclosing posts, including a partial admission failure.
+    pub(in crate::security_epoch::native_enrollment) fn capture(socket: Rc<File>) -> Self {
         Self {
             socket,
+            packet: None,
             proc: None,
             process: None,
             connector: None,
@@ -391,10 +375,12 @@ impl PendingJobSender {
         original: &mut NativeAcquisition,
     ) -> Result<()> {
         ensure!(
-            self.progress == SenderProgress::Captured,
+            self.progress == SenderProgress::Captured && self.packet.is_none(),
             "backup_sender_admission_spent"
         );
         self.progress = SenderProgress::Preparing;
+        self.packet = Some(received);
+        let received = self.packet.as_ref().expect("installed actual sender packet");
         ensure!(
             received.credentials.user == 10001 && received.credentials.group == 10001,
             "backup_submit_sender_user"
@@ -405,7 +391,7 @@ impl PendingJobSender {
         // Failed initial raw admission creates no actor; mechanical cleanup
         // is permitted. EVERY successful owner is installed before later work.
         self.process = Some(MessageProcess::receive(
-            received,
+            self.packet.take().expect("installed actual sender packet"),
             expected_code,
             original,
             &costs,
@@ -502,6 +488,66 @@ impl PendingJobSender {
         Ok(())
     }
 
+    /// All actual entered resource/actor posts, even after a failed receive.
+    /// A transferred holder contains no remaining actor: the caller owns the
+    /// whole checked sender and owes its existing independent sender post.
+    pub(in crate::security_epoch::native_enrollment) fn post_retained(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        if self.progress == SenderProgress::Transferred {
+            let empty = self.packet.is_none()
+                    && self.proc.is_none()
+                    && self.process.is_none()
+                    && self.connector.is_none()
+                    && self.connector_input.is_none()
+                    && self.sender.is_none();
+            if !empty {
+                self.refuse();
+                original.refuse();
+                anyhow::bail!("backup_sender_transferred_resources_remain");
+            }
+            return Ok(());
+        }
+        let socket_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_socket(original)
+        }));
+        let proc_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_proc(original).map(|_| ())
+        }));
+        let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_process(original).map(|_| ())
+        }));
+        let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_connector(original).map(|_| ())
+        }));
+        let raw_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_connector_input(original).map(|_| ())
+        }));
+        let packet_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match &self.packet {
+                Some(packet) => super::live_borrowed(packet.process.as_fd(), original),
+                None => Ok(()),
+            }
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            socket_post,
+            proc_post,
+            process_post,
+            connector_post,
+            raw_post,
+            packet_post,
+        ]);
+        if !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            original.refuse();
+        }
+        match posts {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     fn post_socket(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         socket_profile(&self.socket, original)
     }
@@ -572,7 +618,8 @@ impl PendingJobSender {
                 && self.process.is_none()
                 && self.connector.is_none()
                 && self.connector_input.is_none()
-                && self.proc.is_none(),
+                && self.proc.is_none()
+                && self.packet.is_none(),
             "backup_sender_whole_not_checked"
         );
         Ok(())
@@ -585,7 +632,7 @@ impl PendingJobSender {
             .expect("prevalidated actual sender whole")
     }
 
-    fn refuse(&mut self) {
+    pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) {
         self.progress = SenderProgress::Refused;
         if let Some(sender) = &mut self.sender {
             sender.refuse();
