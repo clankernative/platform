@@ -282,7 +282,7 @@ fn selected_method(source: &str, owner: &str, name: &str) -> String {
     found
 }
 
-fn offer_prepare_method(source: &str) -> syn::ImplItemFn {
+fn offer_hello_method(source: &str) -> syn::ImplItemFn {
     let file = syn::parse_file(source).unwrap();
     let mut found = file
         .items
@@ -297,7 +297,7 @@ fn offer_prepare_method(source: &str) -> syn::ImplItemFn {
         })
         .flat_map(|item| &item.items)
         .filter_map(|item| match item {
-            syn::ImplItem::Fn(method) if method.sig.ident == "prepare" => Some(method),
+            syn::ImplItem::Fn(method) if method.sig.ident == "prepare_hello" => Some(method),
             _ => None,
         });
     let method = found.next().unwrap().clone();
@@ -306,7 +306,7 @@ fn offer_prepare_method(source: &str) -> syn::ImplItemFn {
 }
 
 fn offer_cohort_comes_from_the_actual_held_owner(source: &str) -> bool {
-    let method = offer_prepare_method(source);
+    let method = offer_hello_method(source);
     let code = canonical(method.to_token_stream()).to_string();
     #[derive(Default)]
     struct Offers {
@@ -356,7 +356,7 @@ fn offer_cohort_comes_from_the_actual_held_owner(source: &str) -> bool {
 fn actual_offer_cohort_is_the_whole_same_owner_certificate_before_capture() {
     let source = include_str!("channel/scheduled_backup.rs");
     assert!(offer_cohort_comes_from_the_actual_held_owner(source));
-    let method = offer_prepare_method(source).to_token_stream().to_string();
+    let method = offer_hello_method(source).to_token_stream().to_string();
     let whole = syn::parse_file(source)
         .unwrap()
         .to_token_stream()
@@ -757,8 +757,11 @@ fn submit_exchange_source(source: &str) -> String {
     }
     [
         ("PendingBackupSubmit", "capture"),
-        ("PendingBackupSubmit", "prepare"),
-        ("ScheduledBackupConnection", "receive_submit"),
+        ("ScheduledBackupConnection", "capture_submit"),
+        ("PendingBackupSubmit", "prepare_hello"),
+        ("PendingBackupSubmit", "prepare_submit"),
+        ("PendingBackupSubmit", "post_submit_all"),
+        ("PendingBackupSubmit", "finish_checked"),
         ("PendingBackupSubmit", "post_original"),
         ("PendingBackupSubmit", "post_resources"),
         ("PendingBackupSubmit", "post_hello"),
@@ -771,8 +774,45 @@ fn submit_exchange_source(source: &str) -> String {
     ]
     .into_iter()
     .map(|(owner, name)| selected_method(source, owner, name))
+    .chain(std::iter::once(format!(" __ACTUAL_PARENT__ {}", canonical(outer_selected_method(
+        include_str!("scheduled_backup_action.rs"), "PendingScheduledBackupAction < 'controller >", "receive"
+    ).block.to_token_stream()).to_string())))
     .collect::<Vec<_>>()
     .join(" ")
+}
+
+fn parent_submit_contract(parent: &str) -> bool {
+    let mut tail = parent;
+    for required in [
+        "self.check()?;",
+        "self.controller.borrow_current_request(&mut self.request)?",
+        "listener.native.accept(&mut stage, &mut self.original)?",
+        "let mut pending = connection.capture_submit();",
+        "let requested = std::panic::catch_unwind",
+        "pending.prepare_hello(&mut stage, &mut self.original)?;",
+        "ScheduledBackupOfferLoan { pending: &mut pending, original: &mut self.original, local: std::marker::PhantomData }",
+        "stage.storage()?.sign_backup_controller_offer(&mut offer)?;",
+        "pending.prepare_submit(&mut stage, &mut self.original)",
+        "let posts = std::panic::catch_unwind",
+        "pending.post_submit_all(&mut stage, &mut self.original)",
+        "pending.refuse(); stage.refuse_serving(); self.original.refuse();",
+        "settle_scheduled_backup_posts([requested, posts])",
+        "pending.finish_checked()",
+        "submitted.observe_issuer(&mut stage, &mut self.original)?",
+        "observed.try_admit_request(&mut stage, &mut self.original)",
+        "let checked = std::panic::catch_unwind",
+        "self.check_native()",
+        "self.refuse();",
+        "settle(requested, checked)?",
+    ] {
+        let required = fragment(required);
+        let Some(at) = tail.find(&required) else { return false; };
+        tail = &tail[at + required.len()..];
+    }
+    ["connection.capture_submit()", "pending.prepare_hello", "pending.prepare_submit",
+        "sign_backup_controller_offer", "pending.post_submit_all", "pending.finish_checked"]
+        .iter().all(|call| parent.matches(&fragment(call)).count() == 1)
+        && !parent.contains(&fragment("NativeAcquisition::begin"))
 }
 
 fn submit_contract(
@@ -782,11 +822,12 @@ fn submit_contract(
     sender_receive: &str,
     sender_check: &str,
 ) -> bool {
+    let Some((receive, parent)) = receive.split_once("__ACTUAL_PARENT__") else { return false; };
     let mut next = 0;
     for required in [
         "let original = connection.original.take();",
-        "Self { connection: Some(connection), original, hello_packet: None, hello_sender: None, submit_packet: None, sender: None, offer: None, offer_signing_attempted: false, offer_proof: None, offer_proof_wire: None, intent: None, submit: None, attempted: false, checked: false, transferred: false, refused: false }",
-        "ensure!(!self.attempted && !self.refused && !self.checked && !self.transferred, \"backup_submit_exchange_spent\");",
+        "Self { connection: Some(connection), original, hello_packet: None, hello_sender: None, submit_packet: None, sender: None, offer: None, selected: None, offer_signing_attempted: false, submit_attempted: false, posts_attempted: false, posts_checked: false, offer_proof: None, offer_proof_wire: None, intent: None, submit: None, attempted: false, checked: false, transferred: false, refused: false }",
+        "self.attempted || self.refused || self.checked || self.transferred",
         "self.attempted = true;",
         "self.original.as_mut().ok_or_else(|| anyhow::anyhow!(\"backup_submit_original_missing\"))?.check(original)?;",
         "let selected = stage.storage()?.scheduled_backup_root_selection()?;",
@@ -804,8 +845,9 @@ fn submit_contract(
         "original.historical_interval_observation().0",
         "SubmitOfferData::new_data",
         "net::sockopt::socket_cookie(&self.connection.as_ref().expect(\"captured actual connection\").socket)?",
-        "ScheduledBackupOfferLoan { pending: &mut *self, original: &mut *original, local: std::marker::PhantomData }",
-        "stage.storage()?.sign_backup_controller_offer(&mut offer)?;",
+        "self.selected = Some(selected);",
+        "!std::mem::replace(&mut self.submit_attempted, true)",
+        "self.selected.take().expect(\"retained same Hello policy\")",
         "self.post_original(original)?;",
         "self.post_resources()?;",
         "self.post_hello(original)?;",
@@ -828,19 +870,22 @@ fn submit_contract(
         "self.submit = Some(CapturedScheduledBackupSubmit { connection, sender, hello_sender, offer, offer_proof, offer_proof_wire, intent, original: original_guard, refused: false });",
         "self.submit.as_mut().expect(\"installed actual whole Submit\").check(original)?;",
         "self.checked = true;",
-        "let mut pending = PendingBackupSubmit::capture(self);",
-        "let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.prepare(stage, original) }));",
-        "let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_original(original) }));",
-        "let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pending.post_resources()));",
-        "let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_hello(original).map(|_| ()) }));",
-        "let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_sender(original).map(|_| ()) }));",
-        "let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_whole(original).map(|_| ()) }));",
+        "std::mem::replace(&mut self.posts_attempted, true)",
+        "let eligible = self.require_checked().is_ok();",
+        "let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_original(original) }));",
+        "let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_resources()));",
+        "let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_hello(original).map(|_| ()) }));",
+        "let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_sender(original).map(|_| ()) }));",
+        "let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_whole(original).map(|_| ()) }));",
         "let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));",
         "settle_scheduled_backup_posts([original_post, resource_post, hello_post, sender_post, whole_post, stage_post])",
-        "pending.refuse(); stage.refuse_serving(); original.refuse();",
-        "settle_scheduled_backup_posts([requested, posts])",
-        "let ready = pending.require_checked();",
-        "ready?; Ok(pending.move_checked())",
+        "if !eligible || !matches!(&posts, Ok(Ok(()))) { self.refuse(); stage.refuse_serving(); original.refuse(); }",
+        "match posts { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result?, }",
+        "ensure!(eligible, \"backup_submit_not_prepared\");",
+        "self.posts_checked = true;",
+        "self.posts_attempted && self.posts_checked",
+        "self.require_checked()",
+        "ready?; Ok(self.move_checked())",
     ] {
         let required = fragment(required);
         let Some(position) = receive[next..].find(&required) else {
@@ -897,11 +942,13 @@ fn submit_contract(
             "sender.check(original)?;",
             "Ok(SubmitPostData::ActorChecked)",
             "return Ok(SubmitPostData::NotEntered)",
-            "self.attempted && self.checked && !self.refused && !self.transferred && self.submit.is_some()",
+            "self.attempted && self.submit_attempted && self.selected.is_none() && self.checked && !self.refused && !self.transferred && self.submit.is_some()",
             "self.connection.is_none() && self.original.is_none() && self.hello_sender.is_none() && self.sender.is_none() && self.offer.is_none() && self.offer_proof.is_none() && self.offer_proof_wire.is_none() && self.offer_signing_attempted && self.intent.is_none() && self.hello_packet.is_none() && self.submit_packet.is_none()",
             "self.transferred = true; self.submit.take().expect(\"prevalidated actual whole Submit\")",
             "if !self.transferred { self.refuse(); }",
         ].iter().all(|required| receive.contains(&fragment(required)))
+        && parent_submit_contract(parent)
+
 }
 
 #[test]
@@ -1053,23 +1100,23 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
     ));
     for (from, to) in [
         (
-            "let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_original(original) }));",
+            "let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_original(original) }));",
             "let original_post = Ok(Ok(()));",
         ),
         (
-            "let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pending.post_resources()));",
+            "let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_resources()));",
             "let resource_post = Ok(Ok(()));",
         ),
         (
-            "let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_hello(original).map(|_| ()) }));",
+            "let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_hello(original).map(|_| ()) }));",
             "let hello_post = Ok(Ok(()));",
         ),
         (
-            "let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_sender(original).map(|_| ()) }));",
+            "let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_sender(original).map(|_| ()) }));",
             "let sender_post = Ok(Ok(()));",
         ),
         (
-            "let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { pending.post_whole(original).map(|_| ()) }));",
+            "let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_whole(original).map(|_| ()) }));",
             "let whole_post = Ok(Ok(()));",
         ),
         (
@@ -1077,8 +1124,8 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
             "let stage_post = Ok(Ok(()));",
         ),
         (
-            "let ready = pending.require_checked();",
-            "let ready = Ok::<(), anyhow::Error>(());",
+            "ensure!(self.posts_attempted && self.posts_checked, \"backup_submit_posts_missing\");",
+            "();",
         ),
         ("self.attempted = true;", "unrelated();"),
         ("if !self.transferred { self.refuse(); }", "{}"),
@@ -1246,12 +1293,12 @@ fn controller_offer_producer_contract(
     ordered(
         signer,
         &[
-            "self.check_storage_acquisition(offer_loan.original)?;",
+            "offer_loan.check_storage(self)?;",
             "self.stage.require_current_role()?;",
             "let scope = self.scheduled_backup_root_selection()?.scope;",
             "self.stage.check_for(&scope, NativeRole::EpochController)?;",
             "offer_loan.prepare_data(self.stage)?",
-            "self.backup_observer_identity_data(offer_loan.original)?",
+            "offer_loan.identity_data(self)?",
             "certificate: self.stage.owner.certificate.clone()",
             "controller_admission: self.stage.owner.admission.clone()",
             "data.certificate == identity.certificate",
@@ -1262,7 +1309,7 @@ fn controller_offer_producer_contract(
             "let actor_post = std::panic::catch_unwind",
             "offer_loan.post_actor()",
             "let native_post = std::panic::catch_unwind",
-            "self.check_storage_acquisition(offer_loan.original)",
+            "offer_loan.check_storage(self)",
             "[actor_post, native_post]",
             "offer_loan.refuse(); self.stage.refuse_serving();",
             "[requested, posts]",
@@ -1391,7 +1438,7 @@ fn actual_controller_offer_producer_uses_same_native_stage_sender_original_and_f
 #[test]
 fn actual_offer_send_has_one_frozen_proof_binding_and_no_unsigned_or_shadow_payload() {
     use syn::visit::Visit;
-    fn guarded(method: &syn::ImplItemFn) -> bool {
+    fn guarded(method: &syn::ImplItemFn, parent: &syn::ImplItemFn) -> bool {
         #[derive(Default)]
         struct Actual {
             bindings: Vec<syn::Local>,
@@ -1422,13 +1469,7 @@ fn actual_offer_send_has_one_frozen_proof_binding_and_no_unsigned_or_shadow_payl
             && actual.sends[0].args.get(1).is_some_and(|arg| {
                 canonical(arg.to_token_stream()).to_string() == fragment("offer_bytes")
             })
-            && canonical(method.block.to_token_stream())
-                .to_string()
-                .matches(&fragment(
-                    "stage.storage()?.sign_backup_controller_offer(&mut offer)?;",
-                ))
-                .count()
-                == 1
+            && parent_submit_contract(&canonical(parent.block.to_token_stream()).to_string())
     }
     let file = syn::parse_file(include_str!("channel/scheduled_backup.rs")).unwrap();
     let methods = file
@@ -1444,14 +1485,15 @@ fn actual_offer_send_has_one_frozen_proof_binding_and_no_unsigned_or_shadow_payl
         })
         .flat_map(|item| &item.items)
         .filter_map(|item| match item {
-            syn::ImplItem::Fn(method) if method.sig.ident == "prepare" => Some(method),
+            syn::ImplItem::Fn(method) if method.sig.ident == "prepare_submit" => Some(method),
             _ => None,
         })
         .collect::<Vec<_>>();
     let [method] = methods.as_slice() else {
         panic!("unique actual preparation");
     };
-    assert!(guarded(method));
+    let parent = outer_selected_method(include_str!("scheduled_backup_action.rs"), "PendingScheduledBackupAction < 'controller >", "receive");
+    assert!(guarded(method, &parent));
     let raw = method.to_token_stream().to_string();
     let binding = quote::quote!(let offer_bytes = self.offer_proof_wire.as_ref().expect("retained fixed Controller offer proof");).to_string();
     assert_eq!(raw.matches(&binding).count(), 1);
@@ -1464,14 +1506,13 @@ fn actual_offer_send_has_one_frozen_proof_binding_and_no_unsigned_or_shadow_payl
     ] {
         let mutant: syn::ImplItemFn =
             syn::parse_str(&raw.replacen(&binding, &replacement, 1)).unwrap();
-        assert!(!guarded(&mutant));
+        assert!(!guarded(&mutant, &parent));
     }
     let signing =
         quote::quote!(stage.storage()?.sign_backup_controller_offer(&mut offer)?;).to_string();
-    assert_eq!(raw.matches(&signing).count(), 1);
-    assert!(!guarded(
-        &syn::parse_str(&raw.replacen(&signing, "", 1)).unwrap()
-    ));
+    let parent_raw = parent.to_token_stream().to_string();
+    assert_eq!(parent_raw.matches(&signing).count(), 1);
+    assert!(!guarded(method, &syn::parse_str(&parent_raw.replacen(&signing, "", 1)).unwrap()));
 }
 
 fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
@@ -1491,16 +1532,16 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
         return false;
     };
     let expected: syn::ItemStruct = syn::parse_quote! {
-        struct ScheduledBackupOfferLoan<'offer> {
+        pub(in crate::security_epoch::native_enrollment) struct ScheduledBackupOfferLoan<'offer> {
             #[cfg(target_os = "linux")]
-            pending: &'offer mut channel::PendingBackupSubmit,
+            pending: &'offer mut super::channel::PendingBackupSubmit,
             #[cfg(not(target_os = "linux"))]
             unavailable: std::convert::Infallible,
             original: &'offer mut crate::security_epoch::native_clock::NativeAcquisition,
             local: std::marker::PhantomData<&'offer mut std::rc::Rc<()>>,
         }
     };
-    if !matches!(declaration.vis, syn::Visibility::Inherited)
+    if canonical(declaration.vis.to_token_stream()).to_string() != canonical(expected.vis.to_token_stream()).to_string()
         || declaration.attrs.iter().any(|a| !a.path().is_ident("doc"))
         || canonical(declaration.fields.to_token_stream()).to_string()
             != canonical(expected.fields.to_token_stream()).to_string()
@@ -1529,15 +1570,17 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
         .iter()
         .map(|m| m.sig.ident.to_string())
         .collect::<Vec<_>>()
-        != ["prepare_data", "retain_data", "post_actor", "refuse"]
+        != ["check_storage", "identity_data", "prepare_data", "retain_data", "post_actor", "refuse"]
         || methods.iter().any(|m| {
-            !matches!(m.vis, syn::Visibility::Inherited)
+            canonical(m.vis.to_token_stream()).to_string() != canonical(expected.vis.to_token_stream()).to_string()
                 || m.attrs.iter().any(|a| !a.path().is_ident("doc"))
         })
     {
         return false;
     }
     for (name, call) in [
+        ("check_storage", "storage.check_storage_acquisition(self.original)"),
+        ("identity_data", "storage.backup_observer_identity_data(self.original)"),
         (
             "prepare_data",
             "self.pending.prepare_controller_offer_data(stage, self.original)",
@@ -1573,18 +1616,18 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
             syn::visit::visit_expr_struct(self, value);
         }
     }
-    let Ok(socket_file) = syn::parse_file(socket) else {
+    let Ok(socket_file) = syn::parse_file(common) else {
         return false;
     };
     let mut all = Literals::default();
     all.visit_file(&socket_file);
-    let prepare = offer_prepare_method(socket);
+    let prepare = outer_selected_method(common, "PendingScheduledBackupAction < 'controller >", "receive");
     let mut within = Literals::default();
     within.visit_block(&prepare.block);
     let expected_literal: syn::ExprStruct =
-        syn::parse_quote!(super::super::ScheduledBackupOfferLoan {
-            pending: &mut *self,
-            original: &mut *original,
+        syn::parse_quote!(ScheduledBackupOfferLoan {
+            pending: &mut pending,
+            original: &mut self.original,
             local: std::marker::PhantomData,
         });
     if all.0.len() != 1
@@ -1608,7 +1651,7 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
     );
     let storage_file = syn::parse_file(storage).unwrap();
     let expected_import: syn::ItemUse = syn::parse_quote!(
-        use super::super::ScheduledBackupOfferLoan;
+        use super::super::scheduled_backup_action::ScheduledBackupOfferLoan;
     );
     let imports = storage_file
         .items
@@ -1623,96 +1666,100 @@ fn offer_loan_contract(common: &str, socket: &str, storage: &str) -> bool {
     signer.attrs.iter().all(|a| a.path().is_ident("doc"))
         && canonical(signer.sig.inputs.to_token_stream()).to_string()
             == canonical(expected_args.sig.inputs.to_token_stream()).to_string()
+        && canonical(signer.sig.output.to_token_stream()).to_string() == canonical(expected_args.sig.output.to_token_stream()).to_string()
         && signer.sig.generics.params.is_empty()
         && imports == 1
+        && socket.contains("fn post_submit_all(")
+        && socket.contains("fn finish_checked(")
 }
 
 #[test]
 fn actual_offer_loan_retains_only_same_pending_and_original_with_no_parts_factory_or_getter() {
-    use syn::parse::Parser;
-    let common = include_str!("../native_enrollment.rs");
+    use syn::visit_mut::VisitMut;
+    fn loan_method<'a>(file: &'a mut syn::File, name: &str) -> &'a mut syn::ImplItemFn {
+        let methods = file.items.iter_mut().filter_map(|item| match item {
+            syn::Item::Impl(item) if item.self_ty.to_token_stream().to_string() == "ScheduledBackupOfferLoan < '_ >" => Some(item),
+            _ => None,
+        }).flat_map(|item| &mut item.items).filter_map(|item| match item {
+            syn::ImplItem::Fn(item) if item.sig.ident == name => Some(item), _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(methods.len(), 1);
+        methods.into_iter().next().unwrap()
+    }
+    struct CallCut { receiver: String, method: &'static str, count: usize }
+    impl VisitMut for CallCut {
+        fn visit_expr_mut(&mut self, expr: &mut syn::Expr) {
+            if matches!(expr, syn::Expr::MethodCall(call) if call.method == self.method
+                && call.receiver.to_token_stream().to_string() == self.receiver)
+            {
+                self.count += 1;
+                *expr = syn::parse_quote!(unrelated());
+            } else { syn::visit_mut::visit_expr_mut(self, expr); }
+        }
+    }
+    struct LiteralCut { member: &'static str, count: usize }
+    impl VisitMut for LiteralCut {
+        fn visit_expr_struct_mut(&mut self, value: &mut syn::ExprStruct) {
+            if value.path.segments.last().is_some_and(|p| p.ident == "ScheduledBackupOfferLoan") {
+                for field in &mut value.fields {
+                    if matches!(&field.member, syn::Member::Named(n) if n == self.member) {
+                        self.count += 1;
+                        field.expr = syn::parse_quote!(&mut unrelated_owner);
+                    }
+                }
+            }
+            syn::visit_mut::visit_expr_struct_mut(self, value);
+        }
+    }
+    let common = include_str!("scheduled_backup_action.rs");
     let socket = include_str!("channel/scheduled_backup.rs");
     let storage = include_str!("owner/storage.rs");
     assert!(offer_loan_contract(common, socket, storage));
-    for (part, before, after) in [
-        (
-            0,
-            "unavailable: std::convert::Infallible",
-            "unavailable: bool",
-        ),
-        (
-            0,
-            "pending: &'offer mut channel::PendingBackupSubmit",
-            "pub pending: &'offer mut channel::PendingBackupSubmit",
-        ),
-        (
-            0,
-            "self.pending.prepare_controller_offer_data(stage, self.original)",
-            "untrusted_data()",
-        ),
-        (
-            0,
-            "self.pending.retain_controller_offer_data(signed, policy)",
-            "Ok(())",
-        ),
-        (
-            0,
-            "self.pending.post_controller_offer_sender(self.original)",
-            "Ok(())",
-        ),
-        (0, "self.original.refuse();", ""),
-        (1, "pending: &mut *self", "pending: &mut unrelated_pending"),
-        (
-            1,
-            "original: &mut *original",
-            "original: &mut replacement_original",
-        ),
-        (
-            2,
-            "offer_loan: &mut ScheduledBackupOfferLoan<'_>",
-            "offer_loan: &mut PublicData",
-        ),
-    ] {
-        let mut sources = [common, socket, storage].map(|source| {
-            syn::parse_file(source)
-                .unwrap()
-                .to_token_stream()
-                .to_string()
-        });
-        let field =
-            part == 0 && (before.starts_with("pending:") || before.starts_with("unavailable:"));
-        let render = |source: &str| {
-            if field {
-                syn::Field::parse_named
-                    .parse_str(source)
-                    .unwrap()
-                    .to_token_stream()
-                    .to_string()
-            } else if part == 2 {
-                syn::parse_str::<syn::FnArg>(source)
-                    .unwrap()
-                    .to_token_stream()
-                    .to_string()
-            } else {
-                source
-                    .parse::<proc_macro2::TokenStream>()
-                    .unwrap()
-                    .to_string()
+    for cut in 0..12 {
+        let mut action = syn::parse_file(common).unwrap();
+        let mut owner = syn::parse_file(storage).unwrap();
+        match cut {
+            0 | 1 => {
+                let fields = action.items.iter_mut().find_map(|item| match item {
+                    syn::Item::Struct(item) if item.ident == "ScheduledBackupOfferLoan" => Some(&mut item.fields), _ => None,
+                }).unwrap();
+                let name = if cut == 0 { "unavailable" } else { "pending" };
+                let field = fields.iter_mut().find(|field| field.ident.as_ref().is_some_and(|id| id == name)).unwrap();
+                if cut == 0 { field.ty = syn::parse_quote!(bool); } else { field.vis = syn::parse_quote!(pub); }
             }
-        };
-        let before = render(before);
-        let after = render(after);
-        assert_eq!(
-            sources[part].matches(&before).count(),
-            1,
-            "unique loan mutation: {before}"
-        );
-        sources[part] = sources[part].replacen(&before, &after, 1);
-        assert!(!offer_loan_contract(&sources[0], &sources[1], &sources[2]));
+            2..=7 => {
+                let (method, receiver, target) = [
+                    ("check_storage", "storage", "check_storage_acquisition"),
+                    ("identity_data", "storage", "backup_observer_identity_data"),
+                    ("prepare_data", "self.pending", "prepare_controller_offer_data"),
+                    ("retain_data", "self.pending", "retain_controller_offer_data"),
+                    ("post_actor", "self.pending", "post_controller_offer_sender"),
+                    ("refuse", "self.original", "refuse"),
+                ][cut - 2];
+                let receiver: syn::Expr = syn::parse_str(receiver).unwrap();
+                let mut mutation = CallCut { receiver: receiver.to_token_stream().to_string(), method: target, count: 0 };
+                mutation.visit_block_mut(&mut loan_method(&mut action, method).block);
+                assert_eq!(mutation.count, 1, "actual delegate {method}");
+            }
+            8 | 9 => {
+                let mut mutation = LiteralCut { member: if cut == 8 { "pending" } else { "original" }, count: 0 };
+                mutation.visit_file_mut(&mut action);
+                assert_eq!(mutation.count, 1, "actual literal member");
+            }
+            10 | 11 => {
+                let signer = owner.items.iter_mut().filter_map(|item| match item {
+                    syn::Item::Impl(item) if item.self_ty.to_token_stream().to_string() == "EnrolledStorageStage < '_ , '_ >" => Some(item), _ => None,
+                }).flat_map(|item| &mut item.items).find_map(|item| match item {
+                    syn::ImplItem::Fn(item) if item.sig.ident == "sign_backup_controller_offer" => Some(item), _ => None,
+                }).unwrap();
+                if cut == 10 { signer.attrs.push(syn::parse_quote!(#[cfg(target_os = "linux")])); }
+                else { signer.sig.output = syn::parse_quote!(-> NativeAcquisition); }
+            }
+            _ => unreachable!(),
+        }
+        assert!(!offer_loan_contract(&action.to_token_stream().to_string(), socket, &owner.to_token_stream().to_string()), "loan cut {cut}");
     }
-    let getter = format!(
-        "{common}\nimpl ScheduledBackupOfferLoan<'_> {{ fn original(&mut self) -> &mut crate::security_epoch::native_clock::NativeAcquisition {{ self.original }} }}"
-    );
+    let getter = format!("{common}\nimpl ScheduledBackupOfferLoan<'_> {{ fn original(&mut self) -> &mut crate::security_epoch::native_clock::NativeAcquisition {{ self.original }} }}");
     assert!(!offer_loan_contract(&getter, socket, storage));
 }
 
@@ -2581,6 +2628,23 @@ fn retained_action_contract(source: &str) -> bool {
         }
         true
     };
+    struct Finishes(Vec<String>);
+    impl<'ast> syn::visit::Visit<'ast> for Finishes {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if call.method.to_string().starts_with("finish") {
+                self.0.push(canonical(call.to_token_stream()).to_string());
+            }
+            syn::visit::visit_expr_method_call(self, call);
+        }
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if matches!(&*call.func, syn::Expr::Path(path) if path.path.segments.last().is_some_and(|p| p.ident.to_string().starts_with("finish"))) {
+                self.0.push("forbidden associated finish".into());
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+    }
+    let mut finishes = Finishes(Vec::new());
+    syn::visit::Visit::visit_block(&mut finishes, &outer_selected_method(source, "PendingScheduledBackupAction < 'controller >", "receive").block);
     ordered(
         &capture,
         &[
@@ -2601,7 +2665,13 @@ fn retained_action_contract(source: &str) -> bool {
                 "self.check()?;",
                 "self.controller.borrow_current_request(&mut self.request)?;",
                 "listener.native.accept(&mut stage,&mut self.original)?;",
-                "connection.receive_submit(&mut stage,&mut self.original)?;",
+                "connection.capture_submit();",
+                "pending.prepare_hello(&mut stage, &mut self.original)?;",
+                "stage.storage()?.sign_backup_controller_offer(&mut offer)?;",
+                "pending.prepare_submit(&mut stage, &mut self.original)",
+                "pending.post_submit_all(&mut stage, &mut self.original)",
+                "settle_scheduled_backup_posts([requested, posts])",
+                "pending.finish_checked()",
                 "submitted.observe_issuer(&mut stage,&mut self.original)?;",
                 "observed.try_admit_request(&mut stage,&mut self.original)",
                 "let checked=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.check_native()));",
@@ -2618,13 +2688,13 @@ fn retained_action_contract(source: &str) -> bool {
         && ![
             "begin_current",
             "NativeAcquisition ::",
-            "finish",
             "Known",
             "source",
             "upload",
         ]
         .iter()
         .any(|name| receive.contains(name))
+        && finishes.0 == [fragment("pending.finish_checked()") ]
 }
 
 #[test]
@@ -3803,7 +3873,7 @@ fn actual_forwarded_anchor_admission_keeps_borrowed_parent_and_each_success_thro
     }
 }
 
-fn submit_fixed_receive_frontiers(method: &syn::ImplItemFn) -> bool {
+fn submit_fixed_receive_frontiers(methods: &[syn::ImplItemFn; 2]) -> bool {
     use syn::visit::Visit;
     struct Calls(usize);
     impl<'ast> Visit<'ast> for Calls {
@@ -3817,11 +3887,11 @@ fn submit_fixed_receive_frontiers(method: &syn::ImplItemFn) -> bool {
         }
     }
     let mut calls = Calls(0);
-    calls.visit_impl_item_fn(method);
+    for method in methods { calls.visit_impl_item_fn(method); }
     if calls.0 != 2 {
         return false;
     }
-    for (field, buffer) in [("hello_packet", "hello_bytes"), ("submit_packet", "bytes")] {
+    for (method, field, buffer) in [(&methods[0], "hello_packet", "hello_bytes"), (&methods[1], "submit_packet", "bytes")] {
         let expected = fragment(&format!(
             "self.{field} = Some(net::recv_pidfd_packet(&self.connection.as_ref().expect(\"captured actual connection\").socket, &mut [IoSliceMut::new(&mut {buffer})])?);"
         ));
@@ -3854,41 +3924,22 @@ fn submit_fixed_receive_frontiers(method: &syn::ImplItemFn) -> bool {
 #[test]
 fn actual_submit_receives_once_after_wait_and_installs_each_packet_before_decode_or_retry() {
     let source = include_str!("channel/scheduled_backup.rs");
-    let file = syn::parse_file(source).unwrap();
-    let selected = file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::Item::Impl(item)
-                if item.self_ty.to_token_stream().to_string() == "PendingBackupSubmit" =>
-            {
-                Some(item)
-            }
-            _ => None,
-        })
-        .flat_map(|item| &item.items)
-        .filter_map(|item| match item {
-            syn::ImplItem::Fn(item) if item.sig.ident == "prepare" => Some(item.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [method] = selected.as_slice() else {
-        panic!("exact actual preparation method")
-    };
-    assert!(submit_fixed_receive_frontiers(method));
-    for field in ["hello_packet", "submit_packet"] {
+    let methods = ["prepare_hello", "prepare_submit"].map(|name| outer_selected_method(source, "PendingBackupSubmit", name));
+    assert!(submit_fixed_receive_frontiers(&methods));
+    for (index, field) in ["hello_packet", "submit_packet"].into_iter().enumerate() {
+        let method = &methods[index];
         let target = method.block.stmts.iter().position(|statement| {
             matches!(statement, syn::Stmt::Expr(syn::Expr::Assign(assign), _) if canonical(assign.left.to_token_stream()).to_string() == fragment(&format!("self.{field}")))
         }).unwrap();
         let actual = &method.block.stmts[target];
-        let mut changed = method.clone();
-        changed.block.stmts[target] = syn::parse_quote! { loop { #actual } };
+        let mut changed = methods.clone();
+        changed[index].block.stmts[target] = syn::parse_quote! { loop { #actual } };
         assert!(!submit_fixed_receive_frontiers(&changed));
-        let mut changed = method.clone();
-        changed.block.stmts.remove(target - 2);
+        let mut changed = methods.clone();
+        changed[index].block.stmts.remove(target - 2);
         assert!(!submit_fixed_receive_frontiers(&changed));
-        let mut changed = method.clone();
-        changed.block.stmts[target - 1] = syn::parse_quote! { fresh_original.remaining()?; };
+        let mut changed = methods.clone();
+        changed[index].block.stmts[target - 1] = syn::parse_quote! { fresh_original.remaining()?; };
         assert!(!submit_fixed_receive_frontiers(&changed));
     }
     for (owner, method, from, to) in [

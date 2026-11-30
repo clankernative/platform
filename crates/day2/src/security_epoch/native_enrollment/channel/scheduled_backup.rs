@@ -5,6 +5,7 @@
 use super::{Channel, Direction, configure, idle_open, require_idle_socket_profile, wait};
 use crate::security_epoch::{
     native_clock::NativeAcquisition,
+    scheduled_backup::requester,
     native_enrollment::{
         EnrolledRoleStage, SameEnrolledOwner,
         issuer_peer::IssuerReceipt,
@@ -408,7 +409,6 @@ impl PendingBackupSubmit {
         let selected = stage.storage()?.scheduled_backup_root_selection()?;
         stage.check_serving_acquisition(original)?;
         self.post_resources()?;
-        use crate::security_epoch::scheduled_backup::requester;
         let mut hello_bytes = [0_u8; requester::MAX_HELLO_BYTES];
         // The receiver may return Io AFTER consumption. Wait first, then one
         // receive: AGAIN/INTR and every other error are terminal, never retried.
@@ -676,12 +676,12 @@ impl PendingBackupSubmit {
             anyhow::bail!("backup_submit_posts_spent");
         }
         let eligible = self.require_checked().is_ok();
-        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_original(original)));
+        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_original(original) }));
         let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_resources()));
-        let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_hello(original).map(|_| ())));
-        let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_sender(original).map(|_| ())));
-        let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_whole(original).map(|_| ())));
-        let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check_serving_acquisition(original)));
+        let hello_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_hello(original).map(|_| ()) }));
+        let sender_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_sender(original).map(|_| ()) }));
+        let whole_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_whole(original).map(|_| ()) }));
+        let stage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { stage.check_serving_acquisition(original) }));
         let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
             original_post, resource_post, hello_post, sender_post, whole_post, stage_post,
         ]);

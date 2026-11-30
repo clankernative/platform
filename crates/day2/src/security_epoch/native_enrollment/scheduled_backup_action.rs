@@ -20,7 +20,7 @@ pub(in crate::security_epoch::native_enrollment) struct ScheduledBackupSocketLis
 }
 
 /// One nonescaping borrow of the actual pending Hello and SAME original.
-/// Only PendingBackupSubmit::prepare fills this literal, after retaining its
+/// Only PendingScheduledBackupAction::receive fills this literal, after retaining its
 /// real Hello sender. No parsed DATA, parts constructor or native getter.
 pub(in crate::security_epoch::native_enrollment) struct ScheduledBackupOfferLoan<'offer> {
     #[cfg(target_os = "linux")]
