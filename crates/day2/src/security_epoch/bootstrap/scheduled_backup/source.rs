@@ -1085,6 +1085,7 @@ impl ActiveAppStorageContinuity {
                                         };
                                         source.check()?;
                                         source.await_source_closed()?;
+                                        source.await_source_stopped()?;
                                         let stopped =
                                             Err::<std::convert::Infallible, _>(anyhow::anyhow!(
                                                 "native_backup_source_disposal_supplier_unavailable"
@@ -1220,6 +1221,18 @@ impl AppBackupSourcePhase<'_, '_, '_, '_, '_, '_> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check()?;
             self.physical.await_source_closed(self.stage)
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+        }
+        settle_source_result(requested, post)
+    }
+
+    fn await_source_stopped(&mut self) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check()?;
+            self.physical.await_source_stopped(self.stage)
         }));
         let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
         if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {

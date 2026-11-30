@@ -579,6 +579,25 @@ impl AppBackupPhysical<'_, '_> {
         }
     }
 
+    pub(in crate::security_epoch) fn await_source_stopped(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(stage)?;
+            self.peer.await_backup_source_stopped(stage)
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage)));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            stage.refuse_serving();
+        }
+        match settle_scheduled_backup_posts([requested, post]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     pub(in crate::security_epoch) fn check(
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,

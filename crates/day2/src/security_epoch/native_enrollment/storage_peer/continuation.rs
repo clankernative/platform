@@ -261,6 +261,9 @@ pub(crate) struct CurrentStoragePeerPhase<'peer> {
     exchange: CurrentExchange,
     remote_request: super::super::storage_peer_wire::OriginalInterval,
     completion: Completion,
+    // Exact authenticated Controller body, retained for the later fixed ACK.
+    // Neither parsed body nor completion DATA can create a disposal owner.
+    backup_stopped: Option<super::super::storage_peer_wire::Message>,
     stopped: Option<super::super::AuthorityStopData>,
     fence: Option<crate::security_epoch::firestore::ReservationConfirmation>,
     #[cfg(target_os = "linux")]
@@ -1446,6 +1449,7 @@ impl<'peer> AppCurrentExchangeStart<'peer> {
             };
             let mut phase = CurrentStoragePeerPhase {
                 completion: Completion::Waiting,
+                backup_stopped: None,
                 stopped: None,
                 fence: None,
                 remote_request: peer.statement().original.clone(),
@@ -1870,6 +1874,7 @@ impl<'peer> ControllerCurrentRendezvous<'peer> {
                 .send_storage(&ready, stage, &mut acquisition)?;
             let mut phase = CurrentStoragePeerPhase {
                 completion: Completion::Waiting,
+                backup_stopped: None,
                 stopped: None,
                 fence: None,
                 remote_request: peer.statement().original.clone(),
@@ -1906,6 +1911,7 @@ enum Completion {
     ControllerStoppedTerminal,
     ControllerSourceClosed,
     AppSourceClosed,
+    AppSourceStopped,
     Refused,
 }
 
@@ -1984,6 +1990,55 @@ impl CurrentStoragePeerPhase<'_> {
         stage: &mut EnrolledRoleStage<'_>,
     ) -> Result<()> {
         self.backup_source_close_packet(stage, NativeRole::AppHost, None)
+    }
+
+    /// Receive only on the same actual Source phase after SourceClosed. The
+    /// Controller's consuming producer remains unavailable. A caller-built
+    /// body, another completion, or a parsed digest cannot supply this state.
+    pub(in crate::security_epoch) fn await_backup_source_stopped(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.completion == Completion::AppSourceClosed
+                    && self.backup_stopped.is_none()
+                    && self.local.stage.data.role == NativeRole::AppHost
+                    && self.exchange.request.purpose() == StoragePeerPurpose::ScheduledBackupSource,
+                "backup_source_stopped_order_role_or_purpose"
+            );
+            self.completion = Completion::Refused;
+            self.check(stage)?;
+            #[cfg(not(target_os = "linux"))]
+            { anyhow::bail!("storage_peer_platform_unsupported"); }
+            #[cfg(target_os = "linux")]
+            {
+                let (message, process) = self.owner.channel.receive_storage(stage, &mut self.acquisition)?;
+                self.peer.accept_message(&message, process, stage, &mut self.acquisition)?;
+                message.body.require_backup_source_stopped(&self.exchange)?;
+                // Retain THIS authenticated complete message before the final
+                // independent native post. No body/digest getter is provided.
+                self.backup_stopped = Some(message);
+                Ok(())
+            }
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage)));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            stage.refuse_serving();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(())) => match post {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => {
+                    result?;
+                    self.completion = Completion::AppSourceStopped;
+                    Ok(())
+                }
+            }
+        }
     }
 
     pub(in crate::security_epoch) fn freeze_restore_issuer(
@@ -3952,3 +4007,132 @@ mod backup_source_wait_controls {
 
 // The factored native packet owner is closed material, never a transferable
 // signer, permission, descriptor getter or DATA-constructible role.
+
+#[cfg(test)]
+mod backup_disposal_receiver_controls {
+    use quote::ToTokens;
+
+    fn selected(source: &str, owner: &str, name: &str) -> syn::ImplItemFn {
+        let file = syn::parse_file(source).unwrap();
+        let methods = file.items.into_iter().filter_map(|item| match item {
+            syn::Item::Impl(item) if matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident==owner)) => Some(item), _ => None,
+        }).flat_map(|item|item.items).filter_map(|item|match item {syn::ImplItem::Fn(item) if item.sig.ident==name=>Some(item),_=>None}).collect::<Vec<_>>();
+        assert_eq!(methods.len(),1);
+        methods.into_iter().next().unwrap()
+    }
+
+    fn replace_receiver(source: &str, body: &str) -> String {
+        let mut file=syn::parse_file(source).unwrap();
+        let mut count=0;
+        for item in &mut file.items {
+            if let syn::Item::Impl(item)=item
+                && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="CurrentStoragePeerPhase")) {
+                for member in &mut item.items {
+                    if let syn::ImplItem::Fn(member)=member && member.sig.ident=="await_backup_source_stopped" {
+                        count+=1;
+                        member.block=syn::parse_str(body).unwrap();
+                    }
+                }
+            }
+        }
+        assert_eq!(count,1,"the actual unique receiver");
+        file.to_token_stream().to_string()
+    }
+
+    fn ordered(body: &str, parts: &[&str]) -> bool {
+        let mut remaining=body;
+        for part in parts {
+            let Some(index)=remaining.find(part) else {return false;};
+            remaining=&remaining[index+part.len()..];
+        }
+        true
+    }
+
+    fn receiver_shape(source: &str) -> bool {
+        let actual=selected(source,"CurrentStoragePeerPhase","await_backup_source_stopped");
+        let body=actual.block.to_token_stream().to_string();
+        actual.sig.inputs.len()==2
+            && ordered(&body,&[
+                "self . completion == Completion :: AppSourceClosed",
+                "self . backup_stopped . is_none ()",
+                "self . local . stage . data . role == NativeRole :: AppHost",
+                "self . exchange . request . purpose () == StoragePeerPurpose :: ScheduledBackupSource",
+                "self . completion = Completion :: Refused",
+                "self . check (stage) ?",
+                "self . owner . channel . receive_storage",
+                "self . peer . accept_message (& message , process , stage , & mut self . acquisition",
+                "message . body . require_backup_source_stopped (& self . exchange",
+                "self . backup_stopped = Some (message)",
+                "let post = std :: panic :: catch_unwind",
+                "self . check (stage)",
+                "if ! matches !",
+                "self . refuse ()",
+                "stage . refuse_serving ()",
+                "match requested",
+                "Err (panic) => std :: panic :: resume_unwind (panic)",
+                "Ok (Err (error)) => Err (error)",
+                "Ok (Ok (())) => match post",
+                "result ?",
+                "self . completion = Completion :: AppSourceStopped",
+            ])
+            && body.matches("self . check (stage)").count()==2
+            && body.matches("receive_storage").count()==1
+            && body.matches("accept_message").count()==1
+            && body.matches("require_backup_source_stopped").count()==1
+            && body.matches("self . backup_stopped = Some (message)").count()==1
+            && !["sign_storage_message","finish_checked","begin_current","finish_known","clear (","take (","Ready"].iter().any(|part|body.contains(part))
+    }
+
+    #[test]
+    fn actual_stopped_receiver_authenticates_before_projection_and_keeps_packet_before_all_exit_posts() {
+        let source=include_str!("continuation.rs");
+        assert!(receiver_shape(source));
+        let actual=selected(source,"CurrentStoragePeerPhase","await_backup_source_stopped");
+        let body=actual.block.to_token_stream().to_string();
+        for (old,new) in [
+            ("self . completion == Completion :: AppSourceClosed","true"),
+            ("self . backup_stopped . is_none ()","true"),
+            ("self . local . stage . data . role == NativeRole :: AppHost","true"),
+            ("self . exchange . request . purpose () == StoragePeerPurpose :: ScheduledBackupSource","true"),
+            ("self . completion = Completion :: Refused","unrelated ()"),
+            ("self . peer . accept_message (& message , process , stage , & mut self . acquisition","Ok::<(),anyhow::Error>(()"),
+            ("message . body . require_backup_source_stopped (& self . exchange","Ok::<(),anyhow::Error>(()"),
+            ("self . backup_stopped = Some (message)","self . backup_stopped = None"),
+            ("let post = std :: panic :: catch_unwind","let post = unrelated"),
+            ("self . refuse ()","unrelated ()"),
+            ("stage . refuse_serving ()","unrelated ()"),
+            ("result ?","Ok::<(),anyhow::Error>(())?"),
+        ] {
+            assert_eq!(body.matches(old).count(),1,"actual mutation {old}");
+            assert!(!receiver_shape(&replace_receiver(source,&body.replacen(old,new,1))),"{old}");
+        }
+        for index in 0..2 {
+            let old="self . check (stage)";
+            let at=body.match_indices(old).nth(index).unwrap().0;
+            let mut changed=body.clone();changed.replace_range(at..at+old.len(),"unrelated (stage)");
+            assert!(!receiver_shape(&replace_receiver(source,&changed)));
+        }
+    }
+
+    #[test]
+    fn stopped_wait_keeps_the_actual_physical_old_and_native_parents_and_never_disposes() {
+        for (source,owner,callee,stage) in [
+            (include_str!("../../storage_authority/initial/backup_source.rs"),"AppBackupPhysical","self . peer . await_backup_source_stopped (stage)","stage"),
+            (include_str!("../../bootstrap/scheduled_backup/source.rs"),"AppBackupSourcePhase","self . physical . await_source_stopped (self . stage)","self . stage"),
+        ] {
+            let actual=selected(source,owner,"await_source_stopped");
+            let body=actual.block.to_token_stream().to_string();
+            assert!(ordered(&body,&["let requested = std :: panic :: catch_unwind","self . check",callee,"let post = std :: panic :: catch_unwind","self . check","if ! matches !","self . refuse ()"]));
+            assert_eq!(body.matches("self . check").count(),2);
+            assert_eq!(body.matches(callee).count(),1);
+            assert!(!body.contains("Ready"));
+            if stage=="stage" {assert!(body.contains("settle_scheduled_backup_posts ([requested , post])"));assert!(body.contains("stage . refuse_serving ()"));}
+            else {assert!(body.contains("settle_source_result (requested , post)"));}
+        }
+        let bootstrap=include_str!("../../bootstrap/scheduled_backup/source.rs");
+        let actual=selected(bootstrap,"ActiveAppStorageContinuity","backup_source");
+        let body=actual.block.to_token_stream().to_string();
+        assert!(ordered(&body,&["source . await_source_closed () ?","source . await_source_stopped () ?","native_backup_source_disposal_supplier_unavailable","source . check ()"]));
+        assert_eq!(body.matches("source . await_source_stopped ()").count(),1);
+    }
+}
