@@ -4263,6 +4263,14 @@ impl Drop for UnselectedShellRequest {
 
 const _: () = {
     macro_rules! assert_not_impl {
+        ($owner:ty, $bound:path) => {{
+            trait Ambiguous<T> {
+                fn check() {}
+            }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <$owner as Ambiguous<_>>::check;
+        }};
         ($bound:path) => {{
             trait Ambiguous<T> {
                 fn check() {}
