@@ -67,9 +67,8 @@ impl<'de> Deserialize<'de> for PidfsComparisonData {
                     inode: wire.inode,
                     boot: wire.boot,
                 };
-                data.validate_data().map_err(|_| {
-                    serde::de::Error::custom("backup_pidfs_comparison_shape")
-                })?;
+                data.validate_data()
+                    .map_err(|_| serde::de::Error::custom("backup_pidfs_comparison_shape"))?;
                 Ok(data)
             }
         }
