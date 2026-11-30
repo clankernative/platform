@@ -2831,8 +2831,8 @@ fn outer_selected_method(source: &str, owner: &str, name: &str) -> syn::ImplItem
                 "check" | "source_action_data"
             )
             | (
-                "RetainedScheduledBackupAction < 'controller >",
-                "capture_and_handoff"
+                "ScheduledBackupCaptureAttempt < 'controller , '_ >",
+                "capture_fixed"
             )
     ) {
         method.block = super::linux_source_body(&method)
@@ -2856,11 +2856,94 @@ fn outer_selected_function(source: &str, name: &str) -> syn::ItemFn {
     selected.into_iter().next().unwrap()
 }
 
+fn actual_backup_capture_attempt_root(source: &str) -> bool {
+    let wrapper = outer_selected_method(source,
+        "RetainedScheduledBackupAction < 'controller >", "capture_and_handoff");
+    let expected: syn::Block = syn::parse_quote!({
+        ScheduledBackupCaptureAttempt { action: self, storage, root, metadata, }.capture_fixed()
+    });
+    let cleanup = outer_selected_method(source,
+        "ScheduledBackupCaptureAttempt < '_ , '_ >", "drop");
+    let negative: syn::Block = syn::parse_quote!({
+        self.action.refuse(); self.storage.refuse(); self.root.refuse();
+    });
+    let file = syn::parse_file(source).unwrap();
+    let structures = file.items.iter().filter_map(|item| match item {
+        syn::Item::Struct(item) if item.ident == "ScheduledBackupCaptureAttempt" => Some(item),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let [actual] = structures.as_slice() else { return false; };
+    let shape: syn::ItemStruct = syn::parse_quote! {
+        struct ScheduledBackupCaptureAttempt<'controller, 'input> {
+            action: RetainedScheduledBackupAction<'controller>,
+            storage: &'input mut crate::security_epoch::bootstrap::ActiveControllerStorageContinuity,
+            root: &'input mut crate::security_epoch::bootstrap::KnownScheduledBackupRoot,
+            metadata: &'input crate::store::InitialStoreMetadata,
+        }
+    };
+    #[derive(Default)]
+    struct Constructors(Vec<syn::ExprStruct>);
+    impl<'ast> syn::visit::Visit<'ast> for Constructors {
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            if item.attrs.iter().any(|a| a.meta.to_token_stream().to_string() == "cfg (test)") {return;}
+            syn::visit::visit_item_mod(self, item);
+        }
+        fn visit_expr_struct(&mut self, item: &'ast syn::ExprStruct) {
+            if item.path.is_ident("ScheduledBackupCaptureAttempt") { self.0.push(item.clone()); }
+            syn::visit::visit_expr_struct(self, item);
+        }
+    }
+    let mut constructors = Constructors::default();
+    syn::visit::Visit::visit_file(&mut constructors, &file);
+    wrapper.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
+        && actual.fields.to_token_stream().to_string() == shape.fields.to_token_stream().to_string()
+        && matches!(actual.vis, syn::Visibility::Inherited)
+        && actual.generics.to_token_stream().to_string() == shape.generics.to_token_stream().to_string()
+        && constructors.0.len() == 1
+        && cleanup.block.to_token_stream().to_string() == negative.to_token_stream().to_string()
+}
+
+#[test]
+fn actual_whole_backup_attempt_keeps_independent_negative_duty_after_any_child_retirement() {
+    let source = include_str!("scheduled_backup_action.rs");
+    assert!(actual_backup_capture_attempt_root(source));
+    for (from, to) in [
+        ("action: self", "action: other"),
+        ("storage,", "storage: other,"),
+        ("root,", "root: other,"),
+        ("metadata,", "metadata: other,"),
+    ] {
+        let changed = outer_mutate_method(source,
+            "RetainedScheduledBackupAction < 'controller >", "capture_and_handoff",from,to);
+        assert!(!actual_backup_capture_attempt_root(&changed), "wrapper {from}");
+    }
+    let mut wrapper = outer_selected_method(source,
+        "RetainedScheduledBackupAction < 'controller >", "capture_and_handoff");
+    let before = wrapper.to_token_stream().to_string();
+    let normalized = syn::parse_file(source).unwrap().to_token_stream().to_string();
+    assert_eq!(normalized.matches(&before).count(),1);
+    wrapper.block.stmts.insert(0, syn::parse_quote!(effect_or_wait()?;));
+    assert!(!actual_backup_capture_attempt_root(&normalized.replacen(&before,&wrapper.to_token_stream().to_string(),1)));
+    for (from, to) in [
+        ("self.action.refuse();", ""),
+        ("self.storage.refuse();", ""),
+        ("self.root.refuse();", ""),
+        ("self.action.refuse();", "if !self.action.parent.retired { self.action.refuse(); }"),
+        ("self.action.refuse();", "if self.action.parent.retired { return; } self.action.refuse();"),
+    ] {
+        let changed = outer_mutate_method(source,
+            "ScheduledBackupCaptureAttempt < '_ , '_ >", "drop",from,to);
+        assert!(!actual_backup_capture_attempt_root(&changed), "drop {to}");
+    }
+    let extra = format!("{source} fn forged() {{ ScheduledBackupCaptureAttempt {{ action: other, storage: other, root: other, metadata: other }}; }}");
+    assert!(!actual_backup_capture_attempt_root(&extra));
+}
+
 fn actual_backup_handoff_saved_entry(source: &str) -> bool {
     let method = outer_selected_method(
         source,
-        "RetainedScheduledBackupAction < 'controller >",
-        "capture_and_handoff",
+        "ScheduledBackupCaptureAttempt < 'controller , '_ >",
+        "capture_fixed",
     );
     let Some(syn::Stmt::Local(local)) = method.block.stmts.first() else {
         return false;
@@ -2881,11 +2964,11 @@ fn actual_backup_handoff_saved_entry(source: &str) -> bool {
         return false;
     };
     let expected: syn::Block = syn::parse_quote!({
-        self.parent.check()?;
+        self.action.parent.check()?;
         let mut stage = Some(
-            self.parent
+            self.action.parent
                 .controller
-                .borrow_saved_backup_request(&mut self.parent.request)?,
+                .borrow_saved_backup_request(&mut self.action.parent.request)?,
         );
         let current = stage
             .as_mut()
@@ -2904,12 +2987,13 @@ fn actual_backup_handoff_saved_entry(source: &str) -> bool {
         .map(|statement| statement.to_token_stream().to_string())
         .collect::<Vec<_>>();
     let whole = method.block.to_token_stream().to_string();
-    actual == expected
+    actual_backup_capture_attempt_root(source)
+        && actual == expected
         && whole.matches("borrow_saved_backup_request").count() == 1
         && !whole.contains("borrow_current_request")
         && !whole.contains("begin_current_request")
         && whole
-            .matches("pending . capture_and_handoff (metadata)")
+            .matches("pending . capture_and_handoff (self . metadata)")
             .count()
             == 1
 }
@@ -2920,22 +3004,22 @@ fn actual_backup_handoff_lends_its_same_whole_saved_request_before_source_entry(
     assert!(actual_backup_handoff_saved_entry(source));
     for (from, to) in [
         ("borrow_saved_backup_request", "borrow_current_request"),
-        ("&mut self.parent.request", "&mut foreign_request"),
-        ("self.parent.check()?;", "unrelated()?;"),
+        ("&mut self.action.parent.request", "&mut foreign_request"),
+        ("self.action.parent.check()?;", "unrelated()?;"),
         ("stage.as_mut()", "other_stage.as_mut()"),
         (
-            "self.parent.check()?;",
-            "self.parent.check()?; effect_or_wait()?;",
+            "self.action.parent.check()?;",
+            "self.action.parent.check()?; effect_or_wait()?;",
         ),
         (
-            "pending.capture_and_handoff(metadata)",
-            "unrelated(metadata)",
+            "pending.capture_and_handoff(self.metadata)",
+            "unrelated(self.metadata)",
         ),
     ] {
         let changed = outer_mutate_method(
             source,
-            "RetainedScheduledBackupAction < 'controller >",
-            "capture_and_handoff",
+            "ScheduledBackupCaptureAttempt < 'controller , '_ >",
+            "capture_fixed",
             from,
             to,
         );

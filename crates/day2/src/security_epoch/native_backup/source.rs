@@ -1868,8 +1868,8 @@ mod tests {
         }
         let capture_method = owned_method(
             action,
-            "RetainedScheduledBackupAction",
-            "capture_and_handoff",
+            "ScheduledBackupCaptureAttempt",
+            "capture_fixed",
         );
         let Some(linux) =
             crate::security_epoch::native_enrollment::linux_source_body(&capture_method)
@@ -1877,7 +1877,7 @@ mod tests {
             return false;
         };
         let expected_post: syn::Stmt = syn::parse_quote!(
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.action.check()));
         );
         if linux
             .stmts
@@ -1895,14 +1895,14 @@ mod tests {
         ordered(
             &capture,
             &[
-                "transfer_resources : std :: ptr :: from_ref (& self . parent . transfer_resources)",
-                "& mut self . parent . transfer_resources",
-                "pending . capture_and_handoff (metadata)",
+                "transfer_resources : std :: ptr :: from_ref (& self . action . parent . transfer_resources)",
+                "& mut self . action . parent . transfer_resources",
+                "pending . capture_and_handoff (self . metadata)",
                 "let checked",
-                "self . check ()",
+                "self . action . check ()",
                 "settle (requested , checked)",
             ],
-        ) && !capture.contains("self . parent . transfer_resources =")
+        ) && !capture.contains("self . action . parent . transfer_resources =")
             && !archive.contains(". state . take (")
     }
 
@@ -1999,28 +1999,28 @@ mod tests {
         }
         let actual = owned_method(
             &action,
-            "RetainedScheduledBackupAction",
-            "capture_and_handoff",
+            "ScheduledBackupCaptureAttempt",
+            "capture_fixed",
         )
         .to_token_stream()
         .to_string();
         assert_eq!(action.matches(&actual).count(), 1);
         let before = "let checked";
         assert_eq!(actual.matches(before).count(), 1);
-        let changed=actual.replacen(before,"self.parent.transfer_resources=crate::security_epoch::native_backup::PendingTransferResources::capture_data(); let checked",1);
+        let changed=actual.replacen(before,"self.action.parent.transfer_resources=crate::security_epoch::native_backup::PendingTransferResources::capture_data(); let checked",1);
         assert!(!outer_resource_owner_guard(
             &source,
             &action.replacen(&actual, &changed, 1),
             &bootstrap
         ));
         let post: syn::Stmt = syn::parse_quote!(
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.action.check()));
         );
         let post = post.to_token_stream().to_string();
         assert_eq!(actual.matches(&post).count(), 1);
         for mutated in [
             "let checked = Ok(Ok(()));",
-            "let checked = if requested.is_ok() { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check())) } else { Ok(Ok(())) };",
+            "let checked = if requested.is_ok() { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.action.check())) } else { Ok(Ok(())) };",
         ] {
             let mutated: syn::Stmt = syn::parse_str(mutated).unwrap();
             assert!(!outer_resource_owner_guard(
