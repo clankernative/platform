@@ -3308,6 +3308,29 @@ impl RetainedControllerNative<'_> {
     }
 }
 
+/// Compare only the actual saved-request binding. This is not a native sample
+/// or a reusable witness. Fixed callers retain their existing fresh native,
+/// requester and transport checks before/after every effect or wait.
+pub(in crate::security_epoch) fn check_saved_backup_original_binding(
+    stage: &mut EnrolledRoleStage<'_>,
+    original: &mut NativeAcquisition,
+) -> Result<()> {
+    let requested = (|| {
+        ensure!(
+            stage.purpose == StagePurpose::CurrentRole
+                && stage.owner.role == NativeRole::EpochController,
+            "backup_saved_request_binding_role_or_purpose"
+        );
+        stage.acquisition.require_saved_backup_original(original)
+    })();
+    if requested.is_err() {
+        stage.refuse();
+        original.refuse();
+        stage.owner.refused = true;
+    }
+    requested
+}
+
 /// Fixed closed backup retirement, kept in this owning root so the reviewed
 /// stage method surface does not grow. No stage/owner/original is returned.
 pub(in crate::security_epoch::native_enrollment) fn retire_saved_backup_original(

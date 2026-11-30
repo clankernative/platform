@@ -611,6 +611,13 @@ impl<'controller> ScheduledBackupCaptureAttempt<'controller, '_> {
                     .action
                     .requester
                     .source_action_data(current, &mut self.action.parent.original)?;
+                // The requester checks above freshly sampled these actual
+                // parents. This only joins the SAME saved frame/narrower view;
+                // it cannot replace any later native/source/transport post.
+                super::owner::check_saved_backup_original_binding(
+                    current,
+                    &mut self.action.parent.original,
+                )?;
                 let original = std::ptr::from_ref(&self.action.parent.original);
                 let mut requester = ScheduledBackupRequesterLoan {
                     requester: &mut self.action.requester,

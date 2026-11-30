@@ -3833,6 +3833,113 @@ fn saved_backup_borrow_cannot_pair_a_foreign_completion_bit_or_skip_native_reque
     }
 }
 
+fn nonretiring_saved_backup_binding_contract(owner: &str, frame: &str, outer: &str) -> bool {
+    let actual = outer_selected_function(owner, "check_saved_backup_original_binding");
+    let expected: syn::ItemFn = syn::parse_quote! {
+        pub(in crate::security_epoch) fn check_saved_backup_original_binding(
+            stage: &mut EnrolledRoleStage<'_>, original: &mut NativeAcquisition,
+        ) -> Result<()> {
+            let requested = (|| {
+                ensure!(stage.purpose == StagePurpose::CurrentRole
+                    && stage.owner.role == NativeRole::EpochController,
+                    "backup_saved_request_binding_role_or_purpose");
+                stage.acquisition.require_saved_backup_original(original)
+            })();
+            if requested.is_err() {stage.refuse(); original.refuse(); stage.owner.refused = true;}
+            requested
+        }
+    };
+    let mode = outer_selected_method(frame, "EnrolledStageFrame < 'a >", "require_saved_backup_original");
+    let expected_mode: syn::ImplItemFn = syn::parse_quote! {
+        pub(super) fn require_saved_backup_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+            let requested = match &mut self.source {
+                StageSource::ScheduledBackup {frame, finished} if !**finished => {
+                    frame.require_backup_original(original)
+                }
+                _ => Err(anyhow::anyhow!("backup_saved_request_binding_required")),
+            };
+            if requested.is_err() {self.refuse(); original.refuse();}
+            requested
+        }
+    };
+    let entry = outer_selected_method(outer,
+        "ScheduledBackupCaptureAttempt < 'controller , '_ >", "capture_fixed");
+    let Some(syn::Expr::Block(operation)) = entry.block.stmts.first()
+        .and_then(|statement| outer_caught_expression(statement, "requested")) else {return false;};
+    let expected_entry: syn::Block = syn::parse_quote!({
+        let intent = self.action.requester.frozen_intent_data(current, &mut self.action.parent.original)?;
+        let action = self.action.requester.source_action_data(current, &mut self.action.parent.original)?;
+        super::owner::check_saved_backup_original_binding(current, &mut self.action.parent.original,)?;
+        let original = std::ptr::from_ref(&self.action.parent.original);
+    });
+    let entry_matches = operation.block.stmts.get(3..7).is_some_and(|actual| {
+        actual.iter().map(|statement| canonical(statement.to_token_stream()).to_string()).collect::<Vec<_>>()
+            == expected_entry.stmts.iter().map(|statement| canonical(statement.to_token_stream()).to_string()).collect::<Vec<_>>()
+    });
+    let entry = entry.block.to_token_stream().to_string();
+    canonical(actual.sig.to_token_stream()).to_string() == canonical(expected.sig.to_token_stream()).to_string()
+        && canonical(actual.vis.to_token_stream()).to_string() == canonical(expected.vis.to_token_stream()).to_string()
+        && canonical(actual.block.to_token_stream()).to_string() == canonical(expected.block.to_token_stream()).to_string()
+        && canonical(mode.vis.to_token_stream()).to_string() == canonical(expected_mode.vis.to_token_stream()).to_string()
+        && canonical(mode.sig.to_token_stream()).to_string() == canonical(expected_mode.sig.to_token_stream()).to_string()
+        && canonical(mode.block.to_token_stream()).to_string() == canonical(expected_mode.block.to_token_stream()).to_string()
+        && saved_backup_retirement_contract(owner, frame, outer)
+        && entry_matches
+        && entry.matches("check_saved_backup_original_binding").count() == 1
+}
+
+#[test]
+fn actual_entry_binding_is_not_completion_and_final_retirement_rechecks_the_same_bounds() {
+    let owner = include_str!("owner.rs");
+    let frame = include_str!("owner/request_frame.rs");
+    let outer = include_str!("scheduled_backup_action.rs");
+    assert!(nonretiring_saved_backup_binding_contract(owner, frame, outer));
+    for (from, to) in [
+        ("stage.purpose == StagePurpose::CurrentRole", "true"),
+        ("stage.owner.role == NativeRole::EpochController", "true"),
+        ("stage.acquisition.require_saved_backup_original(original)", "stage.acquisition.require_saved_backup_original(&mut foreign)"),
+        ("stage.refuse();", ""),
+        ("original.refuse();", ""),
+        ("stage.owner.refused = true;", ""),
+        ("Result<()>", "Result<NativeOriginalRefusal>"),
+    ] {
+        let mut file = syn::parse_file(owner).unwrap();
+        let mut functions = 0;
+        for item in &mut file.items {
+            if let syn::Item::Fn(function) = item
+                && function.sig.ident == "check_saved_backup_original_binding" {
+                let mut targets = 0;
+                *function = syn::parse2(outer_replace_tokens(function.to_token_stream(),
+                    &from.parse().unwrap(), &to.parse().unwrap(), &mut targets)).unwrap();
+                assert_eq!(targets, 1);
+                functions += 1;
+            }
+        }
+        assert_eq!(functions, 1);
+        assert!(!nonretiring_saved_backup_binding_contract(&file.to_token_stream().to_string(), frame, outer), "binding {from}");
+    }
+    for (from, to) in [
+        ("if !**finished", "if true"),
+        ("frame.require_backup_original(original)", "{ **finished = true; frame.require_backup_original(original) }"),
+        ("frame.require_backup_original(original)", "frame.require_backup_original(&mut foreign)"),
+        ("_ => Err(anyhow::anyhow!(\"backup_saved_request_binding_required\"))", "_ => Ok(())"),
+        ("_ => Err(anyhow::anyhow!(\"backup_saved_request_binding_required\"))", "StageSource::App { .. } => Ok(()), _ => Err(anyhow::anyhow!(\"backup_saved_request_binding_required\"))"),
+        ("_ => Err(anyhow::anyhow!(\"backup_saved_request_binding_required\"))", "StageSource::Request(_) => Ok(()), _ => Err(anyhow::anyhow!(\"backup_saved_request_binding_required\"))"),
+        ("self.refuse();", ""),
+        ("original.refuse();", ""),
+    ] {
+        let changed = outer_mutate_method(frame, "EnrolledStageFrame < 'a >", "require_saved_backup_original", from, to);
+        assert!(!nonretiring_saved_backup_binding_contract(owner, &changed, outer), "mode {from}");
+    }
+    for (from, to) in [
+        ("super::owner::check_saved_backup_original_binding(current, &mut self.action.parent.original,)?;", ""),
+        ("super::owner::check_saved_backup_original_binding(current, &mut self.action.parent.original,)?;", "super::owner::check_saved_backup_original_binding(current, &mut foreign,)?;"),
+    ] {
+        let changed = outer_mutate_method(outer, "ScheduledBackupCaptureAttempt < 'controller , '_ >", "capture_fixed", from, to);
+        assert!(!nonretiring_saved_backup_binding_contract(owner, frame, &changed));
+    }
+}
+
 fn saved_backup_retirement_contract(owner: &str, frame: &str, outer: &str) -> bool {
     let terminal = canonical(
         outer_selected_function(owner, "retire_saved_backup_original")
@@ -3852,6 +3959,10 @@ fn saved_backup_retirement_contract(owner: &str, frame: &str, outer: &str) -> bo
             .to_token_stream(),
     )
     .to_string();
+    let binding = canonical(
+        outer_selected_method(frame, "EnrolledRequestFrame", "require_backup_original")
+            .block.to_token_stream(),
+    ).to_string();
     let frame = canonical(
         outer_selected_method(frame, "EnrolledRequestFrame", "retire_scheduled_backup")
             .block
@@ -3916,7 +4027,15 @@ fn saved_backup_retirement_contract(owner: &str, frame: &str, outer: &str) -> bo
             requested
         }"#,
             )
-        && frame
+        && frame == fragment(r#"{
+            let requested = (|| {
+                self.require_backup_original(original)?;
+                clock.retire_checked(original)
+            })();
+            if requested.is_err() {self.refuse(); original.refuse(); clock.refuse();}
+            requested
+        }"#)
+        && binding
             == fragment(
                 r#"{
             let requested = (|| {
@@ -3927,9 +4046,9 @@ fn saved_backup_retirement_contract(owner: &str, frame: &str, outer: &str) -> bo
                 ensure!(domain == backup_domain && origin == backup_origin && backup_deadline <= deadline
                     && backup_deadline.checked_sub(origin).is_some_and(|limit| limit <= Duration::from_secs(5)),
                     "backup_retirement_original_changed");
-                clock.retire_checked(original)
+                Ok(())
             })();
-            if requested.is_err() {self.refuse(); original.refuse(); clock.refuse();}
+            if requested.is_err() {self.refuse(); original.refuse();}
             requested
         }"#,
             )
@@ -4036,16 +4155,13 @@ fn actual_saved_backup_retirement_keeps_the_whole_parent_and_final_narrowed_samp
         ("origin == backup_origin", "true"),
         ("backup_deadline <= deadline", "true"),
         ("Duration::from_secs(5)", "Duration::from_secs(30)"),
-        (
-            "clock.retire_checked(original)",
-            "clock.retire_checked(&mut self.inner.original)",
-        ),
-        ("clock.refuse();", ""),
+        ("self.refuse();", ""),
+        ("original.refuse();", ""),
     ] {
         let changed = outer_mutate_method(
             frame,
             "EnrolledRequestFrame",
-            "retire_scheduled_backup",
+            "require_backup_original",
             from,
             to,
         );
@@ -4053,6 +4169,17 @@ fn actual_saved_backup_retirement_keeps_the_whole_parent_and_final_narrowed_samp
             !saved_backup_retirement_contract(owner, &changed, outer),
             "frame mutant {from}"
         );
+    }
+    for (from, to) in [
+        ("self.require_backup_original(original)?;", ""),
+        ("self.require_backup_original(original)?;", "self.require_backup_original(&mut foreign)?;"),
+        ("clock.retire_checked(original)", "clock.retire_checked(&mut self.inner.original)"),
+        ("clock.refuse();", ""),
+        ("self.refuse();", ""),
+        ("original.refuse();", ""),
+    ] {
+        let changed = outer_mutate_method(frame, "EnrolledRequestFrame", "retire_scheduled_backup", from, to);
+        assert!(!saved_backup_retirement_contract(owner, &changed, outer), "final frame mutant {from}");
     }
     for (from, to) in [
         ("self.check()?;", ""),
