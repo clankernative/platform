@@ -895,6 +895,32 @@ mod tests {
     }
 
     #[test]
+    fn backup_app_owned_retirement_uses_actual_old_clock_and_permanently_refuses_all_bad_cuts() {
+        for cut in 0..6 {
+            let (mut connection, mut original) = clock_pair();
+            let negative = original.retained_refusal();
+            fixture_observe_at(&mut original, Duration::from_secs(102));
+            let mut frame = EnrolledStageFrame::fresh(original);
+            match cut {
+                0 => fixture_observe_at(frame.as_mut(), Duration::from_secs(105)),
+                1 => fixture_observe_at(frame.as_mut(), Duration::from_secs(106)),
+                2 => {
+                    frame.as_mut().sample().unwrap();
+                    fixture_observe_at(frame.as_mut(), Duration::from_secs(101));
+                }
+                3 => connection = clock_pair().0,
+                4 => negative.refuse(),
+                5 => { frame.retire_owned(&mut connection).unwrap(); }
+                _ => unreachable!(),
+            }
+            assert!(frame.retire_owned(&mut connection).is_err(), "cut {cut}");
+            fixture_observe_at(frame.as_mut(), Duration::from_secs(100));
+            assert!(frame.as_mut().remaining().is_err(), "cut {cut}");
+            assert!(connection.bind_captured_current(original()).is_err(), "cut {cut}");
+        }
+    }
+
+    #[test]
     fn borrowed_frame_retirement_refuses_both_actual_original_and_supplied_connection() {
         // Also reject a different real clock root: failure may never leave a
         // supplied connection usable just because its identity did not match.
@@ -1060,5 +1086,103 @@ mod tests {
             &format!("{retirement} {guard}"),
             1
         )));
+    }
+
+    fn retirement_layout(value: &impl ToTokens) -> String {
+        fn trim(stream: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+            stream.into_iter().map(|token| match token {
+                proc_macro2::TokenTree::Group(group) => {
+                    let mut inner = trim(group.stream()).into_iter().collect::<Vec<_>>();
+                    if group.delimiter() != proc_macro2::Delimiter::Parenthesis
+                        && matches!(inner.last(), Some(proc_macro2::TokenTree::Punct(part)) if part.as_char() == ',')
+                    { inner.pop(); }
+                    proc_macro2::TokenTree::Group(proc_macro2::Group::new(group.delimiter(), inner.into_iter().collect()))
+                }
+                other => other,
+            }).collect()
+        }
+        trim(value.to_token_stream()).to_string()
+    }
+
+    fn backup_app_retirement_guard(source: &str) -> bool {
+        let file = syn::parse_file(source).unwrap();
+        let found = file.items.iter().filter_map(|item| match item {
+            syn::Item::Impl(item) if matches!(&*item.self_ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="EnrolledRoleStage")) => Some(item),
+            _ => None,
+        }).flat_map(|item|&item.items).filter_map(|item|match item {
+            syn::ImplItem::Fn(item) if item.sig.ident=="retire_backup_app_native" => Some(item), _ => None,
+        }).collect::<Vec<_>>();
+        if found.len() != 1 { return false; }
+        let actual = found[0];
+        let expected: syn::Block = syn::parse_quote!({
+            let mut retired = RetiredBackupAppNative { stage: self, original: None };
+            let stage = &mut retired.stage;
+            stage.require_current_role()?;
+            ensure!(stage.owner.role == NativeRole::AppHost, "native_backup_app_retirement_role_changed",);
+            #[cfg(not(target_os = "linux"))]
+            { anyhow::bail!("native_backup_app_retirement_platform_unsupported"); }
+            #[cfg(target_os = "linux")]
+            {
+                stage.acquisition.check_guard(stage.owner, stage.purpose)?;
+                let original = stage.acquisition.retire_owned(&mut stage.owner.clock)?;
+                retired.original = Some(original);
+                Ok(retired)
+            }
+        });
+        retirement_layout(&actual.block) == retirement_layout(&expected)
+    }
+
+    #[test]
+    fn actual_backup_app_retirement_owns_cleanup_before_checks_and_has_only_moves_after_last_sample() {
+        let source = include_str!("../owner.rs");
+        assert!(backup_app_retirement_guard(source));
+        let mut source: syn::File = syn::parse_file(source).unwrap();
+        let actual = owner_method("EnrolledRoleStage", "retire_backup_app_native")
+            .block.to_token_stream().to_string();
+        for (target, replacement) in [
+            ("stage : self", "stage : replacement"),
+            ("stage . require_current_role () ? ;", ""),
+            ("NativeRole :: AppHost", "NativeRole :: EpochController"),
+            ("stage . acquisition . check_guard (stage . owner , stage . purpose) ? ;", ""),
+            ("stage . acquisition . retire_owned (& mut stage . owner . clock) ?", "unrelated () ?"),
+            ("retired . original = Some (original) ;", "stage . check () ? ; retired . original = Some (original) ;"),
+        ] {
+            assert_eq!(actual.matches(target).count(), 1, "{target}");
+            let replacement: syn::Block = syn::parse_str(&actual.replacen(target,replacement,1)).unwrap();
+            for item in &mut source.items {
+                if let syn::Item::Impl(item) = item
+                    && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="EnrolledRoleStage"))
+                {
+                    for part in &mut item.items {
+                        if let syn::ImplItem::Fn(part) = part && part.sig.ident=="retire_backup_app_native" {
+                            part.block=replacement.clone();
+                        }
+                    }
+                }
+            }
+            assert!(!backup_app_retirement_guard(&source.to_token_stream().to_string()), "{target}");
+        }
+    }
+
+    #[test]
+    fn actual_backup_app_retirement_drop_poisons_real_role_frame_and_retained_original_without_checks() {
+        let source = include_str!("../owner.rs");
+        let file = syn::parse_file(source).unwrap();
+        let actual = file.items.iter().find_map(|item|match item {
+            syn::Item::Impl(item) if matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="RetiredBackupAppNative")) => item.items.iter().find_map(|part|match part {syn::ImplItem::Fn(part) if part.sig.ident=="drop" => Some(part),_=>None}),
+            _=>None,
+        }).unwrap();
+        let expected: syn::Block = syn::parse_quote!({
+            self.stage.owner.refused = true;
+            self.stage.acquisition.refuse();
+            if let Some(original) = &self.original { original.refuse(); }
+        });
+        assert_eq!(retirement_layout(&actual.block), retirement_layout(&expected));
+        let body = retirement_layout(&actual.block);
+        for target in ["self . stage . owner . refused = true ;", "self . stage . acquisition . refuse () ;", "original . refuse () ;"] {
+            assert_eq!(body.matches(target).count(),1);
+            let replacement: syn::Block = syn::parse_str(&body.replacen(target,"",1)).unwrap();
+            assert_ne!(retirement_layout(&replacement), retirement_layout(&expected));
+        }
     }
 }

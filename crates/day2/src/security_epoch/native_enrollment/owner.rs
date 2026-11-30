@@ -2948,6 +2948,26 @@ struct ControllerNativeRetirement<'role> {
     completed: bool,
 }
 
+/// Owns the SAME App stage through scheduled-backup disposal. This is negative
+/// native continuity only, never SourceStopped, an exclusion release, a peer
+/// ACK or a Known publication. There is intentionally no successful-disposal
+/// or owner/stage getter: the concrete consuming storage join must supply it.
+/// Dropping this owner, including after real retirement, poisons its actual App.
+pub(in crate::security_epoch) struct RetiredBackupAppNative<'role> {
+    stage: EnrolledRoleStage<'role>,
+    original: Option<NativeOriginalRefusal>,
+}
+
+impl Drop for RetiredBackupAppNative<'_> {
+    fn drop(&mut self) {
+        self.stage.owner.refused = true;
+        self.stage.acquisition.refuse();
+        if let Some(original) = &self.original {
+            original.refuse();
+        }
+    }
+}
+
 impl Drop for ControllerNativeRetirement<'_> {
     fn drop(&mut self) {
         if !self.completed
@@ -2993,6 +3013,38 @@ impl RetainedControllerNative<'_> {
 }
 
 impl<'role> EnrolledRoleStage<'role> {
+    /// Consume the actual App-owned Current original after the concrete Source
+    /// join's final file/counter/OLD posts. An ordinary finish, borrowed request
+    /// or Controller/restore turn cannot supply this terminal native owner.
+    /// Nothing after retire_owned may sample the old original or do I/O.
+    pub(in crate::security_epoch) fn retire_backup_app_native(
+        self,
+    ) -> Result<RetiredBackupAppNative<'role>> {
+        // Install whole-owner negative cleanup BEFORE any fallible check.
+        let mut retired = RetiredBackupAppNative {
+            stage: self,
+            original: None,
+        };
+        let stage = &mut retired.stage;
+        stage.require_current_role()?;
+        ensure!(
+            stage.owner.role == NativeRole::AppHost,
+            "native_backup_app_retirement_role_changed"
+        );
+        #[cfg(not(target_os = "linux"))]
+        {
+            anyhow::bail!("native_backup_app_retirement_platform_unsupported");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            stage.acquisition.check_guard(stage.owner, stage.purpose)?;
+            let original = stage.acquisition.retire_owned(&mut stage.owner.clock)?;
+            // Only infallible owning moves follow the real final sample.
+            retired.original = Some(original);
+            Ok(retired)
+        }
+    }
+
     pub(in crate::security_epoch) fn retire_controller_native(
         self,
     ) -> Result<RetainedControllerNative<'role>> {
@@ -3933,6 +3985,7 @@ const _: () = {
             let _ = <PreparedRestoredAppConfirmation as Ambiguous<_>>::check;
             let _ = <InstalledRestoredAppConfirmation as Ambiguous<_>>::check;
             let _ = <RetainedControllerNative<'static> as Ambiguous<_>>::check;
+            let _ = <RetiredBackupAppNative<'static> as Ambiguous<_>>::check;
             let _ = <RestoredControllerRequestAttempt<'static,'static,'static> as Ambiguous<_>>::check;
             let _ = <RestoredControllerPeerInputs<'static> as Ambiguous<_>>::check;
             let _ = <RestoredControllerPeerAttempt<'static, 'static, 'static, 'static, 'static> as Ambiguous<_,>>::check;
