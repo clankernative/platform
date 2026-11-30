@@ -5192,7 +5192,10 @@ mod tests {
             serde_json::json!({ "version": 1, "trait_checks": traits, "destructors": destructors });
         validate_candidate(&serde_json::from_value(at_limit.clone())?)?;
         let mut previous = at_limit.clone();
-        previous["trait_checks"].as_array_mut().context("previous trait descriptors")?.pop();
+        previous["trait_checks"]
+            .as_array_mut()
+            .context("previous trait descriptors")?
+            .pop();
         validate_candidate(&serde_json::from_value(previous)?)?;
         let mut overflow = at_limit.clone();
         overflow["trait_checks"].as_array_mut().context("fixture trait descriptors")?.push(serde_json::json!({
@@ -5420,36 +5423,36 @@ mod tests {
     fn trait_sources_above_32_keep_exact_missing_drift_conditional_and_duplicate_refusals()
     -> Result<()> {
         for count in [67, 68] {
-        for case in ["missing", "drift", "conditional", "duplicate"] {
-            let fixture = tempfile::tempdir()?;
-            let root = fixture.path().canonicalize()?;
-            let mut policy = trait_catalog_policy(&root, count)?;
-            let sources = policy["trait_checks"]
-                .as_array_mut()
-                .context("fixture sources")?;
-            let selected_name = format!("crates/example/src/assertions_{}.rs", count - 1);
-            let selected = sources
-                .iter()
-                .position(|source| source["source"].as_str() == Some(selected_name.as_str()))
-                .context("late source")?;
-            ensure!(selected > 32);
-            let path = root.join(&selected_name);
-            match case {
-                "missing" => fs::remove_file(&path)?,
-                "drift" => fs::write(
-                    &path,
-                    fs::read_to_string(&path)?
-                        .replace("assert_not_impl!();", "assert_not_impl!(changed);"),
-                )?,
-                "conditional" => fs::write(
-                    &path,
-                    format!("#[cfg(unix)] {}", fs::read_to_string(&path)?),
-                )?,
-                _ => sources[selected] = sources[0].clone(),
+            for case in ["missing", "drift", "conditional", "duplicate"] {
+                let fixture = tempfile::tempdir()?;
+                let root = fixture.path().canonicalize()?;
+                let mut policy = trait_catalog_policy(&root, count)?;
+                let sources = policy["trait_checks"]
+                    .as_array_mut()
+                    .context("fixture sources")?;
+                let selected_name = format!("crates/example/src/assertions_{}.rs", count - 1);
+                let selected = sources
+                    .iter()
+                    .position(|source| source["source"].as_str() == Some(selected_name.as_str()))
+                    .context("late source")?;
+                ensure!(selected > 32);
+                let path = root.join(&selected_name);
+                match case {
+                    "missing" => fs::remove_file(&path)?,
+                    "drift" => fs::write(
+                        &path,
+                        fs::read_to_string(&path)?
+                            .replace("assert_not_impl!();", "assert_not_impl!(changed);"),
+                    )?,
+                    "conditional" => fs::write(
+                        &path,
+                        format!("#[cfg(unix)] {}", fs::read_to_string(&path)?),
+                    )?,
+                    _ => sources[selected] = sources[0].clone(),
+                }
+                fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
+                ensure!(check(&root).is_err(), "late source {case} admitted");
             }
-            fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
-            ensure!(check(&root).is_err(), "late source {case} admitted");
-        }
         }
         Ok(())
     }
