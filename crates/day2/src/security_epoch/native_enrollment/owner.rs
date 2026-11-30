@@ -3308,35 +3308,35 @@ impl RetainedControllerNative<'_> {
     }
 }
 
-impl<'role> EnrolledRoleStage<'role> {
-    /// The fixed backup terminal alone retires its actual saved request.
-    /// Generic borrowed/App frames still refuse this transition and detachment.
-    pub(in crate::security_epoch::native_enrollment) fn retire_saved_backup_original(
-        &mut self,
-        original: &mut NativeAcquisition,
-    ) -> Result<()> {
-        let requested = (|| {
-            self.require_current_role()?;
-            ensure!(
-                self.owner.role == NativeRole::EpochController,
-                "backup_retirement_controller_required"
-            );
-            self.check_serving_acquisition(original)?;
-            #[cfg(not(target_os = "linux"))]
-            anyhow::bail!("backup_retirement_platform_unsupported");
-            #[cfg(target_os = "linux")]
-            {
-                self.acquisition.retire_saved_backup(&mut self.owner.clock, original)
-            }
-        })();
-        if requested.is_err() {
-            self.refuse();
-            original.refuse();
-            self.owner.refused = true;
+/// Fixed closed backup retirement, kept in this owning root so the reviewed
+/// stage method surface does not grow. No stage/owner/original is returned.
+pub(in crate::security_epoch::native_enrollment) fn retire_saved_backup_original(
+    stage: &mut EnrolledRoleStage<'_>,
+    original: &mut NativeAcquisition,
+) -> Result<()> {
+    let requested = (|| {
+        stage.require_current_role()?;
+        ensure!(
+            stage.owner.role == NativeRole::EpochController,
+            "backup_retirement_controller_required"
+        );
+        stage.check_serving_acquisition(original)?;
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("backup_retirement_platform_unsupported");
+        #[cfg(target_os = "linux")]
+        {
+            stage.acquisition.retire_saved_backup(&mut stage.owner.clock, original)
         }
-        requested
+    })();
+    if requested.is_err() {
+        stage.refuse();
+        original.refuse();
+        stage.owner.refused = true;
     }
+    requested
+}
 
+impl<'role> EnrolledRoleStage<'role> {
     /// Exclusively retain the carrier's actual owned App Current stage after
     /// the concrete Source join's final file/counter/OLD posts. Borrowing this
     /// owned stage is not native borrowed-frame detachment. An ordinary finish,
@@ -4470,7 +4470,7 @@ impl EnrolledCurrentRequest {
     ) -> Result<()> {
         let requested = (|| {
             let mut stage = owner.borrow_saved_backup_request(self)?;
-            stage.retire_saved_backup_original(original)
+            retire_saved_backup_original(&mut stage, original)
         })();
         if requested.is_err() {
             self.refuse();
