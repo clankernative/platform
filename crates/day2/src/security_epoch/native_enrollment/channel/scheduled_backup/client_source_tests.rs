@@ -577,7 +577,7 @@ fn bounded_offer_receive(source: &str) -> bool {
     let assignments = [
         "self.progress=Progress::OfferAttempted",
         "self.offer_packet=Some(packet)",
-        "self.offer=Some(backup_handoff::decode_controller_offer_data(&bytes[..count])?)",
+        "self.offer=Some(backup_handoff::decode_controller_offer_data(&bytes[..count],)?)",
         "self.progress=Progress::OfferReceived",
     ]
     .map(expr);
@@ -646,7 +646,7 @@ fn bounded_offer_receive(source: &str) -> bool {
                 "net::recv_pidfd_packet(socket,&mut [IoSliceMut::new(&mut bytes)])",
                 "self.offer_packet=Some(packet)",
                 "self.check_offer_packet()",
-                "self.offer=Some(backup_handoff::decode_controller_offer_data(&bytes[..count])?)",
+                "self.offer=Some(backup_handoff::decode_controller_offer_data(&bytes[..count],)?)",
                 "self.progress=Progress::OfferReceived",
             ],
         )
