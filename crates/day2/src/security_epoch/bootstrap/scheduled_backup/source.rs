@@ -319,9 +319,11 @@ impl ControllerBackupSourceLoan<'_, '_, '_, '_, '_> {
     ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check_closed_source()?;
-            self.physical.announce_source_closed(&mut self.guards, closing)
+            self.physical
+                .announce_source_closed(&mut self.guards, closing)
         }));
-        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
         if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
             self.refuse();
             closing.refuse();
@@ -335,9 +337,11 @@ impl ControllerBackupSourceLoan<'_, '_, '_, '_, '_> {
     ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check_closed_source()?;
-            self.physical.bind_source_close_signer(&mut self.guards, signing)
+            self.physical
+                .bind_source_close_signer(&mut self.guards, signing)
         }));
-        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
         if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
             self.refuse();
         }

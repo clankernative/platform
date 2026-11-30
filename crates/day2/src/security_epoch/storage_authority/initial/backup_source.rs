@@ -61,7 +61,8 @@ impl ControllerBackupPhysical<'_, '_, '_> {
     ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check(guards)?;
-            self.peer.announce_backup_source_closed(self.file.controller_stage_after_check()?, closing)
+            self.peer
+                .announce_backup_source_closed(self.file.controller_stage_after_check()?, closing)
         }));
         let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(guards)));
         if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
@@ -82,10 +83,14 @@ impl ControllerBackupPhysical<'_, '_, '_> {
     ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check(guards)?;
-            self.peer.bind_backup_source_close_signer(self.file.controller_stage_after_check()?, signing)
+            self.peer
+                .bind_backup_source_close_signer(self.file.controller_stage_after_check()?, signing)
         }));
         let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(guards)));
-        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) { self.refuse(); guards.refuse(); }
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            guards.refuse();
+        }
         match settle_scheduled_backup_posts([requested, post]) {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(result) => result,

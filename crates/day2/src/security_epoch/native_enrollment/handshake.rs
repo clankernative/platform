@@ -1050,18 +1050,55 @@ mod restore_stop_tests {
         for actor in [Actor::App, Actor::Controller] {
             let mut actual = prefix(actor, StagePurpose::CurrentRole);
             let original = actual.clock.clone().unwrap();
-            let frame = Frame { protocol: Protocol::CurrentStorage, step: Step::SourceClosed, sequence: None };
-            deliver(&mut actual, actor, Actor::Controller, frame, clock(10, true)).unwrap();
+            let frame = Frame {
+                protocol: Protocol::CurrentStorage,
+                step: Step::SourceClosed,
+                sequence: None,
+            };
+            deliver(
+                &mut actual,
+                actor,
+                Actor::Controller,
+                frame,
+                clock(10, true),
+            )
+            .unwrap();
             assert!(actual.complete());
             assert!(actual.storage_tail == StorageTail::BackupSource);
             let current = actual.clock.as_ref().unwrap();
-            assert_eq!((&current.domain, current.origin, current.deadline), (&original.domain, original.origin, original.deadline));
+            assert_eq!(
+                (&current.domain, current.origin, current.deadline),
+                (&original.domain, original.origin, original.deadline)
+            );
             assert!(actual.begin_current(2, StagePurpose::CurrentRole).is_err());
             assert!(actual.next().is_none());
-            for step in [Step::SourceClosed, Step::Known, Step::Consumed, Step::Released, Step::Frozen, Step::StopReleased] {
+            for step in [
+                Step::SourceClosed,
+                Step::Known,
+                Step::Consumed,
+                Step::Released,
+                Step::Frozen,
+                Step::StopReleased,
+            ] {
                 let mut actual = prefix(actor, StagePurpose::CurrentRole);
-                deliver(&mut actual, actor, Actor::Controller, frame, clock(10, true)).unwrap();
-                assert!(deliver(&mut actual, actor, Actor::Controller, Frame { step, ..frame }, clock(11, true)).is_err());
+                deliver(
+                    &mut actual,
+                    actor,
+                    Actor::Controller,
+                    frame,
+                    clock(10, true),
+                )
+                .unwrap();
+                assert!(
+                    deliver(
+                        &mut actual,
+                        actor,
+                        Actor::Controller,
+                        Frame { step, ..frame },
+                        clock(11, true)
+                    )
+                    .is_err()
+                );
             }
         }
     }
@@ -1074,9 +1111,17 @@ mod restore_stop_tests {
             for cut in 0..8 {
                 let mut outcomes = Vec::new();
                 for _ in 0..2 {
-                    let purpose = if cut == 7 { StagePurpose::StorageBootstrap } else { StagePurpose::CurrentRole };
+                    let purpose = if cut == 7 {
+                        StagePurpose::StorageBootstrap
+                    } else {
+                        StagePurpose::CurrentRole
+                    };
                     let mut actual = prefix(actor, purpose);
-                    let mut frame = Frame { protocol: Protocol::CurrentStorage, step: Step::SourceClosed, sequence: None };
+                    let mut frame = Frame {
+                        protocol: Protocol::CurrentStorage,
+                        step: Step::SourceClosed,
+                        sequence: None,
+                    };
                     let mut observed = clock(10, true);
                     match cut {
                         1 => observed.now = observed.deadline,
@@ -1087,10 +1132,24 @@ mod restore_stop_tests {
                         6 => observed.deadline += Duration::from_nanos(1),
                         _ => {}
                     }
-                    let result = deliver(&mut actual, actor, Actor::Controller, frame, observed).is_ok();
+                    let result =
+                        deliver(&mut actual, actor, Actor::Controller, frame, observed).is_ok();
                     assert_eq!(result, cut == 0);
                     assert_eq!(actual.complete(), cut == 0);
-                    assert!(deliver(&mut actual, actor, Actor::Controller, Frame { protocol: Protocol::CurrentStorage, step: Step::SourceClosed, sequence: None }, clock(12, true)).is_err());
+                    assert!(
+                        deliver(
+                            &mut actual,
+                            actor,
+                            Actor::Controller,
+                            Frame {
+                                protocol: Protocol::CurrentStorage,
+                                step: Step::SourceClosed,
+                                sequence: None
+                            },
+                            clock(12, true)
+                        )
+                        .is_err()
+                    );
                     assert!(actual.begin_current(2, StagePurpose::CurrentRole).is_err());
                     outcomes.push((result, actual.refused));
                 }

@@ -1203,7 +1203,12 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Message> {
             require_stage_objects(&value, "/body/frozen/selection/controller")?;
         }
         Some("current_fence") => require_object(&value, "/body/confirmation")?,
-        Some("current_stopped" | "current_fence_confirmed" | "current_stop_released" | "backup_source_closed") => {}
+        Some(
+            "current_stopped"
+            | "current_fence_confirmed"
+            | "current_stop_released"
+            | "backup_source_closed",
+        ) => {}
         Some(
             "confirm" | "complete" | "accepted" | "current_ack" | "current_ready"
             | "current_result" | "current_consumed" | "current_released",

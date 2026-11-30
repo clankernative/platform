@@ -284,10 +284,17 @@ impl CurrentStoragePeerPhase<'_> {
     ) -> Result<()> {
         let result = (|| {
             self.check(stage)?;
-            ensure!(self.completion == Completion::Waiting && self.local.stage.data.role == NativeRole::EpochController && self.exchange.request.purpose() == StoragePeerPurpose::ScheduledBackupSource, "backup_source_close_binding_required");
+            ensure!(
+                self.completion == Completion::Waiting
+                    && self.local.stage.data.role == NativeRole::EpochController
+                    && self.exchange.request.purpose() == StoragePeerPurpose::ScheduledBackupSource,
+                "backup_source_close_binding_required"
+            );
             signing.bind_actual(stage, self.local.digest()?, self.exchange.digest()?)
         })();
-        if result.is_err() { self.refuse(); }
+        if result.is_err() {
+            self.refuse();
+        }
         result
     }
 
@@ -1924,17 +1931,29 @@ impl CurrentStoragePeerPhase<'_> {
             self.completion = Completion::Refused;
             self.check(stage)?;
             #[cfg(not(target_os = "linux"))]
-            { let _ = closing; anyhow::bail!("storage_peer_platform_unsupported"); }
+            {
+                let _ = closing;
+                anyhow::bail!("storage_peer_platform_unsupported");
+            }
             #[cfg(target_os = "linux")]
             {
                 let exchange = self.exchange.digest()?;
                 if role == NativeRole::EpochController {
-                    let closing = closing.ok_or_else(||anyhow::anyhow!("backup_source_close_supplier_missing"))?;
-                    let message = stage.storage()?.sign_backup_source_closed(closing, &exchange)?;
-                    self.owner.channel.send_storage(&message, stage, &mut self.acquisition)?;
+                    let closing = closing
+                        .ok_or_else(|| anyhow::anyhow!("backup_source_close_supplier_missing"))?;
+                    let message = stage
+                        .storage()?
+                        .sign_backup_source_closed(closing, &exchange)?;
+                    self.owner
+                        .channel
+                        .send_storage(&message, stage, &mut self.acquisition)?;
                 } else {
-                    let (message, process) = self.owner.channel.receive_storage(stage, &mut self.acquisition)?;
-                    self.peer.accept_message(&message, process, stage, &mut self.acquisition)?;
+                    let (message, process) = self
+                        .owner
+                        .channel
+                        .receive_storage(stage, &mut self.acquisition)?;
+                    self.peer
+                        .accept_message(&message, process, stage, &mut self.acquisition)?;
                     message.body.require_backup_source_closed(&self.exchange)?;
                 }
                 self.check(stage)?;
@@ -2484,7 +2503,8 @@ impl CurrentStoragePeerPhase<'_> {
     ) -> Result<()> {
         let result = (|| {
             ensure!(
-                self.completion == expected && self.local.stage.data.role == role
+                self.completion == expected
+                    && self.local.stage.data.role == role
                     && self.exchange.request.purpose() != StoragePeerPurpose::ScheduledBackupSource,
                 "storage_peer_completion_order_or_role"
             );

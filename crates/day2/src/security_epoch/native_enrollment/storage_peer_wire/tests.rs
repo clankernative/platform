@@ -20,23 +20,40 @@ fn source_closed_authenticates_only_the_exact_complete_source_exchange() -> anyh
         app_nonce: Digest::new(b"source close app nonce DATA"),
         controller_nonce: Digest::new(b"source close controller nonce DATA"),
     };
-    let message = signed(&controller, &key, Body::BackupSourceClosed { exchange: exchange.digest()? });
+    let message = signed(
+        &controller,
+        &key,
+        Body::BackupSourceClosed {
+            exchange: exchange.digest()?,
+        },
+    );
     let bytes = serde_json::to_vec(&message)?;
     let decoded = decode(&bytes)?;
     decoded.verify(&controller)?;
     decoded.body.require_backup_source_closed(&exchange)?;
     assert!(decoded.verify(&app).is_err());
-    for field in ["initial", "app_stage", "controller_stage", "app_nonce", "controller_nonce"] {
+    for field in [
+        "initial",
+        "app_stage",
+        "controller_stage",
+        "app_nonce",
+        "controller_nonce",
+    ] {
         let mut changed = serde_json::to_value(&exchange)?;
         changed[field] = serde_json::to_value(Digest::new(b"different exchange field DATA"))?;
         let changed: CurrentExchange = serde_json::from_value(changed)?;
-        assert!(decoded.body.require_backup_source_closed(&changed).is_err(), "{field}");
+        assert!(
+            decoded.body.require_backup_source_closed(&changed).is_err(),
+            "{field}"
+        );
     }
     let mut changed = exchange.clone();
     changed.sequence += 1;
     assert!(decoded.body.require_backup_source_closed(&changed).is_err());
     for request in [
-        StoragePeerRequest::CurrentServing { binding: exchange.request.binding().clone() },
+        StoragePeerRequest::CurrentServing {
+            binding: exchange.request.binding().clone(),
+        },
         StoragePeerRequest::ScheduledBackupSource {
             binding: Digest::new(b"changed binding DATA"),
             cohort: SqliteCohort::from_identities((7, 11), (7, 12), (7, 13))?,
@@ -58,19 +75,34 @@ fn source_closed_authenticates_only_the_exact_complete_source_exchange() -> anyh
         assert!(decoded.body.require_backup_source_closed(&changed).is_err());
     }
     for body in [
-        Body::CurrentResult { exchange: exchange.digest()? },
-        Body::CurrentConsumed { exchange: exchange.digest()? },
-        Body::CurrentReleased { exchange: exchange.digest()? },
-        Body::CurrentStopped { exchange: exchange.digest()?, stopped: Digest::new(b"restore stop DATA") },
+        Body::CurrentResult {
+            exchange: exchange.digest()?,
+        },
+        Body::CurrentConsumed {
+            exchange: exchange.digest()?,
+        },
+        Body::CurrentReleased {
+            exchange: exchange.digest()?,
+        },
+        Body::CurrentStopped {
+            exchange: exchange.digest()?,
+            stopped: Digest::new(b"restore stop DATA"),
+        },
     ] {
         let other = signed(&controller, &key, body);
         assert!(other.body.require_backup_source_closed(&exchange).is_err());
     }
-    for kind in [CompletionKind::Result, CompletionKind::Consumed, CompletionKind::Released] {
+    for kind in [
+        CompletionKind::Result,
+        CompletionKind::Consumed,
+        CompletionKind::Released,
+    ] {
         assert!(!decoded.body.matches_completion(&exchange.digest()?, kind));
     }
     let mut altered = decode(&bytes)?;
-    altered.body = Body::BackupSourceClosed { exchange: Digest::new(b"changed signed exchange DATA") };
+    altered.body = Body::BackupSourceClosed {
+        exchange: Digest::new(b"changed signed exchange DATA"),
+    };
     assert!(altered.verify(&controller).is_err());
     let mut original = controller.clone();
     original.original.deadline_ns -= 1;
@@ -82,13 +114,32 @@ fn source_closed_authenticates_only_the_exact_complete_source_exchange() -> anyh
 fn source_closed_wire_is_strict_controller_current_data_never_completion() -> anyhow::Result<()> {
     use super::super::handshake::{Frame, Protocol, Step};
     let (_, controller, key) = fixture(NativeRole::EpochController);
-    let message = signed(&controller, &key, Body::BackupSourceClosed { exchange: Digest::new(b"closed exchange DATA") });
+    let message = signed(
+        &controller,
+        &key,
+        Body::BackupSourceClosed {
+            exchange: Digest::new(b"closed exchange DATA"),
+        },
+    );
     let bytes = serde_json::to_vec(&message)?;
     let decoded = decode(&bytes)?;
     assert!(decoded.body.sender_role() == NativeRole::EpochController);
-    assert!(decoded.body.frame() == Frame { protocol: Protocol::CurrentStorage, step: Step::SourceClosed, sequence: None });
-    decoded.body.require_stage_purpose(StagePurpose::CurrentRole)?;
-    for purpose in [StagePurpose::InitialFirstHolder, StagePurpose::StorageBootstrap, StagePurpose::StorageMetadataObservation] {
+    assert!(
+        decoded.body.frame()
+            == Frame {
+                protocol: Protocol::CurrentStorage,
+                step: Step::SourceClosed,
+                sequence: None
+            }
+    );
+    decoded
+        .body
+        .require_stage_purpose(StagePurpose::CurrentRole)?;
+    for purpose in [
+        StagePurpose::InitialFirstHolder,
+        StagePurpose::StorageBootstrap,
+        StagePurpose::StorageMetadataObservation,
+    ] {
         assert!(decoded.body.require_stage_purpose(purpose).is_err());
     }
     let original = serde_json::to_value(&message)?;
@@ -99,10 +150,18 @@ fn source_closed_wire_is_strict_controller_current_data_never_completion() -> an
     unknown["body"]["extra"] = serde_json::json!(true);
     assert!(decode(&serde_json::to_vec(&unknown)?).is_err());
     let mut sequence = original.clone();
-    sequence["body"] = serde_json::json!(["backup_source_closed", Digest::new(b"closed exchange DATA")]);
+    sequence["body"] =
+        serde_json::json!(["backup_source_closed", Digest::new(b"closed exchange DATA")]);
     assert!(decode(&serde_json::to_vec(&sequence)?).is_err());
     let text = String::from_utf8(bytes)?;
-    let duplicate = text.replacen("\"exchange\":", &format!("\"exchange\":{},\"exchange\":", serde_json::to_string(&Digest::new(b"duplicate DATA"))?), 1);
+    let duplicate = text.replacen(
+        "\"exchange\":",
+        &format!(
+            "\"exchange\":{},\"exchange\":",
+            serde_json::to_string(&Digest::new(b"duplicate DATA"))?
+        ),
+        1,
+    );
     assert_ne!(duplicate, text);
     assert!(decode(duplicate.as_bytes()).is_err());
     Ok(())

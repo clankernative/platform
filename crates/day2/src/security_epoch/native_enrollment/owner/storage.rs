@@ -34,14 +34,27 @@ impl EnrolledStorageStage<'_, '_> {
     ) -> Result<Message> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.stage.require_current_role()?;
-            ensure!(self.stage.owner.role == NativeRole::EpochController, "backup_source_close_controller_required");
+            ensure!(
+                self.stage.owner.role == NativeRole::EpochController,
+                "backup_source_close_controller_required"
+            );
             let sender = self.storage_statement_data()?.digest()?;
             closing.check(self.stage, &sender, exchange)?;
-            let body = Body::BackupSourceClosed { exchange: exchange.clone() };
+            let body = Body::BackupSourceClosed {
+                exchange: exchange.clone(),
+            };
             self.stage.check()?;
-            let signature = self.stage.owner.key.sign("initial-storage-message", &(&sender, &body))?;
+            let signature = self
+                .stage
+                .owner
+                .key
+                .sign("initial-storage-message", &(&sender, &body))?;
             self.stage.check()?;
-            Ok(Message { sender, body, signature })
+            Ok(Message {
+                sender,
+                body,
+                signature,
+            })
         }));
         let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let sender = self.storage_statement_data()?.digest()?;
@@ -623,7 +636,12 @@ mod restore_signer_exclusion_tests {
             },
         };
         assert!(require_ordinary_storage_body(&restore).is_err());
-        assert!(require_ordinary_storage_body(&Body::BackupSourceClosed { exchange: digest.clone() }).is_err());
+        assert!(
+            require_ordinary_storage_body(&Body::BackupSourceClosed {
+                exchange: digest.clone()
+            })
+            .is_err()
+        );
         for body in [
             Body::Complete {
                 exchange: digest.clone(),
