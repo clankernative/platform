@@ -1336,7 +1336,8 @@ mod tests {
                 let mut rights = ResponseRights::new();
                 rights.install_issuance(&scope)?;
                 let response = ResponseIdentity::new();
-                let tickets = rights.register(&response)?;
+                let tickets = ResponseTickets::new();
+                tickets.tickets.borrow_mut().push(rights.register(&response)?);
                 tickets.prepare_native(&response, &rights)?.complete();
                 let before = states(&rights);
                 let ledger = rights.ledger.clone();
@@ -1433,7 +1434,8 @@ mod tests {
                     let mut rights = ResponseRights::new();
                     rights.install_issuance(&scope)?;
                     let response = ResponseIdentity::new();
-                    let tickets = rights.register(&response)?;
+                    let tickets = ResponseTickets::new();
+                tickets.tickets.borrow_mut().push(rights.register(&response)?);
                     tickets.prepare_native(&response, &rights)?.complete();
                     let before = states(&rights);
                     let ledger = rights.ledger.clone();
