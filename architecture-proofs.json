@@ -9960,6 +9960,7 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
+        "pub (in crate :: security_epoch) fn begin_signing (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ > , statement : & day2_capabilities :: Digest , exchange : & day2_capabilities :: Digest) -> Result < () >",
         "pub (in crate :: security_epoch) fn refuse (& mut self)",
         "fn spend (& mut self) -> Result < () >"
@@ -9974,6 +9975,10 @@
         {
           "owner": "SourceCloseSigningLoan < '_ >",
           "signature": "fn spend (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "SourceCloseSigningLoan < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn begin_signing (& mut self) -> Result < () >"
         },
         {
           "owner": "SourceCloseSigningLoan < '_ >",
