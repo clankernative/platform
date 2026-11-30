@@ -785,7 +785,6 @@ fn submit_exchange_source(source: &str) -> String {
             .block
             .to_token_stream()
         )
-        .to_string()
     )))
     .collect::<Vec<_>>()
     .join(" ")
