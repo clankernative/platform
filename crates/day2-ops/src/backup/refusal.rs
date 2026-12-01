@@ -24,14 +24,58 @@ enum Category {
 impl Category {
     fn record(&self) -> &'static str {
         match self {
-            Self::NotFound => const { bounded(r#"{"format":1,"kind":"scheduled_backup_error","category":"io_not_found"}"#) },
-            Self::PermissionDenied => const { bounded(r#"{"format":1,"kind":"scheduled_backup_error","category":"io_permission_denied"}"#) },
-            Self::AlreadyExists => const { bounded(r#"{"format":1,"kind":"scheduled_backup_error","category":"io_already_exists"}"#) },
-            Self::InvalidData => const { bounded(r#"{"format":1,"kind":"scheduled_backup_error","category":"io_invalid_data"}"#) },
-            Self::Interrupted => const { bounded(r#"{"format":1,"kind":"scheduled_backup_error","category":"io_interrupted"}"#) },
-            Self::TimedOut => const { bounded(r#"{"format":1,"kind":"scheduled_backup_error","category":"io_timed_out"}"#) },
-            Self::WouldBlock => const { bounded(r#"{"format":1,"kind":"scheduled_backup_error","category":"io_would_block"}"#) },
-            Self::Other => const { bounded(r#"{"format":1,"kind":"scheduled_backup_error","category":"other"}"#) },
+            Self::NotFound => {
+                const {
+                    bounded(
+                        r#"{"format":1,"kind":"scheduled_backup_error","category":"io_not_found"}"#,
+                    )
+                }
+            }
+            Self::PermissionDenied => {
+                const {
+                    bounded(
+                        r#"{"format":1,"kind":"scheduled_backup_error","category":"io_permission_denied"}"#,
+                    )
+                }
+            }
+            Self::AlreadyExists => {
+                const {
+                    bounded(
+                        r#"{"format":1,"kind":"scheduled_backup_error","category":"io_already_exists"}"#,
+                    )
+                }
+            }
+            Self::InvalidData => {
+                const {
+                    bounded(
+                        r#"{"format":1,"kind":"scheduled_backup_error","category":"io_invalid_data"}"#,
+                    )
+                }
+            }
+            Self::Interrupted => {
+                const {
+                    bounded(
+                        r#"{"format":1,"kind":"scheduled_backup_error","category":"io_interrupted"}"#,
+                    )
+                }
+            }
+            Self::TimedOut => {
+                const {
+                    bounded(
+                        r#"{"format":1,"kind":"scheduled_backup_error","category":"io_timed_out"}"#,
+                    )
+                }
+            }
+            Self::WouldBlock => {
+                const {
+                    bounded(
+                        r#"{"format":1,"kind":"scheduled_backup_error","category":"io_would_block"}"#,
+                    )
+                }
+            }
+            Self::Other => {
+                const { bounded(r#"{"format":1,"kind":"scheduled_backup_error","category":"other"}"#) }
+            }
         }
     }
 }
@@ -52,7 +96,10 @@ impl fmt::Display for ScheduledRefusalEvidence {
 /// Never call chain/root_cause/source, Display or Debug, or classify text.
 /// Unknown and unsupported kinds remain Other. The borrowed error is unchanged.
 pub fn scheduled_refusal_evidence(error: &anyhow::Error) -> ScheduledRefusalEvidence {
-    let category = match error.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+    let category = match error
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind)
+    {
         Some(ErrorKind::NotFound) => Category::NotFound,
         Some(ErrorKind::PermissionDenied) => Category::PermissionDenied,
         Some(ErrorKind::AlreadyExists) => Category::AlreadyExists,
@@ -134,7 +181,10 @@ mod tests {
                 .context(PRIVATE);
             let address = std::ptr::from_ref(error.downcast_ref::<std::io::Error>().unwrap());
             checked(&error, expected)?;
-            assert_eq!(std::ptr::from_ref(error.downcast_ref::<std::io::Error>().unwrap()), address);
+            assert_eq!(
+                std::ptr::from_ref(error.downcast_ref::<std::io::Error>().unwrap()),
+                address
+            );
         }
         Ok(())
     }
@@ -144,23 +194,37 @@ mod tests {
     -> Result<()> {
         for contextual in [false, true] {
             let error = anyhow::Error::new(Foreign(PRIVATE.into()));
-            let error = if contextual { error.context(PRIVATE) } else { error };
+            let error = if contextual {
+                error.context(PRIVATE)
+            } else {
+                error
+            };
             let original = std::ptr::from_ref(error.downcast_ref::<Foreign>().unwrap());
             checked(&error, "other")?;
-            assert_eq!(std::ptr::from_ref(error.downcast_ref::<Foreign>().unwrap()), original);
+            assert_eq!(
+                std::ptr::from_ref(error.downcast_ref::<Foreign>().unwrap()),
+                original
+            );
         }
         checked(&anyhow::anyhow!(PRIVATE), "other")?;
         Ok(())
     }
 
     fn closed_binary_failure(binary: &str) -> bool {
-        let Some((_, main)) = binary.split_once("fn main() -> ExitCode {") else { return false };
+        let Some((_, main)) = binary.split_once("fn main() -> ExitCode {") else {
+            return false;
+        };
         let main = main.split("#[cfg(test)]").next().unwrap();
-        if main.matches("Err(error) => {").count() != 1 { return false; }
+        if main.matches("Err(error) => {").count() != 1 {
+            return false;
+        }
         let failure = main.split_once("Err(error) => {").unwrap().1;
-        if failure.matches("\"day2-backup: {}\"").count() != 1 { return false; }
+        if failure.matches("\"day2-backup: {}\"").count() != 1 {
+            return false;
+        }
         let compact: String = failure.chars().filter(|c| !c.is_whitespace()).collect();
-        compact == "eprintln!(\"day2-backup:{}\",backup::scheduled_refusal_evidence(&error));ExitCode::FAILURE}}}"
+        compact
+            == "eprintln!(\"day2-backup:{}\",backup::scheduled_refusal_evidence(&error));ExitCode::FAILURE}}}"
     }
 
     #[test]
@@ -169,11 +233,20 @@ mod tests {
         assert!(closed_binary_failure(binary));
         for (old, new) in [
             ("backup::scheduled_refusal_evidence(&error)", "&error"),
-            ("Err(error) => {", "Err(error) => { eprintln!(\"{error:#}\");"),
+            (
+                "Err(error) => {",
+                "Err(error) => { eprintln!(\"{error:#}\");",
+            ),
             ("ExitCode::FAILURE", "ExitCode::SUCCESS"),
             ("\"day2-backup: {}\"", "\"day2-backup:  {}\""),
         ] {
-            let main = binary.split_once("fn main() -> ExitCode {").unwrap().1.split("#[cfg(test)]").next().unwrap();
+            let main = binary
+                .split_once("fn main() -> ExitCode {")
+                .unwrap()
+                .1
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap();
             assert_eq!(main.matches(old).count(), 1);
             assert!(!closed_binary_failure(&binary.replacen(old, new, 1)));
         }
