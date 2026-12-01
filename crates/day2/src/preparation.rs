@@ -212,7 +212,7 @@ pub(crate) fn prepare(runtime: &Runtime, id: &str) -> Result<Vec<Observation>> {
         // pins. Reserve the local writer before reading rows, avoiding a deferred
         // snapshot-to-writer race with another preparation. This transaction still
         // ends before any provider call, and permits no application mutation.
-        let (authority, prepared) = runtime.sql_write(|tx| {
+        let (authority, prepared) = runtime.sql_admit(|tx| {
         runtime.check_binding(tx)?;
         let active = crate::authority_state::require_execution_in(
             tx,

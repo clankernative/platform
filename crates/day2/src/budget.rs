@@ -215,6 +215,7 @@ const UNITS: [&str; 4] = ["calls", "bytes", "cost_microunits", "concurrency"];
 /// still classifies the error.
 #[derive(Debug)]
 struct Refusal {
+    reservation: String,
     account: Option<String>,
     diagnostic: String,
 }
@@ -225,8 +226,14 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-fn refusal(failure: Failure, account: Option<&str>, diagnostic: String) -> anyhow::Error {
+fn refusal(
+    failure: Failure,
+    request: &ReservationRequest,
+    account: Option<&str>,
+    diagnostic: String,
+) -> anyhow::Error {
     anyhow::Error::new(failure).context(Refusal {
+        reservation: request.id.clone(),
         account: account.map(str::to_owned),
         diagnostic,
     })
@@ -235,25 +242,40 @@ fn refusal(failure: Failure, account: Option<&str>, diagnostic: String) -> anyho
 /// What refused work waits on before the ledger can admit it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Wait {
-    /// One exhausted or frozen account. Capacity returns when a reservation
-    /// on it settles or is reconciled, its window rolls, or its limit rises.
+    /// One account: exhausted, frozen, or an installation budget without an
+    /// allocation for this unit and window. Capacity returns when a
+    /// reservation on it settles or is reconciled, its window rolls, its limit
+    /// rises or the allocation arrives.
     Account(String),
-    /// The whole ledger: a restored copy awaiting reconciliation, an
-    /// unresolved overrun, or an installation budget without an allocation.
+    /// The whole ledger: a restored copy awaiting reconciliation, or an
+    /// unresolved overrun.
     Ledger,
+}
+
+/// What the ledger refused and what the refused work waits on. The
+/// reservation is the physical attempt's identity. A refused attempt commits
+/// nothing, so the same step asks for the same reservation again until the
+/// ledger admits it; a later step asks for another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refused {
+    pub(crate) reservation: String,
+    pub(crate) wait: Wait,
 }
 
 /// A reservation the ledger refused commits nothing, and the same work can be
 /// admitted once capacity returns. This is never a block: blocked work is
 /// abandon-only, while this work waits. A budget failure after admission, such
-/// as a settlement the ledger refuses, is not a wait.
-pub(crate) fn wait(error: &anyhow::Error) -> Option<Wait> {
-    let refused = error.downcast_ref::<Refusal>()?;
+/// as a settlement the ledger refuses, is not a refusal.
+pub(crate) fn refused(error: &anyhow::Error) -> Option<Refused> {
+    let refusal = error.downcast_ref::<Refusal>()?;
     matches!(
         crate::error::classify(error),
         Failure::BudgetExhausted | Failure::BudgetUnavailable
     )
-    .then(|| refused.account.clone().map_or(Wait::Ledger, Wait::Account))
+    .then(|| Refused {
+        reservation: refusal.reservation.clone(),
+        wait: refusal.account.clone().map_or(Wait::Ledger, Wait::Account),
+    })
 }
 
 mod atomic_control;
@@ -540,6 +562,7 @@ pub fn reserve_in(connection: &Connection, request: &ReservationRequest) -> Resu
             !restored,
             refusal(
                 Failure::BudgetUnavailable,
+                request,
                 None,
                 "budget_restore_reconciliation_required".into()
             )
@@ -572,6 +595,7 @@ pub fn reserve_in(connection: &Connection, request: &ReservationRequest) -> Resu
             !overrun,
             refusal(
                 Failure::BudgetUnavailable,
+                request,
                 None,
                 "budget_account_frozen_after_overrun".into()
             )
@@ -605,12 +629,6 @@ pub fn reserve_in(connection: &Connection, request: &ReservationRequest) -> Resu
                 let Some(global_limit) = limit(&definition.limits, unit) else {
                     continue;
                 };
-                let local_limit = if matches!(definition.scope, BudgetScope::Installation) {
-                    allocation_limit_in(connection, id, window_start, &reservation.ledger_id, unit)?
-                        .min(global_limit)
-                } else {
-                    global_limit
-                };
                 // Outstanding attempts and a root's child work do not gain fresh
                 // capacity merely by surviving a wall-clock period boundary.
                 let account_window = if unit == "concurrency"
@@ -627,6 +645,22 @@ pub fn reserve_in(connection: &Connection, request: &ReservationRequest) -> Resu
                     &subject,
                     unit,
                 ))?);
+                let local_limit = if matches!(definition.scope, BudgetScope::Installation) {
+                    // A missing allocation is this budget's, unit's and window's
+                    // alone, so the refusal names the account it would fund.
+                    allocated_limit_in(connection, id, window_start, &reservation.ledger_id, unit)?
+                        .ok_or_else(|| {
+                            refusal(
+                                Failure::BudgetUnavailable,
+                                request,
+                                Some(&account),
+                                format!("budget_installation_allocation_required:{id}:{unit}"),
+                            )
+                        })?
+                        .min(global_limit)
+                } else {
+                    global_limit
+                };
                 let existing: Option<(i64, i64, bool, i64)> = connection
                     .query_row(
                         "SELECT used,held,frozen,revision FROM day2_budget_accounts WHERE id=?1",
@@ -640,6 +674,7 @@ pub fn reserve_in(connection: &Connection, request: &ReservationRequest) -> Resu
                     !frozen,
                     refusal(
                         Failure::BudgetUnavailable,
+                        request,
                         Some(&account),
                         format!("budget_account_frozen:{id}:{unit}")
                     )
@@ -657,6 +692,7 @@ pub fn reserve_in(connection: &Connection, request: &ReservationRequest) -> Resu
                     total <= local_limit,
                     refusal(
                         Failure::BudgetExhausted,
+                        request,
                         Some(&account),
                         format!("budget_exhausted:{id}:{unit}")
                     )
@@ -708,6 +744,22 @@ fn allocation_limit_in(
     ledger_id: &str,
     unit: &str,
 ) -> Result<u64> {
+    allocated_limit_in(connection, budget_id, window_start, ledger_id, unit)?.ok_or_else(|| {
+        anyhow::Error::new(Failure::BudgetUnavailable).context(format!(
+            "budget_installation_allocation_required:{budget_id}:{unit}"
+        ))
+    })
+}
+
+/// The remaining local capacity this ledger's allocations grant, or None when
+/// no allocation covers the unit and window.
+fn allocated_limit_in(
+    connection: &Connection,
+    budget_id: &str,
+    window_start: i64,
+    ledger_id: &str,
+    unit: &str,
+) -> Result<Option<u64>> {
     let mut statement = connection.prepare("SELECT receipt FROM day2_budget_allocations WHERE budget_id=?1 AND ledger_id=?2 AND (window_start=?3 OR ?4='concurrency') ORDER BY allocation_id")?;
     let mut total = 0;
     let mut found = false;
@@ -726,15 +778,11 @@ fn allocation_limit_in(
             found = true;
         }
     }
-    ensure!(
-        found,
-        refusal(
-            Failure::BudgetUnavailable,
-            None,
-            format!("budget_installation_allocation_required:{budget_id}:{unit}")
-        )
-    );
+    if !found {
+        return Ok(None);
+    }
     reduction::remaining_local_capacity(connection, budget_id, window_start, ledger_id, unit, total)
+        .map(Some)
 }
 
 /// Called by authority activation in its transaction. Quota revisions update the

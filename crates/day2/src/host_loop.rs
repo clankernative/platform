@@ -184,7 +184,14 @@ impl Work for NativeWork {
             crate::oauth::native_management::with_runtime_operation(&self.runtime, || match pump {
                 Pump::Commands => {
                     crate::rollout::run_probe(&self.runtime)?;
-                    let mut pacing = self.pacing.lock().expect("command pacing lock poisoned");
+                    let mut pacing = self.pacing.lock().unwrap_or_else(|poisoned| {
+                        // Pacing only decides when refused work is tried again,
+                        // so a tick that panicked holding it starts over empty.
+                        let mut pacing = poisoned.into_inner();
+                        *pacing = crate::invocations::Pacing::default();
+                        self.pacing.clear_poison();
+                        pacing
+                    });
                     let drained = crate::invocations::drain_paced(
                         &self.runtime,
                         COMMAND_BUDGET,
@@ -192,11 +199,11 @@ impl Work for NativeWork {
                     )?;
                     // A budget wait is a condition, reported when it starts. It
                     // is not a failed tick: the work runs once capacity returns.
-                    for refused in &drained.refused {
+                    for wait in &drained.started {
                         eprintln!(
                             "command_budget_wait {} {}",
-                            refused.id,
-                            crate::error::classify(&refused.error).code()
+                            wait.id,
+                            crate::error::classify(&wait.error).code()
                         );
                     }
                     drained.failure.map_or(Ok(()), Err)

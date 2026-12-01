@@ -457,7 +457,7 @@ pub(crate) fn check_settlement_binding(
 /// Every retry gets a new attempt identity and retains the original effect ID.
 pub(crate) fn admit_dispatch(runtime: &Runtime, work: &Work) -> Result<DispatchPermit> {
     check_work(runtime, work)?;
-    runtime.sql_write(|tx| {
+    runtime.sql_admit(|tx| {
     runtime.check_binding(tx)?;
     let active = require_authority(tx, runtime, &work.trace)?;
     let capability = crate::capabilities::authorized(
