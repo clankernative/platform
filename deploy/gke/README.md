@@ -16,6 +16,7 @@ instance repository; start with the
 | [security-shell-edge](stacks/security-shell-edge/main.tf) | Per installation: dedicated security namespace, shell service account, named secret access, IAP Service/backend, certificate, DNS, routing, network policy and a shell contract consumed by app deployments |
 | [security-shell](stacks/security-shell/main.tf) | Separate stateless shell Deployment and read-only instance ConfigMap, consuming the resolved installation edge and exact selected secret-container contract |
 | [day2-app](stacks/day2-app/main.tf) | Instance ConfigMap, one-replica StatefulSet and the hourly off-cluster backup CronJob |
+| [native-backup-scheduler-guard](stacks/native-backup-scheduler-guard/README.md) | Optional closed native-backup admission defense: suspended CronJob only, no new backup Jobs/Pods; separate later approved cluster-admin plan, never ordinary instance apply |
 | [qualification-runner](stacks/qualification-runner/main.tf) | Optional x86_64 native Docker VM, off by default, private IP and IAP SSH |
 | [native-enrollment-root](stacks/native-enrollment-root/main.tf) | Optional generated software Ed25519 enrollment root, exact version and key-scoped provisioner Workload Identity grant |
 

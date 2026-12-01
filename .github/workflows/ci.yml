@@ -2003,7 +2003,7 @@ jobs:
       TF_REGISTRY_CLIENT_TIMEOUT: '30'
     strategy:
       matrix:
-        stack: [cluster, app-edge, security-shell-edge, security-shell, security-epoch-controller, day2-app, qualification-runner, native-enrollment, native-enrollment-observer-access, native-enrollment-pool, native-enrollment-profile, native-enrollment-root]
+        stack: [cluster, app-edge, security-shell-edge, security-shell, security-epoch-controller, day2-app, qualification-runner, native-enrollment, native-enrollment-observer-access, native-enrollment-pool, native-enrollment-profile, native-enrollment-root, native-backup-scheduler-guard]
     steps:
       - name: Create the job-local provider cache directory
         run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
