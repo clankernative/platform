@@ -536,6 +536,29 @@ pub enum Fault {
     AfterExternal(usize),
 }
 
+/// Whether an attempt continues a wait the budget ledger already began, and on
+/// which refused reservation. Only the command scheduler knows, because it
+/// holds refused work between its probes; every other caller starts afresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BudgetWait<'a> {
+    New,
+    Continuing { reservation: &'a str },
+}
+
+/// Whether an interrupted attempt is audited. The ledger refusing the same
+/// reservation of a waiting invocation again is not another interruption: the
+/// first refusal of its wait is audited, and auditing every probe would grow
+/// the stream for as long as capacity stays held. A refusal of another
+/// reservation, at a later step, starts a new wait. Everything else is audited.
+pub(crate) fn audits_interruption(error: &anyhow::Error, wait: BudgetWait<'_>) -> bool {
+    match wait {
+        BudgetWait::New => true,
+        BudgetWait::Continuing { reservation } => {
+            crate::budget::refused(error).is_none_or(|refused| refused.reservation != reservation)
+        }
+    }
+}
+
 #[derive(Debug)]
 struct InjectedInterruption {
     fault: Fault,
@@ -1281,6 +1304,23 @@ impl Runtime {
         )
     }
 
+    /// A write unit in which the budget ledger may refuse a reservation. The
+    /// refusal rolls the unit back as a known result and is raised once the
+    /// unit has closed. Raised inside the unit, it would end it unknown, which
+    /// refuses a native owner for good and stops its command pump.
+    pub(crate) fn sql_admit<T>(
+        &self,
+        operation: impl for<'sql> FnOnce(&'sql Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.sql_decide(|tx| match operation(tx) {
+            Ok(value) => Ok(SqlDecision::Commit(Ok(value))),
+            Err(error) if crate::budget::refused(&error).is_some() => {
+                Ok(SqlDecision::Rollback(Err(error)))
+            }
+            Err(error) => Err(error),
+        })?
+    }
+
     pub fn scope(&self) -> &str {
         &self.scope
     }
@@ -2011,6 +2051,16 @@ impl Runtime {
         self.execute(id, fault)
     }
     pub fn execute(&self, id: &str, fault: Fault) -> Result<Outcome> {
+        self.execute_attempt(id, fault, BudgetWait::New)
+    }
+
+    /// The command scheduler's attempt at pending work, which may be a probe
+    /// of an invocation the budget ledger already refused.
+    pub(crate) fn execute_scheduled(&self, id: &str, wait: BudgetWait<'_>) -> Result<Outcome> {
+        self.execute_attempt(id, Fault::None, wait)
+    }
+
+    fn execute_attempt(&self, id: &str, fault: Fault, wait: BudgetWait<'_>) -> Result<Outcome> {
         let Some(_owner) = crate::rollout::execution_lock(self, id)? else {
             return Ok(Outcome {
                 status: "pending".into(),
@@ -2036,13 +2086,13 @@ impl Runtime {
             if pending && artifact != self.artifact.id() {
                 return self
                     .with_rollout_artifact(&artifact)?
-                    .execute_owned(id, fault);
+                    .execute_owned(id, fault, wait);
             }
         }
-        self.execute_owned(id, fault)
+        self.execute_owned(id, fault, wait)
     }
 
-    fn execute_owned(&self, id: &str, fault: Fault) -> Result<Outcome> {
+    fn execute_owned(&self, id: &str, fault: Fault, wait: BudgetWait<'_>) -> Result<Outcome> {
         // Blocking is host-owned execution metadata, not an application failure or
         // permission to rerun already committed work with another identity.
         let (abandoned, blocked) = self.sql_read(|connection| {
@@ -2103,7 +2153,9 @@ impl Runtime {
                 return Ok(blocked_outcome(id));
             }
         }
-        if result.is_err() {
+        if let Err(error) = &result
+            && audits_interruption(error, wait)
+        {
             self.audit_execution_interruption(id)
                 .context("mandatory_audit_unavailable")?;
         }

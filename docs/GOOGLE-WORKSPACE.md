@@ -473,12 +473,14 @@ that cannot read the create's answer lists again before it answers.
   admitted but never settled: a worker that crashed between the two. That
   attempt lists first and answers `AlreadyShared` if the first one landed.
   It admits nothing after an unknown outcome.
-- **After an unknown outcome.** The held reservation blocks every later
-  action on its budget until it is reconciled, as a Linear write's does under
-  a one-slot budget. Locally, an installation administrator reconciles it; on
-  GKE, an instance operator or an administrator of the app's policy does,
-  through `day2 platform maintain reconcile-usage` (below)
-  ([LINEAR-SIMULATION.md](LINEAR-SIMULATION.md)):
+- **After an unknown outcome.** The held reservation keeps every later
+  action on its budget waiting until it is reconciled, as a Linear write's
+  does under a one-slot budget ([LINEAR-SIMULATION.md](LINEAR-SIMULATION.md)).
+  The waiting commands are not blocked and do not hold up other work; see
+  [OPERATOR-RECOVERY.md](OPERATOR-RECOVERY.md#work-waiting-on-a-budget).
+  Locally, an installation administrator reconciles it; on GKE, an instance
+  operator or an administrator of the app's policy does, through
+  `day2 platform maintain reconcile-usage` (below). Locally, reconcile with:
 
   ```text
   day2 platform resources reconcile-usage INSTANCE APP LOCAL_OPERATOR RECONCILIATION_JSON_FILE
@@ -487,9 +489,11 @@ that cannot read the create's answer lists again before it answers.
   The `proof` is the failure's correlation, which names the Drive phase,
   status and `Retry-After` of the last exchange, with the file's permissions
   as its owner sees them. See
-  [RESOURCE-ENFORCEMENT.md](RESOURCE-ENFORCEMENT.md) for the request. Then
-  the application issues a new command; the new share lists first, so it
-  answers `AlreadyShared` if the first one landed.
+  [RESOURCE-ENFORCEMENT.md](RESOURCE-ENFORCEMENT.md) for the request. The
+  commands that waited meanwhile run within a minute. The share with the
+  unknown outcome is not retried: the application issues a new command, and
+  the new share lists first, so it answers `AlreadyShared` if the first one
+  landed.
 
   On GKE, run it with the app stopped through `day2 platform maintain
   reconcile-usage` (see RESOURCE-ENFORCEMENT.md). For a share, the request's

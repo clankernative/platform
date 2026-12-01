@@ -5,14 +5,75 @@ artifact-bound invocation evidence, identify whether the provider committed the
 effect, and reconcile using the provider's admitted contract. Revocation prevents
 new authority; it does not prove an already dispatched effect never happened.
 
+## Work waiting on a budget
+
+An exhausted or frozen budget does not block work, with one exception: a
+cross-app send (`app.send.v1`) that an exhausted budget or grant limit refuses is blocked
+(below), because it may not wait. Otherwise a reservation the budget ledger
+refuses commits nothing, and the invocation stays pending and runnable until the
+ledger admits it. The refusal is `budget_exhausted`, or `budget_unavailable` for
+a frozen account, an installation budget with no allocation for the unit and
+window, an unresolved overrun or a restored ledger. This holds for ordinary and
+native storage alike: the refused SQL unit rolls back as a known result, so a
+native owner keeps serving.
+
+- **Waiting costs the queue nothing.** The command scheduler spends none of a
+  tick's slots on refused work, so the work queued behind it still runs. A
+  tick still tries at most four refusals per slot, 40 attempts in all for the
+  command pump's 8 slots. The scheduler holds refused work per refusing
+  account (the whole ledger, when that is what refused it) and probes the
+  account with exponential backoff: after 1 second, then 2, 4 and so on up to
+  every 60 seconds, it tries the waiting invocation it tried least recently, so
+  work too large to fit never keeps smaller work from its turn. When the
+  reservation a waiter waits on is admitted, everything that account held is
+  released. The pacing lives in the serving process: a restart, or another
+  worker, probes once more and changes no outcome.
+- **One audit event per wait, per serving process.** The first refusal is
+  recorded as an interrupted `execution_attempt`, and the server logs
+  `command_budget_wait INVOCATION CODE` once. The same reservation refused again
+  while the invocation waits is neither audited nor logged. A refusal of another
+  reservation, because the invocation ran a step and was refused at a later
+  one, starts a new wait. Each serving process keeps its own record, so a
+  restart, or a second worker, audits a waiting invocation once more. A
+  one-shot drain, such as the local development server's, still reports the
+  refusal as its error after running the rest of the queue.
+- **It still counts as pending work.** Waiting work counts toward the 1000
+  runnable invocations an app may hold. At that limit a command that requests
+  a child command fails with `active_invocation_budget`, so a schedule that
+  queues work stops making progress. Waiting work also keeps a migration
+  (`migration_requires_drained_invocations`) or an activation
+  (`activation_precondition_failed`) from proceeding. Free the capacity first
+  and let the work drain.
+
+Capacity that an unknown provider outcome holds never comes back by itself: the
+platform cannot tell whether the provider committed the write. An installation
+administrator settles it after checking with the provider, as described in
+[RESOURCE-ENFORCEMENT.md](RESOURCE-ENFORCEMENT.md) (**Usage & spending capacity
+→ Reconcile unknown usage**, or):
+
+```
+day2 platform resources reconcile-usage INSTANCE APP LOCAL_OPERATOR RECONCILIATION_JSON_FILE
+```
+
+The reconciliation frees the capacity. The scheduler's next probe of that
+account comes within a minute; the first waiter that fits is admitted and
+releases the rest. Under a serial budget, such as a Google Workspace share's,
+any waiter fits. For a Google
+Workspace share whose outcome was unknown, see
+[GOOGLE-WORKSPACE.md](GOOGLE-WORKSPACE.md) for the proof to give. Resolve an
+overrun with `day2 platform resources resolve-overruns`, and recover a restored
+ledger as RESOURCE-ENFORCEMENT.md describes.
+
 ## Abandoning work that will never finish
 
 Two kinds of pending invocation never finish on their own:
 
 - **Blocked.** An authority change (a policy or binding change, an expired
-  resource grant, the effect horizon, an exhausted budget) blocks pending work
-  permanently. The invocation stays pending, never runs a business phase again,
-  and only settles evidence for external attempts admitted before the block.
+  resource grant, the effect horizon) blocks pending work permanently, and so
+  does an exhausted budget or grant limit on a cross-app send (`app.send.v1`),
+  which may not wait. The invocation stays pending, never runs a business phase
+  again, and only settles evidence for external attempts admitted before the
+  block.
 - **Orphaned request.** In an ordinary store with a non-rolling profile, a
   direct request admitted a query or a page load, and the serving process
   stopped before finishing it, for example when maintenance stopped the app

@@ -62,7 +62,10 @@ runtime separately when historical inspection or replay is needed.
 Commands, queries and private completions retain host-owned completion receipts;
 successful app changes, row-change audit and receipts commit atomically. A common
 redacted event stream now also covers admission/reuse/rejection, interrupted
-execution, HTTP events and command execution attempts. Its fields include sequence,
+execution, HTTP events and command execution attempts. Repeat refusals of a
+reservation already waiting on a budget are recorded once per wait and serving
+process ([work waiting on a budget](OPERATOR-RECOVERY.md#work-waiting-on-a-budget)).
+Its fields include sequence,
 scope, kind, identity, actor, initiator, operation, outcome, time, artifact and a
 bounded reason code. It excludes request bodies, results, tokens and raw errors.
 
