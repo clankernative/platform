@@ -936,13 +936,16 @@ mod tests {
             assert_eq!(seen[0].target, "/token");
             let uploads = &seen[1..];
             let names: Vec<_> = uploads.iter().map(|r| query(r, "name").unwrap()).collect();
-            assert_eq!(names, [
-                "app/x/app.sqlite",
-                "app/x/artifacts/abc/artifact.json",
-                "app/x/artifacts/abc/web/app.css",
-                "app/x/backup.json",
-                "app/x/providers/notifications.sqlite",
-            ]);
+            assert_eq!(
+                names,
+                [
+                    "app/x/app.sqlite",
+                    "app/x/artifacts/abc/artifact.json",
+                    "app/x/artifacts/abc/web/app.css",
+                    "app/x/backup.json",
+                    "app/x/providers/notifications.sqlite",
+                ]
+            );
             assert_eq!(uploads[1].body, replacement);
             for request in uploads {
                 assert_eq!(request.method, "POST");
