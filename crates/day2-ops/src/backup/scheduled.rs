@@ -606,6 +606,206 @@ mod tests {
         Ok(())
     }
 
+    // Seed only private terminal bookkeeping DATA, not a verified archive or a
+    // native/source owner. The real kernel exclusion still comes from unprepared.
+    fn terminal_data(session: &mut Session) -> Result<Value> {
+        let manifest = serde_json::from_value(json!({
+            "format":3,"scope":"example/sandbox/app","artifact":"artifact","database":"db",
+            "provider_databases":{},"rollout_artifacts":null,"companion_state":{},"app":"app",
+            "authority":{"epoch":"epoch","revision":1},"resources":{"operations":{},"budgets":{}},
+            "instance":{"installation":"example","environment":"sandbox","apps":{}}
+        }))?;
+        let summary = json!({"fixture":"historical DATA only"});
+        session.stage = Stage::Complete {
+            manifest,
+            summary: summary.clone(),
+        };
+        Ok(summary)
+    }
+
+    #[test]
+    fn actual_final_post_withholds_terminal_data_when_retained_exclusion_disappears_or_changes()
+    -> Result<()> {
+        for cut in 0..3 {
+            let root = tempfile::tempdir()?;
+            let mut session = unprepared(root.path())?;
+            let expected = terminal_data(&mut session)?;
+            session.lease.check(&session.state, &session.app)?;
+            let lock = session.state.join("app.operation.lock");
+            match cut {
+                0 => {}
+                1 => std::fs::remove_file(&lock)?,
+                _ => {
+                    // Retain the old inode on disk as well as in the Session;
+                    // the replacement pathname cannot stand in for its owner.
+                    std::fs::rename(&lock, session.state.join("retained-original"))?;
+                    std::fs::write(&lock, b"replacement DATA")?;
+                }
+            }
+            let result = session.finish(Ok(json!({"scheduled_backup":"complete"})));
+            if cut == 0 {
+                assert_eq!(result?, expected);
+            } else {
+                let error = result.expect_err("changed exclusion cannot export terminal DATA");
+                if cut == 1 {
+                    assert_eq!(
+                        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                        std::io::ErrorKind::NotFound
+                    );
+                } else {
+                    assert_eq!(error.to_string(), "operation_lease_identity_changed");
+                }
+            }
+            assert!(!root.path().join("must-not-exist").exists());
+        }
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct PrivatePrimary(u64);
+
+    impl std::fmt::Display for PrivatePrimary {
+        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            panic!("private primary error must not be formatted")
+        }
+    }
+
+    impl std::error::Error for PrivatePrimary {}
+
+    #[test]
+    fn actual_final_post_does_not_replace_or_format_the_original_recipe_error() -> Result<()> {
+        for missing in [false, true] {
+            for retained in [false, true] {
+                let root = tempfile::tempdir()?;
+                let mut session = unprepared(root.path())?;
+                terminal_data(&mut session)?;
+                let primary = anyhow::Error::new(PrivatePrimary(73));
+                let address = std::ptr::from_ref(primary.downcast_ref::<PrivatePrimary>().unwrap());
+                if missing {
+                    std::fs::remove_file(session.state.join("app.operation.lock"))?;
+                }
+                let recipe = if retained {
+                    session.failure = Some(primary);
+                    Err(anyhow::anyhow!("later recipe failure"))
+                } else {
+                    Err(primary)
+                };
+                let error = session.finish(recipe).unwrap_err();
+                assert_eq!(error.downcast_ref::<PrivatePrimary>().unwrap().0, 73);
+                assert_eq!(
+                    std::ptr::from_ref(error.downcast_ref::<PrivatePrimary>().unwrap()),
+                    address
+                );
+                assert!(!root.path().join("must-not-exist").exists());
+            }
+        }
+        Ok(())
+    }
+
+    fn final_post_is_closed(source: &str) -> bool {
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        let finish = "fn finish(self, recipe: Result<Value>) -> Result<Value> {";
+        if production.matches(finish).count() != 1 {
+            return false;
+        }
+        let Some((body, _)) = production
+            .split_once(finish)
+            .unwrap()
+            .1
+            .split_once("\n}\n\n/// Execute the installed compiled recipe")
+        else {
+            return false;
+        };
+        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        let post = "letpost=self.lease.check(&self.state,&self.app);";
+        let Some((before, after)) = compact.split_once(post) else {
+            return false;
+        };
+        let Some((_, tail)) = body.split_once("})();") else {
+            return false;
+        };
+        let Some((gap, _)) =
+            tail.split_once("let post = self.lease.check(&self.state, &self.app);")
+        else {
+            return false;
+        };
+        if !gap
+            .lines()
+            .all(|line| line.trim().is_empty() || line.trim().starts_with("//"))
+        {
+            return false;
+        }
+        // The sole early return is inside the already evaluated result closure.
+        // It cannot bypass the independent post, or format/promote a later error.
+        if !before.starts_with("letresult=(||{")
+            || !before.contains("returnErr(primary);")
+            || before.matches("return").count() != 1
+            || before.matches("})();").count() != 1
+            || compact.matches(post).count() != 1
+            || after
+                != "match(result,post){(Err(primary),_)=>Err(primary),(Ok(_),Err(error))=>Err(error),(Ok(summary),Ok(()))=>Ok(summary),}}"
+        {
+            return false;
+        }
+        let Some((_, run)) = production.split_once("fn run_with_runner(") else {
+            return false;
+        };
+        let run: String = run.chars().filter(|c| !c.is_whitespace()).collect();
+        run.matches("letoutcome=automation::run(").count() == 1
+            && run.matches("session.finish(outcome)").count() == 1
+            && run.ends_with("|request|session.handle(request),);session.finish(outcome)}")
+    }
+
+    #[test]
+    fn actual_finish_and_caller_keep_final_post_before_the_only_success_move() {
+        let source = include_str!("scheduled.rs");
+        assert!(final_post_is_closed(source));
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        let marker = "fn finish(self, recipe: Result<Value>) -> Result<Value> {";
+        let (prefix, finish_and_run) = production.split_once(marker).unwrap();
+        let (finish, suffix) = finish_and_run
+            .split_once("\n}\n\n/// Execute the installed compiled recipe")
+            .unwrap();
+        for (old, new) in [
+            (
+                "let post = self.lease.check(&self.state, &self.app);\n        match (result, post)",
+                "let post: Result<()> = Ok(());\n        match (result, post)",
+            ),
+            (
+                "        let post = self.lease.check(&self.state, &self.app);\n        match (result, post)",
+                "        return result;\n        let post = self.lease.check(&self.state, &self.app);\n        match (result, post)",
+            ),
+            (
+                "(Ok(_), Err(error)) => Err(error)",
+                "(Ok(summary), Err(_)) => Ok(summary)",
+            ),
+            (
+                "(Err(primary), _) => Err(primary)",
+                "(Err(primary), post) => { post?; Err(primary) }",
+            ),
+            (
+                "        })();\n        // automation::run",
+                "        })();\n        Err::<(), anyhow::Error>(anyhow::anyhow!(\"bypass\"))?;\n        // automation::run",
+            ),
+            ("session.finish(outcome)", "outcome"),
+        ] {
+            let changed = if old == "session.finish(outcome)" {
+                assert_eq!(suffix.matches(old).count(), 1);
+                format!(
+                    "{prefix}{marker}{finish}\n}}\n\n/// Execute the installed compiled recipe{}",
+                    suffix.replacen(old, new, 1)
+                )
+            } else {
+                assert_eq!(finish.matches(old).count(), 1);
+                format!(
+                    "{prefix}{marker}{}\n}}\n\n/// Execute the installed compiled recipe{suffix}",
+                    finish.replacen(old, new, 1)
+                )
+            };
+            assert!(!final_post_is_closed(&changed));
+        }
+    }
+
     #[test]
     fn actual_runner_early_complete_and_wrong_recipe_cannot_complete_session() -> Result<()> {
         let runner = automation::runner()?;
