@@ -66,6 +66,12 @@ branch and include again with only `company.name`, assets and route helpers;
 query/actor/input references, forms and request-time presentations are refused.
 This validation also runs on artifacts produced by older builders.
 
+The same element may declare `data-ui-startup-render="app"` if the app needs
+to restore browser-local presentation before first paint. This adds
+`blocking="render"` to the app's admitted entry module in the document head.
+Keep its startup work synchronous and small. Start session and query reads
+asynchronously so their responses never gate paint.
+
 Only a successful ordinary GET for that page receives
 `Cache-Control: private, max-age=86400`. A response issuing a session cookie,
 a query-cache proof response, an error and ordinary signed pages remain
