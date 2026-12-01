@@ -69,6 +69,14 @@ Maintain :: [].{
 				_ = Capability.call!("maintenance-confirm", "{}", host!)?
 				workflow!("recovery-abandon", host!)?
 			}
+			"reconcile-usage" => {
+				# The one unknown budget reservation the request names is settled
+				# with the app stopped, after a verified backup of the store it
+				# changes and a confirmation.
+				_ = backup!(host!)?
+				_ = Capability.call!("maintenance-confirm", "{}", host!)?
+				workflow!("reconcile-usage", host!)?
+			}
 			"activate" => {
 				_ = backup!(host!)?
 				_ = Capability.call!("maintenance-rehearsal-copy", "{}", host!)?
@@ -93,7 +101,7 @@ Maintain :: [].{
 				Capability.call!("maintenance-mark-activated", "{}", host!)?
 			}
 			_ => return Err(
-				"maintain operation must be inspect, backup, authority-apply, recovery-abandon, activate, mark-activated, rollout or runtime-rollout",
+				"maintain operation must be inspect, backup, authority-apply, recovery-abandon, reconcile-usage, activate, mark-activated, rollout or runtime-rollout",
 			)
 		}
 		Capability.call!("maintenance-finish", "{}", host!)

@@ -962,6 +962,36 @@ pub fn reconcile_usage(
     Ok(json!({"receipt":receipt,"usage":usage}))
 }
 
+/// `day2 reconcile-usage`: [`reconcile_usage`] against an app's stopped store
+/// from a maintenance pod, where the serving instance names no installation
+/// administrator. The operator is checked as for `day2 recovery-abandon`: an
+/// instance operator or an administrator of the app's active policy. Settled
+/// usage may not exceed the reservation's quote, since maintenance cannot
+/// resolve the overrun that would freeze the ledger. One transaction: a
+/// refusal changes nothing, and an exact retry returns the same receipt. It
+/// writes through the runtime's SQL facade, which admits no DDL, so it never
+/// upgrades the ledger: a store that served already holds it.
+pub fn reconcile_usage_stopped(
+    runtime: &Runtime,
+    operator: &LocalOperator,
+    request: &crate::budget::UsageReconciliation,
+) -> Result<Value> {
+    request.validate()?;
+    runtime.sql_write(|tx| {
+        runtime.check_binding(tx)?;
+        let active = authority_state::current(tx)?;
+        ensure!(
+            runtime.operators()?.contains(operator.name())
+                || active.policy()?.is_admin(operator.name()),
+            "budget_usage_reconciliation_operator_required"
+        );
+        let (receipt, reconciled) =
+            crate::budget::reconcile_usage_within_quote_in(tx, operator, request)?;
+        let usage = crate::budget::inspect_in(tx)?;
+        Ok(json!({"receipt":receipt,"reconciled":reconciled,"usage":usage}))
+    })
+}
+
 /// Company allocation review is administrator-only. Unreachable apps are shown
 /// as unavailable; their central capacity is never assumed unused.
 pub fn company_budget(path: &Path, operator: &str) -> Result<Value> {

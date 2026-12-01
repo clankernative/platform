@@ -340,6 +340,35 @@ provider result, retry a call, resume an invocation or authorize business comple
 In-flight attempts without an unknown marker and restored copies of old ledgers
 fail closed; this control cannot infer that a crash or timeout made a request free.
 
+A GKE app's serving instance names no installation administrator, so there the
+reconciliation runs with the app stopped, through `day2 platform maintain
+reconcile-usage REQUEST_JSON_FILE` (see [deploy/gke](../deploy/gke/README.md),
+"Maintenance"). The request file carries the same reconciliation under
+`reconcile`, and its exact schema and store-free checks run before anything
+stops. The session takes a verified backup, asks for a typed `reconcile` that
+names the reservation, ledger and amounts, then runs, in the maintenance pod:
+
+```text
+day2 reconcile-usage INSTANCE APP LOCAL_OPERATOR RECONCILIATION_JSON
+```
+
+- Its operator must be an instance operator or an administrator in the app's
+  active policy, as for `day2 recovery-abandon`
+  (`budget_usage_reconciliation_operator_required`).
+- Maintenance has no overrun resolution, and an overrun would freeze every later
+  admission on the ledger, so usage above the reservation's quote in any unit is
+  refused (`budget_usage_reconciliation_exceeds_quote`).
+- One transaction: any refusal changes nothing. After a refusal or an
+  interrupted session, rerun the same request file; a committed reconciliation
+  returns its receipt, and a changed request under the same `id` is refused with
+  `budget_usage_reconciliation_conflict`.
+- Its output is the receipt, the unknown record it settled (`reconciled`: the
+  reservation, its quote and its bounded provider correlation, or null for a
+  retry) and the ledger after it (`usage`). The session journals all three.
+
+The tooling image must be a build with `day2 reconcile-usage`; it may be newer
+than the running app's.
+
 ## Migration and restore
 
 Rebuild existing artifacts against the sealed resource SDK. Existing installations

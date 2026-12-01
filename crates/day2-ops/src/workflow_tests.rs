@@ -2575,6 +2575,66 @@ fn maintain_mark_activated_reads_the_database_before_it_marks() -> Result<()> {
 }
 
 #[test]
+fn maintain_reconcile_usage_backs_up_and_confirms_before_it_settles() -> Result<()> {
+    for refused in ["", "maintenance-copy-backup", "maintenance-confirm"] {
+        let mut effects = Vec::new();
+        let result = automation::run(
+            &automation::runner()?,
+            &["platform", "maintain", "reconcile-usage", "request.json"],
+            |request| {
+                let step = match request.action.as_str() {
+                    "maintenance-workflow" => format!(
+                        "workflow:{}",
+                        request.decode::<Value>()?["workflow"]
+                            .as_str()
+                            .unwrap_or_default()
+                    ),
+                    "maintenance-open" => {
+                        assert_eq!(
+                            request.decode::<Value>()?,
+                            json!({"operation": "reconcile-usage", "request": "request.json"})
+                        );
+                        "open".into()
+                    }
+                    other => other.trim_start_matches("maintenance-").to_owned(),
+                };
+                effects.push(step);
+                if request.action == refused {
+                    bail!("refused");
+                }
+                Ok(json!({"source_serving":true}))
+            },
+        );
+        let expected = [
+            "open",
+            "artifacts",
+            "stop",
+            "measure",
+            "pod",
+            "operation-claim",
+            "workflow:backup",
+            "copy-backup",
+            "confirm",
+            "workflow:reconcile-usage",
+            "finish",
+        ];
+        if refused.is_empty() {
+            result?;
+            assert_eq!(effects, expected);
+        } else {
+            // A refusal ends the recipe there; the session restores the app.
+            assert!(result.is_err());
+            let at = expected
+                .iter()
+                .position(|step| *step == refused.trim_start_matches("maintenance-"))
+                .unwrap();
+            assert_eq!(effects, expected[..=at]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn activation_preparation_refusal_never_calls_stop() -> Result<()> {
     for refused in [
         "maintenance-begin-preparation",

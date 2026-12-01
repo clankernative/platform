@@ -504,6 +504,7 @@ does every native action with `kubectl` and the registry API. Operations:
 | `backup` | Verified backup, copied to `~/day2-backups/<namespace>/<stamp>/` | restored |
 | `authority-apply` | Backup, then applies the policy in the current ConfigMap, after a typed `apply` | restored |
 | `recovery-abandon` | Backup, then `day2 recovery-abandon` for every pending invocation blocked by an authority change that the request lists, all or nothing, after a typed `abandon` naming each invocation (see [operator recovery](../../docs/OPERATOR-RECOVERY.md)). An orphaned request is not listed: `activate`'s migration abandons it. A refused list changes nothing; rerun the same request file | restored |
+| `reconcile-usage` | Backup, then `day2 reconcile-usage` for the one unknown budget reservation the request's `reconcile` names, after a typed `reconcile` naming the reservation, ledger and amounts (see [resource enforcement](../../docs/RESOURCE-ENFORCEMENT.md)). Settled usage may not exceed the reservation's quote. A refusal changes nothing; rerun the same request file | restored |
 | `activate` | Backup, migration plan, the target's store admission on a rehearsed copy (journaling the requests its migration abandons as `rehearsal-abandoned`), typed `activate`, migration under the request's operator (which abandons any request a stop cut off, once nothing else is runnable; see [operator recovery](../../docs/OPERATOR-RECOVERY.md)), fresh activation of the target artifact, then the `day2.dev/activated-image` stamp naming the target image. The target may keep the running artifact (a new platform build of the same app build); its migration plan is then empty | stopped: release the target image next (release-managed), otherwise apply day2-app for the new image |
 | `mark-activated` | Recovery when `activate`'s stamp step failed for a target with a new artifact: reads the database's active artifact and, only if it is the target's, stamps the stopped StatefulSet with the target image. A target that keeps the running artifact is refused (the database proves nothing about it); rerun `activate` instead | stopped, as `activate` leaves it |
 
@@ -546,6 +547,12 @@ with its own `request_id`, `invocation`, `expected_artifact` and `reason`, each
 abandons orphaned requests itself); the list is checked before the app stops,
 and its tooling image must be a build with `day2 recovery-abandon`, which may be
 newer than the running app's;
+`reconcile` is the reconciliation for `reconcile-usage`, exactly as
+`day2 platform resources reconcile-usage` takes it (`id`, `ledger_id`,
+`reservation`, `actual` with `concurrency` 0, `reason`, `proof`), and only that
+operation takes it; it is checked before the app stops, and the tooling image
+must be a build with `day2 reconcile-usage`, which may be newer than the running
+app's;
 `backup_dir` and `"yes": true` (skip the typed confirmation, recorded) are
 optional. The tooling image must come from the same platform build as the
 target app image: activation rehearses its `day2 admit-maintenance` with the
@@ -744,7 +751,7 @@ max(1 GiB, copies × stores × 1.25 + 2 × artifacts + 256 MiB), in whole MiB
 
 where `copies` is the most the operation holds at once: none for `inspect` and
 `mark-activated` (nothing is measured), one backup for `backup`,
-`authority-apply` and `recovery-abandon`, and two for `activate` (the backup, which the rehearsal
+`authority-apply`, `recovery-abandon` and `reconcile-usage`, and two for `activate` (the backup, which the rehearsal
 then migrates as its copy, and the WAL and temporary files that migration
 grows; the real migration's WAL is on the app's volume). `artifacts` are the
 running and target artifacts copied in (one, when the target keeps the running
