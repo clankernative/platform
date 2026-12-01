@@ -6456,6 +6456,15 @@ fn backup_budget_uses(
             syn::visit::visit_expr_struct(self, value);
         }
         fn visit_macro(&mut self, value: &'ast syn::Macro) {
+            // The real read_once header refusal constructs this one fixed
+            // error. No formatting, foreign value, alias or other macro path.
+            if value.path.to_token_stream().to_string() == "anyhow :: anyhow"
+                && syn::parse2::<syn::LitStr>(value.tokens.clone()).is_ok_and(|text| {
+                    text.value() == "security_epoch_transaction_header_fields"
+                })
+            {
+                return;
+            }
             if !["ensure", "matches", "json"]
                 .iter()
                 .any(|name| value.path.is_ident(name))
@@ -6889,6 +6898,9 @@ fn actual_counter_read_time_bounds_dominate_only_under_the_same_saved_original()
     values[0] = &changed;
     assert!(!accepts(values));
     for (name, from, to) in [
+        ("read_once", "anyhow::anyhow!(\"security_epoch_transaction_header_fields\")", "anyhow::anyhow!(foreign)"),
+        ("read_once", "anyhow::anyhow!(\"security_epoch_transaction_header_fields\")", "anyhow::anyhow!(\"other_error\")"),
+        ("read_once", "anyhow::anyhow!(\"security_epoch_transaction_header_fields\")", "other::anyhow!(\"security_epoch_transaction_header_fields\")"),
         (
             "read_with_budget_retained",
             "read_once(port, budget, names)?",
