@@ -168,6 +168,9 @@ struct NativeWork {
     runtime: Arc<Runtime>,
     clock: Arc<dyn Clock>,
     reported: Mutex<crate::schedules::Refusals>,
+    // Held across ticks so work the budget ledger refused waits for a probe
+    // instead of being retried, and re-audited, on every tick.
+    pacing: Mutex<crate::invocations::Pacing>,
     timing: Option<crate::request_timing::Output>,
 }
 
@@ -181,7 +184,22 @@ impl Work for NativeWork {
             crate::oauth::native_management::with_runtime_operation(&self.runtime, || match pump {
                 Pump::Commands => {
                     crate::rollout::run_probe(&self.runtime)?;
-                    crate::invocations::drain(&self.runtime, COMMAND_BUDGET).map(|_| ())
+                    let mut pacing = self.pacing.lock().expect("command pacing lock poisoned");
+                    let drained = crate::invocations::drain_paced(
+                        &self.runtime,
+                        COMMAND_BUDGET,
+                        &mut pacing,
+                    )?;
+                    // A budget wait is a condition, reported when it starts. It
+                    // is not a failed tick: the work runs once capacity returns.
+                    for refused in &drained.refused {
+                        eprintln!(
+                            "command_budget_wait {} {}",
+                            refused.id,
+                            crate::error::classify(&refused.error).code()
+                        );
+                    }
+                    drained.failure.map_or(Ok(()), Err)
                 }
                 Pump::Schedules => (|| -> Result<()> {
                     let ticks = crate::schedules::tick(
@@ -331,6 +349,7 @@ async fn run_mode(
             runtime,
             clock,
             reported: Mutex::new(crate::schedules::Refusals::default()),
+            pacing: Mutex::new(crate::invocations::Pacing::default()),
             timing,
         }),
         ticks,

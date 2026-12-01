@@ -536,6 +536,23 @@ pub enum Fault {
     AfterExternal(usize),
 }
 
+/// Whether an attempt continues a wait the budget ledger already began. Only
+/// the command scheduler knows, because it holds refused work between its
+/// probes; every other caller starts a new attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BudgetWait {
+    New,
+    Continuing,
+}
+
+/// Whether an interrupted attempt is audited. The ledger refusing a waiting
+/// invocation again is not another interruption: the first refusal of its wait
+/// is audited, and auditing every probe would grow the stream for as long as
+/// capacity stays held. Every other interruption is audited.
+pub(crate) fn audits_interruption(error: &anyhow::Error, wait: BudgetWait) -> bool {
+    wait == BudgetWait::New || crate::budget::wait(error).is_none()
+}
+
 #[derive(Debug)]
 struct InjectedInterruption {
     fault: Fault,
@@ -2011,6 +2028,16 @@ impl Runtime {
         self.execute(id, fault)
     }
     pub fn execute(&self, id: &str, fault: Fault) -> Result<Outcome> {
+        self.execute_attempt(id, fault, BudgetWait::New)
+    }
+
+    /// The command scheduler's attempt at pending work, which may be a probe
+    /// of an invocation the budget ledger already refused.
+    pub(crate) fn execute_scheduled(&self, id: &str, wait: BudgetWait) -> Result<Outcome> {
+        self.execute_attempt(id, Fault::None, wait)
+    }
+
+    fn execute_attempt(&self, id: &str, fault: Fault, wait: BudgetWait) -> Result<Outcome> {
         let Some(_owner) = crate::rollout::execution_lock(self, id)? else {
             return Ok(Outcome {
                 status: "pending".into(),
@@ -2036,13 +2063,13 @@ impl Runtime {
             if pending && artifact != self.artifact.id() {
                 return self
                     .with_rollout_artifact(&artifact)?
-                    .execute_owned(id, fault);
+                    .execute_owned(id, fault, wait);
             }
         }
-        self.execute_owned(id, fault)
+        self.execute_owned(id, fault, wait)
     }
 
-    fn execute_owned(&self, id: &str, fault: Fault) -> Result<Outcome> {
+    fn execute_owned(&self, id: &str, fault: Fault, wait: BudgetWait) -> Result<Outcome> {
         // Blocking is host-owned execution metadata, not an application failure or
         // permission to rerun already committed work with another identity.
         let (abandoned, blocked) = self.sql_read(|connection| {
@@ -2103,7 +2130,9 @@ impl Runtime {
                 return Ok(blocked_outcome(id));
             }
         }
-        if result.is_err() {
+        if let Err(error) = &result
+            && audits_interruption(error, wait)
+        {
             self.audit_execution_interruption(id)
                 .context("mandatory_audit_unavailable")?;
         }

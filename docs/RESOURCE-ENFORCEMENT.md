@@ -224,7 +224,9 @@ OpenAI uses the activated reviewed tariff; those charges are platform accounting
 not a guarantee about a provider's invoice.
 
 Known results settle idempotently and release unused capacity. Unknown outcomes
-retain their maximum reservation. Each physical retry needs another admission and
+retain their maximum reservation. Work the ledger refuses waits, pending and
+runnable, until capacity returns; the command scheduler paces its retries
+([OPERATOR-RECOVERY.md](OPERATOR-RECOVERY.md#work-waiting-on-a-budget)). Each physical retry needs another admission and
 reservation; provider effect deduplication is separate from billing deduplication.
 Already admitted work can settle after revocation without authorizing new business
 writes. An overrun records the full amount and freezes admission. Operator overrun
@@ -337,6 +339,9 @@ same receipt; altered requests or already known settlements cannot rewrite usage
 The original unknown record remains, and an actual amount above its quote still
 freezes admission. This operation updates accounting only: it cannot create a
 provider result, retry a call, resume an invocation or authorize business completion.
+Work that was waiting on the released capacity runs when the command scheduler
+next probes that account, within a minute; the attempt with the unknown outcome
+is never retried.
 In-flight attempts without an unknown marker and restored copies of old ledgers
 fail closed; this control cannot infer that a crash or timeout made a request free.
 

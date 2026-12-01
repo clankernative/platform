@@ -112,7 +112,13 @@ completion/audit evidence, but get no durable preparation journal by default.
 
 Local web serving owns the scheduler. It resumes accepted commands independently
 of HTTP request capacity; multiple schedulers converge on transaction receipts and
-provider idempotency. The ordinary same-node rolling profile also drains accepted
+provider idempotency. Work whose budget reservation the ledger refuses commits
+nothing and waits, still pending and runnable; it is never blocked. The scheduler
+spends no tick slot on it, holds it per refusing account and probes that account
+with exponential backoff (1 second, doubling to 60), so one exhausted budget
+cannot starve the rest of the queue. Only the first refusal of each wait is
+audited; see [OPERATOR-RECOVERY.md](OPERATOR-RECOVERY.md#work-waiting-on-a-budget).
+The ordinary same-node rolling profile also drains accepted
 queries interrupted before execution. The successor executes them under their
 original admitted artifact, so a pending read cannot strand source work and
 prevent rollout completion. Queries do not acquire command execution stripes:
