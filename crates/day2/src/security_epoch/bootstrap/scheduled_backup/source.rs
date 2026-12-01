@@ -302,6 +302,7 @@ impl PendingScheduledBackupCapture<'_, '_, '_, '_, '_, '_> {
         };
         let mut captured = crate::security_epoch::native_backup::capture_source(&mut loan)?;
         captured.check_source()?;
+        captured.announce_closed_fixed()?;
         let mut archive = captured.archive_fixed(metadata, &mut *self.transfer_resources)?;
         archive.check_source()?;
         archive.handoff_fixed()
@@ -309,6 +310,44 @@ impl PendingScheduledBackupCapture<'_, '_, '_, '_, '_, '_> {
 }
 
 impl ControllerBackupSourceLoan<'_, '_, '_, '_, '_> {
+    /// The sole fixed caller is the captured source returned AFTER actual
+    /// Connection close and all close/native/read/metadata posts succeeded.
+    /// This packet cannot supply final source retirement or App disposal.
+    pub(in crate::security_epoch) fn announce_source_closed(
+        &mut self,
+        closing: &mut crate::security_epoch::native_backup::SourceCloseSigningLoan<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_closed_source()?;
+            self.physical
+                .announce_source_closed(&mut self.guards, closing)
+        }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            closing.refuse();
+        }
+        settle_source_result(requested, post)
+    }
+
+    pub(in crate::security_epoch) fn bind_source_close_signer(
+        &mut self,
+        signing: &mut crate::security_epoch::native_backup::SourceCloseSigningState,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_closed_source()?;
+            self.physical
+                .bind_source_close_signer(&mut self.guards, signing)
+        }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+        }
+        settle_source_result(requested, post)
+    }
+
     pub(in crate::security_epoch) fn send_capture_fixed(
         &mut self,
         transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
@@ -1045,9 +1084,10 @@ impl ActiveAppStorageContinuity {
                                             stage,
                                         };
                                         source.check()?;
+                                        source.await_source_closed()?;
                                         let stopped =
                                             Err::<std::convert::Infallible, _>(anyhow::anyhow!(
-                                                "native_backup_source_stop_supplier_unavailable"
+                                                "native_backup_source_disposal_supplier_unavailable"
                                             ));
                                         let post = std::panic::catch_unwind(
                                             std::panic::AssertUnwindSafe(|| source.check()),
@@ -1176,6 +1216,18 @@ impl ActiveAppStorageContinuity {
 }
 
 impl AppBackupSourcePhase<'_, '_, '_, '_, '_, '_> {
+    fn await_source_closed(&mut self) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check()?;
+            self.physical.await_source_closed(self.stage)
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+        }
+        settle_source_result(requested, post)
+    }
+
     fn check(&mut self) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ensure!(!*self.continuation, "app_backup_source_parent_released");

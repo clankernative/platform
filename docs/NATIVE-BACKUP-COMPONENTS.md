@@ -3,8 +3,9 @@
 `security_epoch/native_backup` implements private historical snapshot, standalone
 image and canonical archive components. No production requester, enrolled owner,
 native authorization constructor, destination grant, signing/CLI/HTTP route or
-live supplier is installed. The scheduled requester policy is proposed, not
-adopted. Ordinary native-backup refusal and schedule suspension remain in place.
+live supplier is installed. The scheduled requester policy was adopted on
+November 22, 2026; adoption alone does not supply its native owners. Ordinary
+native-backup refusal and schedule suspension remain in place.
 
 The RAM copier exclusively borrows the real read-only SQLite transaction, pins
 its main snapshot, and copies at most sixteen pages per explicit step. The borrow
@@ -75,6 +76,24 @@ epoch, writer or restore approval. A failed check stays refused after repair.
 No offsite upload or COMPLETE publication is performed by these components.
 
 ## Genuine-driver obligations and qualification
+
+The closed source route retains the actual Controller/App keeper, counter,
+OLD observation, request and shared operation exclusion. Its fixed SQLite
+consumer returns a captured source only after the actual read transaction and
+source Connection close and every independent close/native/read/metadata post.
+Before archive work consumes that captured content, a dedicated authenticated
+`BackupSourceClosed` packet can report reader-close progress on the same retained
+Source exchange and originals. It is not source-action retirement or disposal.
+
+The ordinary storage signer rejects that body. Its fixed signer requires a short
+borrow of the actual captured content and persistent state born only after all
+close posts. It checks the same enrolled owner, complete frozen local statement
+(including its original) and exact exchange, and spends the opportunity before
+fallible validation. Reborrowing cannot reset it. Both endpoints retain and
+independently post their actual parents on error or unwind. The dedicated
+transcript cannot become ordinary Known/ACK/restore completion or a new Current.
+The App still refuses at the disposal supplier with the denial installed. There
+is no hold release, successful source retirement, Known or upload route.
 
 The future driver must retain its genuine original, parent, physical cohort,
 counter and App exclusion around constructors, every explicit copy/encoding

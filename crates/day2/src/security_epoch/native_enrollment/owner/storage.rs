@@ -14,17 +14,67 @@ use crate::security_epoch::native_enrollment::{runtime, storage_peer_wire::Origi
 use anyhow::{Result, ensure};
 use day2_capabilities::Digest;
 
-// Ordinary storage signing cannot fabricate a restore continuation from
-// public comparison DATA. Restore messages require the retained rendezvous.
+// Ordinary storage signing cannot fabricate restore/source-close progress
+// from public comparison DATA. Each requires its actual closed supplier.
 fn require_ordinary_storage_body(body: &Body) -> Result<()> {
     ensure!(
-        !matches!(body, Body::Restore { .. }),
+        !matches!(body, Body::Restore { .. } | Body::BackupSourceClosed { .. }),
         "restore_peer_requires_owning_supplier"
     );
     Ok(())
 }
 
 impl EnrolledStorageStage<'_, '_> {
+    /// Fixed source-close body only, from the actual captured-source short
+    /// loan. No caller-built Body or general key operation is accepted.
+    pub(in crate::security_epoch::native_enrollment) fn sign_backup_source_closed(
+        &mut self,
+        closing: &mut crate::security_epoch::native_backup::SourceCloseSigningLoan<'_>,
+        exchange: &Digest,
+    ) -> Result<Message> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            closing.begin_signing()?;
+            self.stage.require_current_role()?;
+            ensure!(
+                self.stage.owner.role == NativeRole::EpochController,
+                "backup_source_close_controller_required"
+            );
+            let sender = self.storage_statement_data()?.digest()?;
+            closing.check(self.stage, &sender, exchange)?;
+            let body = Body::BackupSourceClosed {
+                exchange: exchange.clone(),
+            };
+            self.stage.check()?;
+            let signature = self
+                .stage
+                .owner
+                .key
+                .sign("initial-storage-message", &(&sender, &body))?;
+            self.stage.check()?;
+            Ok(Message {
+                sender,
+                body,
+                signature,
+            })
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let sender = self.storage_statement_data()?.digest()?;
+            closing.check(self.stage, &sender, exchange)
+        }));
+        if !matches!(&requested, Ok(Ok(_))) || !matches!(&post, Ok(Ok(()))) {
+            closing.refuse();
+            self.stage.refuse_serving();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(message)) => match post {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result.map(|()| message),
+            },
+        }
+    }
+
     /// Fixed public key-lineage producer on the SAME actual Controller stage
     /// and accepted Job/original. No key, stage, callback or generic signer is
     /// lent. Its output remains DATA, not Job recipient/source permission.
@@ -587,6 +637,12 @@ mod restore_signer_exclusion_tests {
             },
         };
         assert!(require_ordinary_storage_body(&restore).is_err());
+        assert!(
+            require_ordinary_storage_body(&Body::BackupSourceClosed {
+                exchange: digest.clone()
+            })
+            .is_err()
+        );
         for body in [
             Body::Complete {
                 exchange: digest.clone(),

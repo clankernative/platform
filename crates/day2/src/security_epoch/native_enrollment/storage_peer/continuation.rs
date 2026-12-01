@@ -277,6 +277,27 @@ enum PeerPhaseOwner<'peer> {
 }
 
 impl CurrentStoragePeerPhase<'_> {
+    pub(in crate::security_epoch) fn bind_backup_source_close_signer(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        signing: &mut crate::security_epoch::native_backup::SourceCloseSigningState,
+    ) -> Result<()> {
+        let result = (|| {
+            self.check(stage)?;
+            ensure!(
+                self.completion == Completion::Waiting
+                    && self.local.stage.data.role == NativeRole::EpochController
+                    && self.exchange.request.purpose() == StoragePeerPurpose::ScheduledBackupSource,
+                "backup_source_close_binding_required"
+            );
+            signing.bind_actual(stage, self.local.digest()?, self.exchange.digest()?)
+        })();
+        if result.is_err() {
+            self.refuse();
+        }
+        result
+    }
+
     /// Fixed Controller-only DATA selection. The complete actual phase keeps
     /// its historical tail; no borrowed initial/App owner can supply this.
     pub(in crate::security_epoch::native_enrollment) fn checked_restored_controller_reader(
@@ -1883,10 +1904,88 @@ enum Completion {
     ControllerFenceConfirmed,
     AppStoppedTerminal,
     ControllerStoppedTerminal,
+    ControllerSourceClosed,
+    AppSourceClosed,
     Refused,
 }
 
 impl CurrentStoragePeerPhase<'_> {
+    /// Dedicated source-close progress only. Neither terminal state can enter
+    /// ordinary completion or release the App hold. Spend before any fallible
+    /// native/sign/receive/send operation; uncertainty is permanent refusal.
+    fn backup_source_close_packet(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        role: NativeRole,
+        closing: Option<&mut crate::security_epoch::native_backup::SourceCloseSigningLoan<'_>>,
+    ) -> Result<()> {
+        let result = (|| {
+            ensure!(
+                self.completion == Completion::Waiting
+                    && self.local.stage.data.role == role
+                    && matches!(role, NativeRole::EpochController | NativeRole::AppHost)
+                    && closing.is_some() == (role == NativeRole::EpochController)
+                    && self.exchange.request.purpose() == StoragePeerPurpose::ScheduledBackupSource,
+                "backup_source_close_order_role_or_purpose"
+            );
+            self.completion = Completion::Refused;
+            self.check(stage)?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = closing;
+                anyhow::bail!("storage_peer_platform_unsupported");
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let exchange = self.exchange.digest()?;
+                if role == NativeRole::EpochController {
+                    let closing = closing
+                        .ok_or_else(|| anyhow::anyhow!("backup_source_close_supplier_missing"))?;
+                    let message = stage
+                        .storage()?
+                        .sign_backup_source_closed(closing, &exchange)?;
+                    self.owner
+                        .channel
+                        .send_storage(&message, stage, &mut self.acquisition)?;
+                } else {
+                    let (message, process) = self
+                        .owner
+                        .channel
+                        .receive_storage(stage, &mut self.acquisition)?;
+                    self.peer
+                        .accept_message(&message, process, stage, &mut self.acquisition)?;
+                    message.body.require_backup_source_closed(&self.exchange)?;
+                }
+                self.check(stage)?;
+                self.completion = if role == NativeRole::EpochController {
+                    Completion::ControllerSourceClosed
+                } else {
+                    Completion::AppSourceClosed
+                };
+                Ok(())
+            }
+        })();
+        if result.is_err() {
+            self.refuse();
+        }
+        result
+    }
+
+    pub(in crate::security_epoch) fn announce_backup_source_closed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        closing: &mut crate::security_epoch::native_backup::SourceCloseSigningLoan<'_>,
+    ) -> Result<()> {
+        self.backup_source_close_packet(stage, NativeRole::EpochController, Some(closing))
+    }
+
+    pub(in crate::security_epoch) fn await_backup_source_closed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        self.backup_source_close_packet(stage, NativeRole::AppHost, None)
+    }
+
     pub(in crate::security_epoch) fn freeze_restore_issuer(
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
@@ -2404,7 +2503,9 @@ impl CurrentStoragePeerPhase<'_> {
     ) -> Result<()> {
         let result = (|| {
             ensure!(
-                self.completion == expected && self.local.stage.data.role == role,
+                self.completion == expected
+                    && self.local.stage.data.role == role
+                    && self.exchange.request.purpose() != StoragePeerPurpose::ScheduledBackupSource,
                 "storage_peer_completion_order_or_role"
             );
             self.completion = Completion::Refused;
