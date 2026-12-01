@@ -474,8 +474,10 @@ that cannot read the create's answer lists again before it answers.
   attempt lists first and answers `AlreadyShared` if the first one landed.
   It admits nothing after an unknown outcome.
 - **After an unknown outcome.** The held reservation blocks every later
-  action on its budget until an installation administrator reconciles it, as
-  a Linear write's does under a one-slot budget
+  action on its budget until it is reconciled, as a Linear write's does under
+  a one-slot budget. Locally, an installation administrator reconciles it; on
+  GKE, an instance operator or an administrator of the app's policy does,
+  through `day2 platform maintain reconcile-usage` (below)
   ([LINEAR-SIMULATION.md](LINEAR-SIMULATION.md)):
 
   ```text
@@ -494,9 +496,13 @@ that cannot read the create's answer lists again before it answers.
   `reconcile` holds:
 
   - `reservation`: the share's attempt, `<effect>_attempt_<n>`, held unknown;
-    `ledger_id`: the ledger that holds it. Both are in the app's store only; a
-    reservation that is not an unsettled unknown one there is refused and
-    nothing changes.
+    `ledger_id`: the ledger that holds it. Both are in the app's store only.
+    On GKE, read them from a `day2 platform maintain backup` copy (or the
+    latest offsite backup) opened read-only: the reservation is an `id` in
+    `day2_budget_unknown` with no row in `day2_budget_settlements`, and its
+    row in `day2_budget_reservations` carries its `ledger_id`, which must be
+    `day2_budget_meta`'s, and its quote (`request`). A reservation that is not
+    an unsettled unknown one there is refused and nothing changes.
   - `actual`: `concurrency` 0, since the attempt returned and nothing is in
     flight. The meter's calls and bytes are not kept for an unknown outcome,
     but the attempt never spends more than its reserved envelope: nothing is
