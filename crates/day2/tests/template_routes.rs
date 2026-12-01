@@ -36,7 +36,7 @@ impl Templates {
         })
     }
 
-    fn admit(&self) -> Result<bool> {
+    fn admit(&self) -> Result<()> {
         web_templates::validate_routed_page(
             &self.artifact,
             &self.catalog,
@@ -45,6 +45,7 @@ impl Templates {
             &assets::Catalog::new(),
             &self.routes,
         )
+        .map(|_| ())
     }
 
     fn render(&self, value: Value) -> Result<String> {

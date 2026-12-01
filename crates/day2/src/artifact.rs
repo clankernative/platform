@@ -1,6 +1,6 @@
 pub const CURRENT_FORMAT: u32 = 15;
 
-use crate::{digest, schema::Schema};
+use crate::{digest, schema::Schema, web_templates::StartupShell};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -352,6 +352,17 @@ pub struct Artifact {
 }
 
 impl Artifact {
+    pub(crate) fn web_script(&self) -> Option<&str> {
+        match &self.app_contract {
+            Some(definition) => (!definition.presentation.script.is_empty())
+                .then_some(definition.presentation.script.as_str()),
+            None => self
+                .web_resources
+                .contains_key("app.js")
+                .then_some("app.js"),
+        }
+    }
+
     pub fn internal_command(&self, name: &str) -> bool {
         self.app_contract
             .as_ref()
@@ -419,7 +430,7 @@ pub struct LoadedArtifact {
     contract: Artifact,
     executable: Arc<Mutex<Option<PrivateWorker>>>,
     retained: Option<Arc<tempfile::TempDir>>,
-    startup_shells: BTreeSet<String>,
+    startup_shells: BTreeMap<String, StartupShell>,
 }
 
 /// The admitted worker bytes, the private copy executed from them, and the
@@ -609,7 +620,7 @@ impl LoadedArtifact {
             contract,
             executable: Arc::default(),
             retained: None,
-            startup_shells: BTreeSet::new(),
+            startup_shells: BTreeMap::new(),
         }
     }
 }
@@ -956,7 +967,7 @@ impl LoadedArtifact {
         crate::redirects::Catalog::from_artifact(&contract)?;
         ensure!(contract.pages.len() <= 32, "page count budget");
         let mut pages = BTreeSet::new();
-        let mut startup_shells = BTreeSet::new();
+        let mut startup_shells = BTreeMap::new();
         for page in &contract.pages {
             page.validate_live()?;
             day2_contracts::names::identifier(&page.name)?;
@@ -1052,14 +1063,18 @@ impl LoadedArtifact {
                     )?;
                     startup
                 };
-                if startup {
+                if let Some(mode) = startup {
                     ensure!(
                         !page.live
                             && page.preparation.is_empty()
                             && contract.schema.inputs[&query.input_type].fields.is_empty(),
                         "startup shell requires an input-free page without preparation or live updates"
                     );
-                    startup_shells.insert(page.name.clone());
+                    ensure!(
+                        mode != StartupShell::RenderBlocking || contract.web_script().is_some(),
+                        "render-blocking startup shell requires an app script"
+                    );
+                    startup_shells.insert(page.name.clone(), mode);
                 }
                 if page.live {
                     crate::web_templates::validate_live_page(
@@ -1282,7 +1297,11 @@ impl LoadedArtifact {
     }
 
     pub fn is_startup_shell(&self, name: &str) -> bool {
-        self.startup_shells.contains(name)
+        self.startup_shells.contains_key(name)
+    }
+
+    pub(crate) fn blocks_render_on_app_script(&self, name: &str) -> bool {
+        self.startup_shells.get(name) == Some(&StartupShell::RenderBlocking)
     }
     pub(crate) fn route(&self, name: &str) -> Result<&Operation> {
         match name.strip_prefix("$page.") {
@@ -3163,7 +3182,7 @@ mod output_contract_tests {
         Ok(LoadedArtifact {
             id: "fixture".into(),
             directory: PathBuf::new(),
-            startup_shells: BTreeSet::new(),
+            startup_shells: BTreeMap::new(),
             executable: Arc::default(),
             retained: None,
             contract: serde_json::from_value(json!({

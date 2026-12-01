@@ -1051,13 +1051,19 @@ fn analyze_with_presentations<'a>(
     ))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartupShell {
+    Cached,
+    RenderBlocking,
+}
+
 pub fn validate_page(
     directory: &Path,
     catalog: &Catalog,
     path: &str,
     context: &Type,
     assets: &assets::Catalog,
-) -> Result<bool> {
+) -> Result<Option<StartupShell>> {
     let sources = sources(directory, catalog)?;
     let (_, variants) = analyze_with_presentations(
         &sources,
@@ -1077,7 +1083,7 @@ pub fn validate_routed_page(
     context: &Type,
     assets: &assets::Catalog,
     routes: &crate::routing::Catalog,
-) -> Result<bool> {
+) -> Result<Option<StartupShell>> {
     let sources = sources(directory, catalog)?;
     let (_, variants) = analyze_with_presentations(
         &sources,
@@ -1099,15 +1105,15 @@ fn validate_startup_shell(
     assets: &assets::Catalog,
     routes: Option<&crate::routing::Catalog>,
     variants: &[String],
-) -> Result<bool> {
-    let marker = Selector::parse("[data-ui-startup-cache]").unwrap();
+) -> Result<Option<StartupShell>> {
+    let marker = Selector::parse("[data-ui-startup-cache], [data-ui-startup-render]").unwrap();
     if !variants.iter().any(|markup| {
         Html::parse_fragment(markup)
             .select(&marker)
             .next()
             .is_some()
     }) {
-        return Ok(false);
+        return Ok(None);
     }
     let context = Type::Record(BTreeMap::from([(
         "company".into(),
@@ -1118,6 +1124,7 @@ fn validate_startup_shell(
             .context("startup shell must use only public branding, assets and routes")?;
     let forbidden =
         Selector::parse("form, [data-live], [data-query], [data-ui-presentation]").unwrap();
+    let mut mode = None;
     for markup in &anonymous {
         let html = Html::parse_fragment(markup);
         let markers = html.select(&marker).collect::<Vec<_>>();
@@ -1130,8 +1137,18 @@ fn validate_startup_shell(
             html.select(&forbidden).next().is_none(),
             "startup shell cannot contain forms, live queries or presentations"
         );
+        let branch = match markers[0].value().attr("data-ui-startup-render") {
+            None => StartupShell::Cached,
+            Some("app") => StartupShell::RenderBlocking,
+            Some(_) => bail!("startup shell render mode must be the literal app"),
+        };
+        ensure!(
+            mode.replace(branch)
+                .is_none_or(|previous| previous == branch),
+            "startup shell render mode must be the same in every branch"
+        );
     }
-    Ok(true)
+    Ok(mode)
 }
 
 /// Live regions keep the same targets in every admitted template branch. Their
@@ -1720,6 +1737,12 @@ fn validate_attribute(
     );
     if attr == "data-ui-image-policy" {
         ensure!(value == "https", "ui_image_policy_invalid");
+    }
+    if attr == "data-ui-startup-render" {
+        ensure!(
+            !interpolated && value == "app",
+            "startup shell render mode must be the literal app"
+        );
     }
     ensure!(
         !attr.starts_with("on")
@@ -2671,7 +2694,7 @@ pub(crate) fn validate_fragments(html: &Html) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn startup(source: &str, included: &str) -> Result<bool> {
+    fn startup(source: &str, included: &str) -> Result<Option<StartupShell>> {
         let sources = BTreeMap::from([
             ("pages/shell.html".into(), source.into()),
             ("components/child.html".into(), included.into()),
@@ -2692,8 +2715,11 @@ mod tests {
     #[test]
     fn startup_shells_are_anonymous_across_the_entire_template_graph() -> Result<()> {
         let shell = r#"<section data-ui-startup-cache="anonymous">{{ company.name }}{% include "components/child.html" %}</section>"#;
-        assert!(startup(shell, "<p>Public shell</p>")?);
-        assert!(!startup("<p>{{ private }}</p>", "")?);
+        assert_eq!(
+            startup(shell, "<p>Public shell</p>")?,
+            Some(StartupShell::Cached)
+        );
+        assert_eq!(startup("<p>{{ private }}</p>", "")?, None);
         for (source, included) in [
             (shell, "<p>{{ private }}</p>"),
             (shell, "{% if ready %}<p>Private branch</p>{% endif %}"),
@@ -2720,6 +2746,23 @@ mod tests {
                 startup(source, included).is_err(),
                 "must reject {source}: {included}"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn startup_render_blocking_is_a_literal_choice_on_the_anonymous_shell() -> Result<()> {
+        let shell =
+            r#"<p data-ui-startup-cache="anonymous" data-ui-startup-render="app">Welcome</p>"#;
+        assert_eq!(startup(shell, "")?, Some(StartupShell::RenderBlocking));
+        for source in [
+            r#"<p data-ui-startup-render="app">Welcome</p>"#,
+            r#"<p data-ui-startup-cache="anonymous" data-ui-startup-render="other">Welcome</p>"#,
+            r#"<p data-ui-startup-cache="anonymous" data-ui-startup-render="{{ company.name }}">Welcome</p>"#,
+            r#"<p data-ui-startup-cache="anonymous"><span data-ui-startup-render="app">Welcome</span></p>"#,
+            r#"{% if company.name %}<p data-ui-startup-cache="anonymous" data-ui-startup-render="app"></p>{% else %}<p data-ui-startup-cache="anonymous"></p>{% endif %}"#,
+        ] {
+            assert!(startup(source, "").is_err(), "must reject {source}");
         }
         Ok(())
     }

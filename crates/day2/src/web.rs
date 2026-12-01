@@ -2330,6 +2330,7 @@ impl Host {
     ) -> Result<Response> {
         let title = &self.runtime.artifact().page(name)?.title;
         let startup = self.runtime.artifact().is_startup_shell(name);
+        let block_on_app = self.runtime.artifact().blocks_render_on_app_script(name);
         if self.runtime.artifact().contract().format < 5 {
             return Ok(html_response(
                 status,
@@ -2385,7 +2386,9 @@ impl Host {
             script type="module" src=(crate::web_assets::platform_url("/assets/platform/datastar-1.0.1.js")?) {}
             script type="module" src=(crate::web_assets::platform_url("/assets/platform/forms.js")?) {}
             script type="module" src=(crate::web_assets::platform_url("/assets/platform/reactive-queries.js")?) {}
-            @if let Some(script) = script { script type="module" src=(script) {} }
+            @if let Some(script) = script {
+                script type="module" src=(script) blocking=[block_on_app.then_some("render")] {}
+            }
             @if let Some(script) = component_script { script type="module" src=(script) {} }
         };
         let body = html! { body { (live) (content) } };

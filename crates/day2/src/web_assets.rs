@@ -145,17 +145,11 @@ impl Appearance {
             .transpose()
     }
     pub fn script_url(&self, runtime: &Runtime) -> Result<Option<String>> {
-        if let Some(definition) = &runtime.artifact().contract().app_contract {
-            return (!definition.presentation.script.is_empty())
-                .then(|| self.resource_url(runtime, &definition.presentation.script))
-                .transpose();
-        }
         runtime
             .artifact()
             .contract()
-            .web_resources
-            .contains_key("app.js")
-            .then(|| self.resource_url(runtime, "app.js"))
+            .web_script()
+            .map(|script| self.resource_url(runtime, script))
             .transpose()
     }
     /// Only a digest-checked package adapter can select automatic UI entries.
