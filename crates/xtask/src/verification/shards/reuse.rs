@@ -35,6 +35,7 @@ const REQUIRED: &[&str] = &[
     "infrastructure (security-epoch-controller)",
     "infrastructure (day2-app)",
     "infrastructure (qualification-runner)",
+    "infrastructure (native-backup-scheduler-guard)",
 ];
 
 #[derive(Deserialize, Serialize)]
@@ -737,6 +738,40 @@ mod tests {
         let mut incomplete = metadata(&current);
         incomplete.jobs["jobs"].as_array_mut().unwrap().pop();
         assert!(admit_candidate(&incomplete, &current, "tree").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn queue_reuse_requires_the_closed_native_backup_guard_job_and_check() -> Result<()> {
+        const GUARD: &str = "infrastructure (native-backup-scheduler-guard)";
+        let current = sample_identity();
+        let candidate = metadata(&current);
+        admit_candidate(&candidate, &current, "tree")?;
+        let job = candidate.jobs["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|job| job["name"] == GUARD)
+            .expect("native backup guard must be a required queue job");
+        let check = candidate.checks["check_runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|check| check["name"] == GUARD)
+            .expect("native backup guard must have its own pinned check");
+        for (pointer, value) in [
+            (format!("/jobs/jobs/{job}/name"), json!("unrelated")),
+            (format!("/jobs/jobs/{job}/conclusion"), json!("failure")),
+            (
+                format!("/checks/check_runs/{check}/name"),
+                json!("unrelated"),
+            ),
+            (format!("/checks/check_runs/{check}/app/id"), json!(1)),
+        ] {
+            let mut changed = serde_json::to_value(&candidate)?;
+            *changed.pointer_mut(&pointer).unwrap() = value;
+            assert!(admit_candidate(&serde_json::from_value(changed)?, &current, "tree").is_err());
+        }
         Ok(())
     }
 
