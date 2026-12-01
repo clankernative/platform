@@ -1728,4 +1728,194 @@ mod pacing_tests {
         assert_eq!(queue.interruptions("shares-00")?, 1);
         Ok(())
     }
+
+    /// The real execution path, on the admitted Reports artifact: the notify
+    /// command's first capability read is refused by a serial budget that an
+    /// unknown outcome holds.
+    #[test]
+    fn a_reports_refusal_waits_through_real_execution_and_is_audited_once() -> Result<()> {
+        let Some(artifact) =
+            std::env::var_os("DAY2_TEST_REPORTS_ARTIFACT").map(std::path::PathBuf::from)
+        else {
+            eprintln!(
+                "skipping the real Reports budget wait; set DAY2_TEST_REPORTS_ARTIFACT to an admitted Reports artifact directory"
+            );
+            return Ok(());
+        };
+        let directory = tempfile::tempdir()?;
+        let policy_json: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/authority-policies/reports.json"
+        ))?;
+        let policy: Policy = serde_json::from_value(policy_json.clone())?;
+        let (mut resources, resource_policies) = crate::development::local_resource_fixture(
+            "reports",
+            &policy,
+            Some(day2_capabilities::resources::TopicScope::Any),
+            None,
+        )?;
+        let notify_serial = BudgetDefinition {
+            scope: BudgetScope::App,
+            ..serial()
+        };
+        let notify = resource_policies
+            .iter()
+            .find(|attachment| attachment.operation == "reports.notify")
+            .context("notify binding")?;
+        for slot in resources
+            .policies
+            .get_mut(&notify.policy.id)
+            .context("notify policy")?
+            .slots
+            .values_mut()
+        {
+            slot.budgets.push(day2_capabilities::resources::VersionRef {
+                id: "notify-serial".into(),
+                revision: 1,
+            });
+        }
+        resources
+            .budgets
+            .insert("notify-serial".into(), notify_serial.clone());
+        let instance = directory.path().join("instance.json");
+        std::fs::write(
+            &instance,
+            serde_json::to_vec(&json!({"installation":"pacingco","environment":"test",
+                "resources":resources,"apps":{"reports":{"artifact":artifact,"readers":["viewer"],
+                "writers":["alice","bob","admin"],"authority":policy_json,
+                "resource_policies":resource_policies}}}))?,
+        )?;
+        let clock = Arc::new(VirtualClock(Mutex::new((
+            Duration::from_secs(1_000_000),
+            Duration::ZERO,
+        ))));
+        let runtime = Runtime::load(&instance, "reports")?.with_inputs(Inputs {
+            clock: clock.clone(),
+            ..Inputs::default()
+        });
+        runtime.initialize()?;
+        let advance = |seconds| clock.0.lock().unwrap().0 += Duration::from_secs(seconds);
+        // The same App-scoped account the notify's reservations charge.
+        let mut holding = request(
+            "notify-serial",
+            notify_serial,
+            1,
+            "notify-held",
+            "notify-held",
+            runtime.host().now_ms()? / 1000,
+        );
+        holding.context.app = runtime.app().into();
+        let mut db = store::open(runtime.db())?;
+        let tx = write(&mut db)?;
+        let held = budget::reserve_in(&tx, &holding)?;
+        budget::settle_in(&tx, &held, &Settlement::Unknown)?;
+        tx.commit()?;
+        let submit = |id: &str| {
+            runtime.invoke(
+                "reports.submit",
+                "alice",
+                id,
+                &json!({"title":"Quarterly report","text":"first line\nsecond line"}),
+                100,
+                store::Fault::None,
+            )
+        };
+        let notifies = |db: &Connection| -> Result<Vec<(String, String)>> {
+            Ok(db
+                .prepare("SELECT id,status FROM day2_invocations WHERE operation='reports.notify' ORDER BY rowid")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        // Interrupted attempts only: a successful one is audited too.
+        let audits = |db: &Connection, id: &str| -> Result<i64> {
+            Ok(db.query_row(
+                "SELECT count(*) FROM day2_audit_events
+                 WHERE kind='execution_attempt' AND outcome='interrupted' AND identity=?1",
+                [id],
+                |row| row.get(0),
+            )?)
+        };
+        for id in ["first", "second"] {
+            submit(id)?;
+        }
+        let mut pacing = Pacing::default();
+        let drained = drain_paced(&runtime, 8, &mut pacing)?;
+        assert!(drained.failure.is_none());
+        // The analyses ran; each notify's refusal came back through the real
+        // execution chain with its reservation, and started one wait.
+        assert_eq!(
+            drained
+                .completed
+                .iter()
+                .filter(|done| done.operation == "reports.analyze")
+                .count(),
+            2
+        );
+        assert_eq!(drained.started.len(), 2);
+        for wait in &drained.started {
+            let refused = budget::refused(&wait.error).context("refusal lost")?;
+            assert!(matches!(refused.wait, budget::Wait::Account(_)));
+            assert!(
+                wait.error
+                    .chain()
+                    .any(|cause| cause.to_string() == "budget_exhausted:notify-serial:concurrency")
+            );
+        }
+        let waiting = notifies(&db)?;
+        assert_eq!(waiting.len(), 2);
+        for (id, status) in &waiting {
+            assert_eq!(status, "pending");
+            assert!(!crate::authority_state::is_blocked(&db, id)?);
+            assert_eq!(audits(&db, id)?, 1);
+        }
+        // A probe refused again is not audited again.
+        advance(1);
+        assert!(drain_paced(&runtime, 8, &mut pacing)?.started.is_empty());
+        for (id, _) in &waiting {
+            assert_eq!(audits(&db, id)?, 1);
+        }
+        // Other work runs while they wait.
+        submit("third")?;
+        let drained = drain_paced(&runtime, 8, &mut pacing)?;
+        assert!(
+            drained
+                .completed
+                .iter()
+                .any(|done| done.operation == "reports.analyze")
+        );
+        assert_eq!(drained.started.len(), 1);
+        // Reconciling the unknown outcome frees the slot; the next probe is
+        // admitted, and every waiting notify runs to completion.
+        let tx = write(&mut db)?;
+        budget::reconcile_usage_in(
+            &tx,
+            &crate::authority_state::LocalOperator::assert_local("operator")?,
+            &budget::UsageReconciliation {
+                id: "reconcile-notify".into(),
+                ledger_id: held.ledger_id.clone(),
+                reservation: held.id.clone(),
+                actual: Consumption {
+                    calls: 1,
+                    bytes: 1,
+                    ..Consumption::default()
+                },
+                reason: "The provider recorded no delivery".into(),
+                proof: "notification-mailbox-empty".into(),
+            },
+        )?;
+        tx.commit()?;
+        for _ in 0..8 {
+            advance(60);
+            drain_paced(&runtime, 8, &mut pacing)?;
+            if notifies(&db)?.iter().all(|(_, status)| status != "pending") {
+                break;
+            }
+        }
+        let finished = notifies(&db)?;
+        assert_eq!(finished.len(), 3);
+        for (id, status) in &finished {
+            assert_eq!(status, "success", "{id}");
+            assert_eq!(audits(&db, id)?, 1);
+        }
+        Ok(())
+    }
 }
