@@ -724,10 +724,15 @@ mod tests {
         let Some((_, tail)) = body.split_once("})();") else {
             return false;
         };
-        let Some((gap, _)) = tail.split_once("let post = self.lease.check(&self.state, &self.app);") else {
+        let Some((gap, _)) =
+            tail.split_once("let post = self.lease.check(&self.state, &self.app);")
+        else {
             return false;
         };
-        if !gap.lines().all(|line| line.trim().is_empty() || line.trim().starts_with("//")) {
+        if !gap
+            .lines()
+            .all(|line| line.trim().is_empty() || line.trim().starts_with("//"))
+        {
             return false;
         }
         // The sole early return is inside the already evaluated result closure.
