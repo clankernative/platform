@@ -6,7 +6,7 @@ const PREFIX: &str = "day2-backup: ";
 const MAX_RECORD_BYTES: usize = 128;
 
 const fn bounded(record: &'static str) -> &'static str {
-    assert!(PREFIX.len() + record.len() + 1 <= MAX_RECORD_BYTES);
+    assert!(PREFIX.len() + record.len() < MAX_RECORD_BYTES);
     record
 }
 
