@@ -262,6 +262,22 @@ impl AppBackupExclusion<'_> {
 
     pub(crate) fn refuse(&mut self) {
         self.record.refused.set(true);
+        // A detached record can no longer deny registered issuance. Preserve
+        // older-ticket completion while this EXACT denial remains installed;
+        // otherwise poison the actual retained ledger, even on borrow conflict.
+        // No registry lookup, allocation or fallible recovery is required.
+        let installed = self
+            .rights
+            .ledger
+            .backup_exclusion
+            .try_borrow()
+            .is_ok_and(|slot| {
+                slot.as_ref()
+                    .is_some_and(|record| Rc::ptr_eq(record, &self.record))
+            });
+        if !installed {
+            self.rights.ledger.closed.set(true);
+        }
     }
 }
 
@@ -1031,6 +1047,92 @@ mod tests {
         assert!(actual.register(&ResponseIdentity::new()).is_err());
         assert!(record_unfenced(&scope).is_err());
         assert!(actual.borrow_backup_exclusion(&scope).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn backup_exclusion_detached_replaced_or_borrowed_slot_poison_actual_issuance_without_erasing_debt()
+    -> Result<()> {
+        for cut in 0..3 {
+            let scope = stop_scope(&format!("backup-detached-{cut}"));
+            let other_scope = stop_scope(&format!("backup-unaffected-{cut}"));
+            let mut actual = ResponseRights::new();
+            actual.install_issuance(&scope)?;
+            let other = ResponseRights::new();
+            other.install_issuance(&other_scope)?;
+            let ledger = actual.ledger.clone();
+            let mut hold = actual.borrow_backup_exclusion(&scope)?;
+            // These mutations model the later disposal boundary's fault cuts
+            // only. Production still exposes no hold-removal constructor/API.
+            ledger.unfenced_authority.set(true);
+            ledger.issuance_sealed.set(true);
+            ledger.records.borrow_mut().push(Rc::new(Record {
+                response: ResponseIdentity::new(),
+                state: Cell::new(State::Unknown),
+            }));
+            let slot = if cut == 2 {
+                Some(ledger.backup_exclusion.borrow_mut())
+            } else {
+                None
+            };
+            if cut == 0 {
+                ledger.backup_exclusion.borrow_mut().take();
+            }
+            if cut == 1 {
+                *ledger.backup_exclusion.borrow_mut() = Some(Rc::new(BackupExclusionRecord {
+                    refused: Cell::new(false),
+                }));
+            }
+            hold.refuse();
+            assert!(ledger.closed.get());
+            assert!(hold.record.refused.get());
+            drop(slot);
+            // Remove independent deny flags to prove ACTUAL closed poison is
+            // sufficient; the actual production path never clears these.
+            ledger.unfenced_authority.set(false);
+            ledger.issuance_sealed.set(false);
+            ledger.backup_exclusion.borrow_mut().take();
+            assert!(hold.rights.register(&ResponseIdentity::new()).is_err());
+            assert!(record_unfenced(&scope).is_err());
+            assert!(mark_unfenced(&ledger).is_err());
+            assert!(states(hold.rights) == [State::Unknown]);
+            assert!(!other.ledger.closed.get());
+            assert!(other.register(&ResponseIdentity::new()).is_ok());
+            record_unfenced(&other_scope)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn backup_exclusion_removed_then_abandoned_or_panicked_never_reopens_the_actual_ledger()
+    -> Result<()> {
+        for panic in [false, true] {
+            let scope = stop_scope(if panic {
+                "backup-removed-panic"
+            } else {
+                "backup-removed-drop"
+            });
+            let mut actual = ResponseRights::new();
+            actual.install_issuance(&scope)?;
+            let ledger = actual.ledger.clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _hold = actual.borrow_backup_exclusion(&scope)?;
+                ledger.backup_exclusion.borrow_mut().take();
+                if panic {
+                    std::panic::panic_any(7_u8);
+                }
+                Ok::<_, anyhow::Error>(())
+            }));
+            assert_eq!(result.is_err(), panic);
+            if let Ok(result) = result {
+                result?;
+            }
+            assert!(ledger.closed.get());
+            assert!(ledger.backup_exclusion.borrow().is_none());
+            assert!(actual.register(&ResponseIdentity::new()).is_err());
+            assert!(record_unfenced(&scope).is_err());
+            assert!(actual.borrow_backup_exclusion(&scope).is_err());
+        }
         Ok(())
     }
 

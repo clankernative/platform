@@ -188,7 +188,7 @@
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
       "scope": "const",
-      "fingerprint": "sha256:893c53348f0e524c2b1c484fc4289182b2cc43cf07672f3819c7c0e9f0e43be8",
+      "fingerprint": "sha256:98f0888c9dfd637a9ff3397d608d8bc36653169d6c52160c9647cfa845711ab5",
       "registration": null
     },
     {
@@ -12163,43 +12163,44 @@
         }
       ],
       "methods": [
-        "fn require_role_data (& mut self , scope : & AuthorityScope , role : NativeRole) -> Result < () >",
-        "fn require_selection_data (& mut self , policy : & day2_capabilities :: security_epoch :: bootstrap :: InitialBootstrapPolicy , store : & day2_capabilities :: security_epoch :: EpochStore , role : NativeRole) -> Result < () >",
-        "pub (crate) fn capture_same_owner (& mut self) -> Result < SameEnrolledOwner >",
-        "pub (crate) fn check (& mut self) -> Result < () >",
-        "pub (crate) fn check_for (& mut self , scope : & AuthorityScope , role : NativeRole) -> Result < () >",
-        "pub (crate) fn check_selection (& mut self , policy : & day2_capabilities :: security_epoch :: bootstrap :: InitialBootstrapPolicy , store : & day2_capabilities :: security_epoch :: EpochStore , role : NativeRole) -> Result < () >",
-        "pub (crate) fn narrow_io_acquisition (& mut self , max_lease_seconds : u32) -> Result < NativeAcquisition >",
-        "pub (crate) fn require_current_role (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn admit_peer_connection (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn begin_protected_restore_attempt (& mut self , expected : NativeRole) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn begin_serving_attempt (& mut self , role : NativeRole) -> Result < () >",
+        "pub (crate) fn capture_same_owner (& mut self) -> Result < SameEnrolledOwner >",
+        "pub (crate) fn check (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn check_admitted_serving_statement (& mut self , statement : & Statement , admitted : & Statement , acquisition : & mut NativeAcquisition) -> Result < () >",
+        "pub (in crate :: security_epoch) fn check_current_selection (& mut self , policy : & day2_capabilities :: security_epoch :: bootstrap :: InitialBootstrapPolicy , store : & day2_capabilities :: security_epoch :: EpochStore , role : NativeRole) -> Result < () >",
+        "pub (crate) fn check_for (& mut self , scope : & AuthorityScope , role : NativeRole) -> Result < () >",
+        "pub (crate) fn check_selection (& mut self , policy : & day2_capabilities :: security_epoch :: bootstrap :: InitialBootstrapPolicy , store : & day2_capabilities :: security_epoch :: EpochStore , role : NativeRole) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn check_serving_acquisition (& mut self , acquisition : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn check_serving_controller_statement (& mut self , statement : & Statement , pid : u32 , acquisition : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn check_serving_shell_statement (& mut self , statement : & Statement , observed : & ProcessData , acquisition : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn check_serving_statement (& mut self , statement : & Statement , kernel_process : u32 , observed : Option < & ProcessData > , acquisition : & mut NativeAcquisition) -> Result < () >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn protected_restore_statement (& mut self) -> Result < Statement >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn require_protected_restore_role (& mut self , expected : NativeRole) -> Result < () >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn require_scheduled_backup_pending_data (& mut self , pending : & super :: ScheduledBackupPendingData , envelope : [u8 ; day2_completion_page :: FRAME_BYTES]) -> Result < () >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn serving_peer_code (& mut self) -> Result < Digest >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn serving_peer_role (& mut self) -> Result < NativeRole >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn serving_role (& mut self) -> Result < NativeRole >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn serving_statement (& mut self) -> Result < Statement >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn sign_protected_restore_message (& mut self , message : & ProtectedRestoreMessage < '_ >) -> Result < String >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn sign_serving_message (& mut self , body : Body) -> Result < Message >",
-        "pub (in crate :: security_epoch) fn check_current_selection (& mut self , policy : & day2_capabilities :: security_epoch :: bootstrap :: InitialBootstrapPolicy , store : & day2_capabilities :: security_epoch :: EpochStore , role : NativeRole) -> Result < () >",
         "pub (in crate :: security_epoch) fn construct_pending_narrow (& mut self , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow , max_lease_seconds : u32) -> Result < () >",
         "pub (in crate :: security_epoch) fn diagnostic_progress (& self) -> crate :: security_epoch :: native_clock :: AcquisitionProgress",
         "pub (in crate :: security_epoch) fn enter_pending_narrow (& mut self , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow) -> Result < crate :: security_epoch :: native_clock :: NativeNarrowFailure >",
         "pub (in crate :: security_epoch) fn incarnation_data (& mut self) -> Result < Digest >",
         "pub (in crate :: security_epoch) fn initial_first_holder_acquisition (& mut self , max_lease_seconds : u32) -> Result < NativeAcquisition >",
+        "pub (crate) fn narrow_io_acquisition (& mut self , max_lease_seconds : u32) -> Result < NativeAcquisition >",
         "pub (in crate :: security_epoch) fn narrow_io_acquisition_retained (& mut self , max_lease_seconds : u32 , pending : & mut crate :: security_epoch :: native_clock :: PendingNativeNarrow) -> Result < NativeAcquisition >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn protected_restore_statement (& mut self) -> Result < Statement >",
         "pub (in crate :: security_epoch) fn refuse (& mut self)",
         "pub (in crate :: security_epoch) fn refuse_serving (& mut self)",
+        "pub (crate) fn require_current_role (& mut self) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn require_protected_restore_role (& mut self , expected : NativeRole) -> Result < () >",
         "pub (in crate :: security_epoch) fn require_purpose (& mut self , purpose : StagePurpose) -> Result < () >",
+        "fn require_role_data (& mut self , scope : & AuthorityScope , role : NativeRole) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn require_scheduled_backup_pending_data (& mut self , pending : & super :: ScheduledBackupPendingData , envelope : [u8 ; day2_completion_page :: FRAME_BYTES]) -> Result < () >",
+        "fn require_selection_data (& mut self , policy : & day2_capabilities :: security_epoch :: bootstrap :: InitialBootstrapPolicy , store : & day2_capabilities :: security_epoch :: EpochStore , role : NativeRole) -> Result < () >",
+        "pub (in crate :: security_epoch) fn retire_backup_app_native (self) -> Result < RetiredBackupAppNative < 'role > >",
         "pub (in crate :: security_epoch) fn retire_controller_native (self) -> Result < RetainedControllerNative < 'role > >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn serving_peer_code (& mut self) -> Result < Digest >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn serving_peer_role (& mut self) -> Result < NativeRole >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn serving_role (& mut self) -> Result < NativeRole >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn serving_statement (& mut self) -> Result < Statement >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn sign_protected_restore_message (& mut self , message : & ProtectedRestoreMessage < '_ >) -> Result < String >",
         "pub (in crate :: security_epoch) fn sign_scheduled_backup_pending (& mut self , requester : & mut super :: ScheduledBackupRequesterLoan < '_ > , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn sign_serving_message (& mut self , body : Body) -> Result < Message >",
         "pub (in crate :: security_epoch) fn storage (& mut self) -> Result < EnrolledStorageStage < '_ , 'role > >"
       ],
       "factories": [
@@ -12432,6 +12433,10 @@
         {
           "owner": "EnrolledRoleStage < '_ >",
           "signature": "pub (in crate :: security_epoch) fn sign_scheduled_backup_pending (& mut self , requester : & mut super :: ScheduledBackupRequesterLoan < '_ > , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >"
+        },
+        {
+          "owner": "EnrolledRoleStage < 'role >",
+          "signature": "pub (in crate :: security_epoch) fn retire_backup_app_native (self) -> Result < RetiredBackupAppNative < 'role > >"
         },
         {
           "owner": "EnrolledRoleStage < 'role >",
@@ -16395,6 +16400,66 @@
       "kind": "private_material",
       "consuming_methods": [],
       "destructor": "sha256:3fd3d737df377578b1ca2c5153337be5a60b1c86560ccf5e89673a0f6c52634e"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+      "type_name": "RetiredBackupAppNative",
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/protected_restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "protected_restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/request_frame.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "request_frame"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/restore_receiver.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "restore_receiver"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/serving.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "serving"
+          }
+        },
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/owner/storage.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
+            "module": "storage"
+          }
+        }
+      ],
+      "methods": [],
+      "factories": [
+        {
+          "owner": "EnrolledRoleStage < 'role >",
+          "signature": "pub (in crate :: security_epoch) fn retire_backup_app_native (self) -> Result < RetiredBackupAppNative < 'role > >"
+        }
+      ],
+      "material_uses": [],
+      "proof_uses": [],
+      "kind": "private_material",
+      "consuming_methods": [],
+      "destructor": "sha256:d41e4539d814541f32fd360c70538707523599084a45f6ca1e2021e69ef9655a"
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/owner.rs",
