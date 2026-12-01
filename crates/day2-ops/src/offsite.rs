@@ -351,18 +351,14 @@ pub fn upload_gcs(
             // captured bytes. Never reopen the pathname for this member.
             let captured = manifest.take().context("offsite_complete_manifest")?;
             let bytes = u64::try_from(captured.len())?;
-            (Body::from(captured), bytes)
+            // Preserve the other streamed members' non-replayable body shape.
+            (Body::sized(std::io::Cursor::new(captured), bytes), bytes)
         } else {
             let file = fs::File::open(bundle.join(path))?;
             let bytes = file.metadata()?.len();
             (Body::sized(file, bytes), bytes)
         };
-        objects.push(uploader.put(
-            &name,
-            body,
-            bytes,
-            "application/octet-stream",
-        )?);
+        objects.push(uploader.put(&name, body, bytes, "application/octet-stream")?);
         total = total.checked_add(bytes).context("offsite_complete_bytes")?;
     }
     ensure!(manifest.is_none(), "offsite_complete_manifest");
@@ -845,7 +841,7 @@ mod tests {
     #[test]
     fn accepted_member_or_complete_with_lost_ack_remains_local_failure_without_retry() -> Result<()>
     {
-        for suffix in ["app.sqlite", COMPLETE] {
+        for suffix in ["app.sqlite", "backup.json", COMPLETE] {
             let directory = bundle()?;
             let (endpoints, seen) = mock(Fault::AcceptThenClose(suffix.into()))?;
             assert!(upload_gcs(directory.path(), "example-backups", "app/x", &endpoints).is_err());
@@ -866,6 +862,9 @@ mod tests {
                 let marker: Value = serde_json::from_slice(&accepted[0].body)?;
                 assert_eq!(marker["objects"].as_array().unwrap().len(), 5);
                 assert_eq!(requests.len(), 7);
+            } else if suffix == "backup.json" {
+                assert_eq!(requests.len(), 5);
+                assert_eq!(accepted[0].body, br#"{"format":2}"#);
             } else {
                 assert_eq!(requests.len(), 2);
             }
@@ -889,8 +888,14 @@ mod tests {
         upload_gcs(directory.path(), "example-backups", "app/x", &endpoints)?;
         assert_eq!(fs::read(&path)?, replacement, "actual server-side cut ran");
         let requests = seen.lock().unwrap();
-        let manifest = requests.iter().find(|request| query(request, "name").as_deref() == Some("app/x/backup.json")).unwrap();
-        assert_eq!(manifest.body, captured, "send the exact captured bytes, not the later pathname");
+        let manifest = requests
+            .iter()
+            .find(|request| query(request, "name").as_deref() == Some("app/x/backup.json"))
+            .unwrap();
+        assert_eq!(
+            manifest.body, captured,
+            "send the exact captured bytes, not the later pathname"
+        );
         let marker = requests.last().unwrap();
         assert_eq!(query(marker, "name").as_deref(), Some("app/x/COMPLETE"));
         let marker: Value = serde_json::from_slice(&marker.body)?;
