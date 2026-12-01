@@ -906,9 +906,15 @@ mod tests {
         ] {
             let mut changed = reply.clone();
             changed[field] = value;
-            scenarios.push((Fault::Reply {
-                suffix: COMPLETE.into(), status: 200, body: changed.to_string()
-            }, cause, 200));
+            scenarios.push((
+                Fault::Reply {
+                    suffix: COMPLETE.into(),
+                    status: 200,
+                    body: changed.to_string(),
+                },
+                cause,
+                200,
+            ));
         }
         for (fault, cause, status) in scenarios {
             let directory = bundle()?;
@@ -916,9 +922,11 @@ mod tests {
             let error = upload_gcs(directory.path(), "example-backups", "app/x", &endpoints)
                 .expect_err("a rejected terminal marker is not local completion");
             assert!(error.downcast_ref::<response::Refused>().is_some());
-            assert!(error.to_string().starts_with(&format!(
-                "offsite_Object_{cause} status=Some({status}) "
-            )));
+            assert!(
+                error
+                    .to_string()
+                    .starts_with(&format!("offsite_Object_{cause} status=Some({status}) "))
+            );
             for shown in [format!("{error:#}"), format!("{error:?}")] {
                 assert!(!shown.contains(private));
                 assert!(!shown.contains("app/x/COMPLETE"));
@@ -928,14 +936,17 @@ mod tests {
             assert_eq!(seen[0].target, "/token");
             let uploads = &seen[1..];
             let names: Vec<_> = uploads.iter().map(|r| query(r, "name").unwrap()).collect();
-            assert_eq!(names, [
-                "app/x/app.sqlite",
-                "app/x/artifacts/abc/artifact.json",
-                "app/x/artifacts/abc/web/app.css",
-                "app/x/backup.json",
-                "app/x/providers/notifications.sqlite",
-                "app/x/COMPLETE",
-            ]);
+            assert_eq!(
+                names,
+                [
+                    "app/x/app.sqlite",
+                    "app/x/artifacts/abc/artifact.json",
+                    "app/x/artifacts/abc/web/app.css",
+                    "app/x/backup.json",
+                    "app/x/providers/notifications.sqlite",
+                    "app/x/COMPLETE",
+                ]
+            );
             assert_eq!(uploads[5].body, marker);
             for upload in uploads {
                 assert_eq!(upload.method, "POST");
