@@ -240,7 +240,7 @@ COMMANDS
                   the report says why otherwise. With or without a <base>,
                   they are what a push run of the same head writes. A push
                   run may name
-                  ci reuse's directory with --reuse (never with a <base>):
+                  ci reuse's directory with --reuse:
                   when it reused an earlier run's result, that result
                   is verified again first (source inputs recomputed,
                   <cases>, seed 42, this tooling's SDK distribution, the
@@ -248,7 +248,11 @@ COMMANDS
                   checks still run, and the build and its campaign do not;
                   the reused archive and receipt are written to <new
                   directory> as a built one's would be (artifact reused).
-                  A reused result that fails verification exits 6. Reads
+                  For a UI-only pull request, --reuse with <base> supplies
+                  the checked worker from the merge base. When native inputs
+                  still match, package and admit the updated UI, then run the
+                  campaign on the new artifact. A reused result that fails
+                  verification exits 6. Reads
                   no network or git. Exits 6 when a lane fails.
   ci fetch        The first step of an app's org-scoped CI run in Gitea
                   Actions. Read the run from GITHUB_EVENT_NAME,
@@ -268,8 +272,9 @@ COMMANDS
                   retried for up to 120 s, then exit 7. Exits 6 on any
                   refusal.
   ci reuse        The second step of an app's org-scoped CI run, after ci
-                  fetch <directory>. A pull request run never reuses and
-                  reaches no service. For main's push run, look under
+                  fetch <directory>. For a UI-only pull request, look up
+                  the merge base's successful scoped main run in the forge
+                  and read its checked result by name. For a push, look under
                   gs://<DAY2_CI_BUCKET>/<sdk>/<source inputs>-<cases>/ (the
                   fetched head app's source inputs) for a result an earlier
                   push run on main stored, and only once every one is
@@ -291,7 +296,8 @@ COMMANDS
                   DAY2_CI_DISTRIBUTION; the receipt's archive; the same
                   attempt again. Reads with a read-only token from git-oidc
                   and Google STS, as ci store mints one, every request
-                  bounded by the lookup's 300 s deadline. Write
+                  bounded by the lookup's 300 s deadline on main and 30 s
+                  deadline on a pull request. Write
                   <directory>/reuse/: reuse.json, the source and its lane or
                   why nothing was reused, and the reused app.tar.gz and
                   receipt.json.

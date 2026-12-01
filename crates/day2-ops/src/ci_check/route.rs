@@ -43,6 +43,69 @@ impl Entry {
 /// Version-control metadata (`.git`) is never read.
 pub type Tree = BTreeMap<String, Entry>;
 
+/// Whether this diff changes browser files while leaving the other app
+/// inputs untouched. Outside the app, the normal CI lanes still check the
+/// complete head tree.
+pub fn ui_only(head: &Tree, base: &Tree) -> bool {
+    let mut changed_ui = false;
+    for path in head.keys().chain(base.keys()) {
+        let before = base.get(path);
+        let after = head.get(path);
+        if before == after || !path.starts_with("app/") {
+            continue;
+        }
+        let mut entries = before.into_iter().chain(after);
+        if (path == "app/ui" || path.starts_with("app/ui/"))
+            && entries.clone().all(|entry| *entry == Entry::Directory)
+        {
+            continue;
+        }
+        if !app_capture::ui_presentation(path)
+            || !entries.all(|entry| {
+                matches!(
+                    entry,
+                    Entry::File {
+                        executable: false,
+                        ..
+                    }
+                )
+            })
+        {
+            return false;
+        }
+        changed_ui = true;
+    }
+    changed_ui
+}
+
+#[test]
+fn ui_reuse_excludes_roc_inputs_lock_changes_and_links() {
+    let file = |digest: &str| Entry::File {
+        executable: false,
+        digest: digest.into(),
+    };
+    let base = Tree::from([("app/ui/app.js".into(), file("base"))]);
+    let mut head = Tree::from([
+        ("app/ui/app.js".into(), file("updated")),
+        ("app/ui/parts".into(), Entry::Directory),
+        ("app/ui/parts/page.html".into(), file("new")),
+        ("tests/ui/sample.mjs".into(), file("tests")),
+    ]);
+    assert!(ui_only(&head, &base));
+    for path in ["app/App.roc", "app/ui/ui.lock.json", "app/assets/icon.png"] {
+        head.insert(path.into(), file("added"));
+        assert!(!ui_only(&head, &base));
+        head.remove(path);
+    }
+    head.insert(
+        "app/ui/app.js".into(),
+        Entry::Symlink {
+            target: b"app.css".to_vec(),
+        },
+    );
+    assert!(!ui_only(&head, &base));
+}
+
 /// Read a tree without following symlinks.
 pub fn read_tree(root: &Path) -> Result<Tree> {
     ensure!(

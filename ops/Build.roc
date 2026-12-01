@@ -6,7 +6,7 @@ Build :: [].{
 	Verification : { artifact : Str, seed : Str, examples : U64, generated : U64, checks : List(Str), evidence : Str }
 
 	# Every build selects one artifact after its required verification.
-	Receipt : { artifact : Str, verification : Verification }
+	Receipt : { artifact : Str, verification : Verification, native_reused : Bool }
 
 	source! : Str, (Str => Try(Str, Str)) => Try(Receipt, Str)
 	source! = |source, host!| {
@@ -45,7 +45,18 @@ Build :: [].{
 
 steps! : Bool, (Str => Try(Str, Str)) => Try(Str, Str)
 steps! = |tests, host!| {
-	_ = Capability.call!("build-stage", "{}", host!)?
+	stage : { reused_native : Bool }
+	stage = Json.parse(Capability.call!("build-stage", "{}", host!)?).map_err(|_| "invalid staged build")?
+	if !stage.reused_native {
+		_ = compile!(tests, host!)?
+	}
+	_ = Capability.call!("build-publish", "{}", host!)?
+	_ = Capability.call!("build-verify", "{}", host!)?
+	Capability.call!("build-select", "{}", host!)
+}
+
+compile! : Bool, (Str => Try(Str, Str)) => Try({}, Str)
+compile! = |tests, host!| {
 	_ = Capability.call!("build-schema", "{}", host!)?
 	_ = Capability.call!("build-data", "{}", host!)?
 	_ = Capability.call!("build-app-shape", "{}", host!)?
@@ -64,7 +75,5 @@ steps! = |tests, host!| {
 		_ = Capability.call!("build-test", "{}", host!)?
 	}
 	_ = Capability.call!("build-link", "{}", host!)?
-	_ = Capability.call!("build-publish", "{}", host!)?
-	_ = Capability.call!("build-verify", "{}", host!)?
-	Capability.call!("build-select", "{}", host!)
+	Ok({})
 }

@@ -3999,6 +3999,7 @@ pub struct Evidence {
 pub struct BuildReceipt {
     pub artifact: PathBuf,
     pub verification: BuildVerification,
+    pub native_reused: bool,
 }
 
 /// The required verification's summary, without traces or the snapshot, and

@@ -7,8 +7,9 @@
 # day2-ci pool (project root), may create objects here: push runs on main
 # anywhere, and read them too; pull request runs only below pr/, through an
 # IAM condition on the object name, which the bucket's uniform bucket-level
-# access makes possible. The apply identity reads objects when it builds
-# candidates; a deploy never names one below pr/. Nothing else is granted here.
+# access makes possible. A pull request can also read a main receipt or
+# artifact by name. The apply identity reads objects when it builds
+# candidates; a deploy never names one below pr/.
 # Uploads are write-once and no grant here overwrites or deletes an object;
 # lifecycle deletes each one 30 days after it was written. No versioning and no
 # soft delete keep a deleted object.
@@ -75,9 +76,8 @@ resource "google_storage_bucket_iam_member" "app_ci_store" {
   member = local.app_ci_store_member
 }
 
-# A pull request run's store step creates its objects below pr/ only, and reads
-# nothing: an upload's reply describes the object it created. Main's push run
-# reads pr/ with its own objectViewer grant above.
+# A pull request run's store step creates its objects below pr/ only.
+# Main's push run reads pr/ with its own objectViewer grant above.
 resource "google_storage_bucket_iam_member" "app_ci_pull_request_store" {
   count = var.app_ci == null ? 0 : 1
 
@@ -89,6 +89,22 @@ resource "google_storage_bucket_iam_member" "app_ci_pull_request_store" {
     title       = "pull-request-results"
     description = "Pull request runs create results only below pr/."
     expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.app_ci[0].name}/objects/pr/\")"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "app_ci_pull_request_read_main" {
+  count = var.app_ci == null ? 0 : 1
+
+  bucket = google_storage_bucket.app_ci[0].name
+  role   = "roles/storage.objectViewer"
+  member = local.app_ci_pull_request_member
+
+  # The condition matches objects, never the bucket, so it does not grant
+  # listing. ci reuse gets the merge base's run and attempt from the forge.
+  condition {
+    title       = "pull-request-read-main"
+    description = "Pull request runs can read checked main results by name."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.app_ci[0].name}/objects/\") && !resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.app_ci[0].name}/objects/pr/\") && (resource.name.endsWith(\"/receipt.json\") || resource.name.endsWith(\"/artifact.tar.gz\"))"
   }
 }
 

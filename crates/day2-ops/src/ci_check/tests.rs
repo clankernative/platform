@@ -425,6 +425,7 @@ fn the_report_shape_is_pinned_for_the_cli() -> Result<()> {
         extension_pinned: Some(true),
         source_inputs: inputs.clone(),
         artifact: "written".into(),
+        native_reused: false,
         output: Some("/work/ci".into()),
         receipt: Some(Receipt {
             version: 1,
@@ -674,6 +675,7 @@ fn built(
     checked.building(&app, "42", 4, true)?;
     checked.built(day2::development::BuildReceipt {
         artifact: artifact.clone(),
+        native_reused: false,
         verification: day2::development::BuildVerification {
             artifact: format!("sha256:{ID}"),
             seed: "42".into(),
@@ -1063,7 +1065,7 @@ fn a_reused_result_that_fails_verification_is_a_refusal_not_a_rebuild() -> Resul
     // Only the SDK's precompiled tooling, whose identity the receipt names,
     // verifies a reused result.
     assert!(refused(&|_, _| {}, None).contains("no SDK identity"));
-    // A pull request routes against its base and never reuses.
+    // A pull request can only use a main result for its fetched merge base.
     let work = tempfile::tempdir()?;
     let (reuse, _) = reuse_hit(work.path(), head.path(), &sdk, 4)?;
     let base = repository();
@@ -1076,7 +1078,12 @@ fn a_reused_result_that_fails_verification_is_a_refusal_not_a_rebuild() -> Resul
     )
     .err()
     .context("a routed run with a reuse directory")?;
-    assert!(error.to_string().contains("only a push run"), "{error:#}");
+    assert!(
+        error
+            .to_string()
+            .contains("must be a main result for the fetched merge base"),
+        "{error:#}"
+    );
     Ok(())
 }
 
@@ -1107,6 +1114,7 @@ fn a_reuse_miss_builds_as_always_and_reports_why() -> Result<()> {
     checked.building(&app, "42", 4, true)?;
     checked.built(day2::development::BuildReceipt {
         artifact: artifact.clone(),
+        native_reused: false,
         verification: day2::development::BuildVerification {
             artifact: format!("sha256:{ID}"),
             seed: "42".into(),

@@ -2,8 +2,8 @@ import Capability
 
 ## `day2 ci reuse`: the second step of an app's org-scoped CI run, after fetch and before check. The CLI hands over a
 ## request naming the run's directory and the instance's case count; the host reads the run's record, the job token and
-## the store inputs, refuses any step out of order, and fails the command on misconfiguration. A pull request run never
-## reuses. For main's push run this recipe owns the order: the forge's record of this run (it names the CI repository),
+## the store inputs, refuses any step out of order, and fails the command on misconfiguration. An eligible pull
+## request reads only the main run for its merge base. The recipe owns the order: the forge's record of this run,
 ## git-oidc's token and Google STS's read-only token; then store's main lane, its listing under the key and each of its
 ## stored attempts, newest first, through the lane's custody steps until one is accepted; and only once every one was
 ## refused, the pull request lane the same way, whose custody also reads each run's marker and binds its head's whole
@@ -11,7 +11,7 @@ import Capability
 ## runs, so a miss never fails the run.
 CiReuse :: [].{
 
-	## Whether this is a push run, which looks under its key.
+	## Whether this run can look for a stored result.
 	Plan : { lookup : Bool }
 
 	## A lookup step's outcome: whether the lookup ended with nothing reused.

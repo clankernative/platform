@@ -403,7 +403,7 @@ Cli :: [].{
 	## day2 ci check [--reuse REUSE] HEAD [BASE] CASES NEW_DIRECTORY: an app repository's CI over the source tree HEAD. A
 	## BASE tree routes the change between them to its lanes; without one every lane runs. CASES is the instance's
 	## verification case count; NEW_DIRECTORY receives the checked artifact and its receipt when the native lane runs.
-	## REUSE is `ci reuse`'s directory, for a push run only: a result it reused is verified again instead of built.
+	## REUSE is `ci reuse`'s directory. With BASE it can provide the previously checked native worker for UI edits.
 	CiCheckRequest :: {
 		head : Names.LocalPath,
 		base : Try(Names.LocalPath, [Null]),
@@ -1010,13 +1010,6 @@ ci_check = |head, base, cases, output, raw| {
 			)?
 	if count < 4 or count > 100 {
 		return Err(Problem.InvalidArguments("ci check requires the verification cases as an integer from 4 to 100"))
-	}
-	if raw.reuse.is_ok() and base.is_ok() {
-		return Err(
-			Problem.ConflictingOptions(
-				"ci check reuses an earlier run's result only for a push run, without a base tree.",
-			),
-		)
 	}
 	Ok(
 		Cli.CiCheckRequest.{

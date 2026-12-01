@@ -396,7 +396,7 @@ fn credential_discovery_is_required_before_binding_and_refusal_stops_the_build()
             if refused && request.action == "build-credential-contract" {
                 bail!("injected credential declaration rejection");
             }
-            Ok(json!({}))
+            Ok(json!({"reused_native": false}))
         });
         let position = |name: &str| effects.iter().position(|effect| effect == name).unwrap();
         assert!(position("build-app-types") < position("build-credential-contract"));
@@ -429,7 +429,7 @@ fn the_tested_build_runs_the_app_tests_after_its_check_and_before_linking() -> R
         &["build-tested-recipe"],
         |request| {
             effects.push(request.action.clone());
-            Ok(json!({}))
+            Ok(json!({"reused_native": false}))
         },
     )?;
     let position = |name: &str| effects.iter().position(|effect| effect == name).unwrap();
@@ -438,10 +438,29 @@ fn the_tested_build_runs_the_app_tests_after_its_check_and_before_linking() -> R
     let mut untested = Vec::new();
     automation::run(&automation::runner()?, &["build-recipe"], |request| {
         untested.push(request.action.clone());
-        Ok(json!({}))
+        Ok(json!({"reused_native": false}))
     })?;
     assert!(!untested.iter().any(|effect| effect == "build-test"));
     assert_eq!(untested.len() + 1, effects.len());
+
+    let mut cached = Vec::new();
+    automation::run(
+        &automation::runner()?,
+        &["build-tested-recipe"],
+        |request| {
+            cached.push(request.action.clone());
+            Ok(json!({"reused_native": true}))
+        },
+    )?;
+    assert_eq!(
+        cached,
+        [
+            "build-stage",
+            "build-publish",
+            "build-verify",
+            "build-select"
+        ]
+    );
     Ok(())
 }
 
@@ -868,7 +887,7 @@ fn rejected_compiler_admission_prevents_linking_and_publication() -> Result<()> 
         if request.action == "build-admission" {
             bail!("injected compiler rejection");
         }
-        Ok(json!({}))
+        Ok(json!({"reused_native": false}))
     });
     assert!(
         result
@@ -2957,6 +2976,7 @@ fn policy_aborted_runtime_retry_only_cleans_its_never_public_candidate() -> Resu
 /// decodes, so these tests exercise ops/Build.roc's `Receipt` against it.
 fn build_receipt(artifact: &str, id: &str, seed: &str) -> day2::development::BuildReceipt {
     day2::development::BuildReceipt {
+        native_reused: false,
         artifact: artifact.into(),
         verification: day2::development::BuildVerification {
             artifact: id.into(),

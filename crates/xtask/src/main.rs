@@ -211,6 +211,7 @@ fn build_with_overrides(root: &Path, app: &Path, overrides: Option<&Path>) -> Re
         None,
         None,
         build_native::VerificationProfile::default(),
+        None,
     )
     .map(|built| built.artifact)
 }
@@ -227,6 +228,7 @@ fn build_recipe(
     isolated_job: Option<&Path>,
     imports: Option<&BuildImportContext>,
     verification: build_native::VerificationProfile,
+    native_base: Option<&Path>,
 ) -> Result<day2::development::BuildReceipt> {
     let budget = BuildCampaignBudget::from_environment()?;
     let runner = if let Some(job) = isolated_job {
@@ -250,6 +252,7 @@ fn build_recipe(
         build_native::BuildCampaign {
             budget,
             verification,
+            native_base,
         },
     )
 }
@@ -678,6 +681,7 @@ fn main() -> Result<()> {
                 Some(root.parent().context("isolated workspace parent")?),
                 None,
                 build_native::VerificationProfile::default(),
+                None,
             )?;
         }
         "app-contracts" => {
@@ -726,6 +730,7 @@ fn main() -> Result<()> {
                 None,
                 context.as_ref(),
                 build_native::VerificationProfile::default(),
+                None,
             )?;
         }
         "build-delegation" => verification::build_delegation(&root)?,
@@ -868,7 +873,7 @@ fn main() -> Result<()> {
         }
         "build-receipt" => {
             const USAGE: &str =
-                "usage: xtask build-receipt SOURCE NEW_RECEIPT [SEED CASES [tested]]";
+                "usage: xtask build-receipt SOURCE NEW_RECEIPT [SEED CASES [tested [NATIVE_BASE]]]";
             let source = PathBuf::from(args.next().context(USAGE)?);
             let receipt = PathBuf::from(args.next().context(USAGE)?);
             // A requested profile replaces the default required verification.
@@ -883,16 +888,24 @@ fn main() -> Result<()> {
                 _ => bail!(USAGE),
             };
             // `day2 ci check` also runs the app's own tests in the build.
-            let verification = match args.next().as_deref() {
-                None => verification,
-                Some("tested") => verification.tested(),
+            let (verification, native_base) = match args.next().as_deref() {
+                None => (verification, None),
+                Some("tested") => (verification.tested(), args.next().map(PathBuf::from)),
                 Some(_) => bail!(USAGE),
             };
             ensure!(
                 args.next().is_none() && !receipt.exists(),
                 "new build receipt required"
             );
-            let built = build_recipe(&root, &source, None, None, None, verification)?;
+            let built = build_recipe(
+                &root,
+                &source,
+                None,
+                None,
+                None,
+                verification,
+                native_base.as_deref(),
+            )?;
             use std::io::Write;
             let mut file = fs::OpenOptions::new()
                 .write(true)

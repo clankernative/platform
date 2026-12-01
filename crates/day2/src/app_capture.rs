@@ -10,6 +10,15 @@ use std::fs;
 /// keeps in its repository.
 pub const ROOT: &str = "app";
 
+/// App-owned browser files whose contents do not enter the Roc worker.
+/// Template names still generate Roc handles and must be compared separately.
+pub fn ui_presentation(path: &str) -> bool {
+    path.starts_with("app/ui/")
+        && path
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| matches!(extension, "html" | "css" | "js" | "mjs"))
+}
+
 /// The kind of a source entry, as `symlink_metadata` reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

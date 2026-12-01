@@ -10,9 +10,11 @@
 //! `gs://<project>-<app>-ci/pr/<sdk>/<source inputs>-<cases>/<run>/<attempt>/`,
 //! a pull request run's.
 //!
-//! - **Only push runs.** A `pull_request` run never reuses: the command says
-//!   so and succeeds without reading a store input, minting a token, reaching
-//!   any service or writing anything.
+//! - **Pull requests.** For a UI-only diff, find the successful scoped run
+//!   on main of the exact merge base, under the base app's key. Use the same
+//!   custody checks and read its objects by name, without listing the bucket.
+//!   Check uses that result only as a source of native compilation outputs.
+//!   Other pull request diffs skip the lookup.
 //! - **Run.** `DIRECTORY/event.json` must be the step's own run, as `ci store`
 //!   checks it, `DIRECTORY/reuse` must not exist yet, and the job token
 //!   (`GITHUB_TOKEN`) and the store inputs must be present and the run's.
@@ -80,7 +82,8 @@
 //! - **Credential.** git-oidc and Google STS, as `ci store` mints and
 //!   exchanges, but for `devstorage.read_only`: the push identity's object
 //!   read access, which includes listing both lanes.
-//! - **Deadline.** The lookup ends [`BUDGET`] after it starts. Every forge,
+//! - **Deadline.** The lookup is bounded, with a shorter budget for the
+//!   pull request's optional native cache. Every forge,
 //!   git-oidc, STS and bucket request, downloads included, is bounded by the
 //!   time left as well as by its own deadline, and retries end there too.
 //! - **Misses and failures.** Absence under the key in both lanes, every
@@ -135,9 +138,8 @@ pub const ARCHIVE: &str = "app.tar.gz";
 pub const RECEIPT: &str = "receipt.json";
 /// The only access the exchanged token carries.
 pub const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_only";
-/// Why a pull request run reuses nothing.
-pub const PULL_REQUEST: &str = "pull_request runs never reuse: only main's push run reuses a \
-     result an earlier run stored";
+/// Why a pull request run skips the merge-base lookup.
+pub const PULL_REQUEST: &str = "the pull request changes inputs outside the browser UI";
 /// Why a push run found nothing: plain absence.
 pub const ABSENT: &str = "no earlier run stored a result under this key in either lane";
 /// The stored attempts tried, at most, in both lanes: main's lane first and
@@ -148,6 +150,7 @@ pub const PAGES: usize = 10;
 /// The whole lookup's deadline, from when it starts: every request is
 /// bounded by the time left, and a step that would begin later misses.
 pub const BUDGET: Duration = Duration::from_secs(300);
+const PULL_REQUEST_BUDGET: Duration = Duration::from_secs(30);
 const REQUEST_LIMIT: u64 = 65_536;
 const RECORD_LIMIT: u64 = 65_536;
 
@@ -414,6 +417,7 @@ pub struct Session {
     /// this key by its own workflow.
     workflow_commit: Option<String>,
     /// When the lookup ends, on the session's clock.
+    budget: Duration,
     deadline: Duration,
     stage: Stage,
     finished: bool,
@@ -433,7 +437,7 @@ pub struct Session {
 
 impl Session {
     /// Validate the request, the run's record against the step's run and, for
-    /// a push run, the job token, the inputs and the key. Nothing leaves the
+    /// an eligible lookup, the job token, the inputs and the key. Nothing leaves the
     /// host. Anything missing or invalid fails: it is misconfiguration.
     pub fn prepare(path: &Path, mut effects: Effects) -> Result<Self> {
         let raw = day2_assets::read_regular(path, REQUEST_LIMIT)?;
@@ -459,15 +463,25 @@ impl Session {
                 && event.workflow_commit == run.workflow_sha,
             "the run's record is not this run's: ci fetch writes it for the job's own run"
         );
-        let push = event.event == "push";
-        if push {
-            ensure!(
-                fs::symlink_metadata(directory.join(REUSE)).is_err(),
-                "ci reuse runs once per run: {} exists",
-                directory.join(REUSE).display()
-            );
-        }
-        let deadline = effects.waiting.now() + BUDGET;
+        ensure!(
+            fs::symlink_metadata(directory.join(REUSE)).is_err(),
+            "ci reuse runs once per run: {} exists",
+            directory.join(REUSE).display()
+        );
+        let eligible = if event.base.is_some() {
+            crate::ci_check::ui_only(
+                &crate::ci_check::read_tree(&directory.join("head"))?,
+                &crate::ci_check::read_tree(&directory.join("base"))?,
+            )
+        } else {
+            true
+        };
+        let budget = if event.base.is_some() {
+            PULL_REQUEST_BUDGET
+        } else {
+            BUDGET
+        };
+        let deadline = effects.waiting.now() + budget;
         let mut session = Self {
             directory,
             cases: request.cases,
@@ -480,6 +494,7 @@ impl Session {
             key: None,
             source: None,
             workflow_commit: None,
+            budget,
             deadline,
             stage: Stage::Done,
             finished: false,
@@ -493,7 +508,7 @@ impl Session {
             tried: Vec::new(),
             found: None,
         };
-        if !push {
+        if !eligible {
             session.missed = Some(PULL_REQUEST.to_owned());
             return Ok(session);
         }
@@ -503,7 +518,7 @@ impl Session {
     }
 
     /// The job token, the store inputs (the run's) and the key: the release,
-    /// the head app's source inputs and the cases.
+    /// the head or merge-base app's source inputs and the cases.
     fn keyed(&mut self) -> Result<()> {
         let variables = &self.effects.variables;
         let token = variables(ci_fetch::TOKEN)
@@ -519,10 +534,15 @@ impl Session {
         let inputs =
             Inputs::read_for(&**variables, self.effects.https, "to reuse a stored result")?;
         inputs.for_run(&self.event)?;
-        let head =
-            crate::ci_check::source_inputs(&self.directory.join("head").join(ci_fetch::APP))?;
-        self.key = Some(app_ci::key(&inputs.sdk, &head, self.cases));
-        self.head = Some(head);
+        let tree = if self.event.base.is_some() {
+            "base"
+        } else {
+            "head"
+        };
+        let source =
+            crate::ci_check::source_inputs(&self.directory.join(tree).join(ci_fetch::APP))?;
+        self.key = Some(app_ci::key(&inputs.sdk, &source, self.cases));
+        self.head = Some(source);
         self.token = Some(token);
         self.inputs = Some(inputs);
         Ok(())
@@ -591,7 +611,7 @@ impl Session {
     /// request lane is listed next, unless it was the one or the attempts
     /// tried reached [`CANDIDATES`]; then the lookup misses.
     fn lane_done(&mut self, lane: Lane) {
-        if lane == Lane::Main && self.candidates.len() < CANDIDATES {
+        if lane == Lane::Main && self.event.base.is_none() && self.candidates.len() < CANDIDATES {
             self.stage = Stage::List(Lane::PullRequest);
         } else if self.tried.is_empty() {
             self.miss(ABSENT.to_owned());
@@ -629,7 +649,7 @@ impl Session {
                 stage,
                 &format!(
                     "the lookup's {} s deadline passed before {step}",
-                    BUDGET.as_secs()
+                    self.budget.as_secs()
                 ),
             );
         } else {
@@ -687,7 +707,7 @@ impl Session {
                         let reason = if self.left().is_zero() {
                             format!(
                                 "the lookup's {} s deadline passed during {step}: {detail}",
-                                BUDGET.as_secs()
+                                self.budget.as_secs()
                             )
                         } else {
                             detail
@@ -760,7 +780,9 @@ impl Session {
             .get("workflow_repository_id")
             .and_then(instance_source::proof_id)
             .context("the forge names no workflow repository for this run")?;
-        Lane::Main.identity(&record, source_id, &source, &json!(event.repository_id))?;
+        Lane::of(&event.event)
+            .context("unknown scoped CI event")?
+            .identity(&record, source_id, &source, &json!(event.repository_id))?;
         let workflow_commit = record
             .get("workflow_commit_sha")
             .and_then(Value::as_str)
@@ -823,6 +845,13 @@ impl Session {
     /// result from being reused. A lane with more pages is a miss, never a
     /// partial newest-first.
     fn list(&mut self, lane: Lane) -> Result<()> {
+        if let Some(base) = self.event.base.clone() {
+            ensure!(
+                lane == Lane::Main,
+                "a pull request reads only main's results"
+            );
+            return self.merge_base(&base);
+        }
         let key = self.key.clone().context("the key")?;
         let bucket = self.inputs()?.bucket.clone();
         let prefix = format!("{}{key}", lane.prefix());
@@ -872,6 +901,32 @@ impl Session {
             self.lane_done(lane);
         } else {
             self.stage = Stage::Candidate(Custody::Run);
+        }
+        Ok(())
+    }
+
+    /// Discover the base's run from the forge; the PR identity can GET
+    /// individual main objects by name and cannot list the bucket.
+    fn merge_base(&mut self, base: &str) -> Result<()> {
+        let (source_id, source) = self.source.clone().context("the CI repository")?;
+        let records = self.forge_json(&format!(
+            "/actions/workflows/{}/runs?scoped_workflow_source_repo_id={source_id}\
+             &event=push&branch=main&head_sha={base}&limit=50",
+            app_ci::WORKFLOW,
+        ))?;
+        let found = app_ci::newest(
+            &records,
+            base,
+            source_id,
+            &source,
+            &json!(self.event.repository_id),
+        )?;
+        if let Some(run) = found.and_then(|run| app_ci::completed(run).ok().flatten()) {
+            self.candidates.push((Lane::Main, run.id, run.attempt));
+            self.listed += 1;
+            self.stage = Stage::Candidate(Custody::Run);
+        } else {
+            self.miss("the merge base has no successful scoped run on main".to_owned());
         }
         Ok(())
     }
@@ -958,6 +1013,10 @@ impl Session {
             &source,
             &json!(self.event.repository_id),
         )?;
+        ensure!(
+            self.event.base.as_ref().is_none_or(|base| base == &head),
+            "the stored result belongs to another commit than the pull request's merge base"
+        );
         // The key's SDK and cases are only the stored receipt's claim. A run of
         // the same workflow commit was rendered with this run's SDK, tooling
         // distribution and cases, so its own uploads took exactly these names:
@@ -1176,10 +1235,10 @@ impl Session {
         Ok(())
     }
 
-    /// result: for a push run, `DIRECTORY/reuse/` with the reused result's
-    /// files and, last, its record; then the report.
+    /// result: `DIRECTORY/reuse/` with the reused result's files and, last,
+    /// its record; then the report.
     fn result(&mut self) -> Result<Value> {
-        let output = (self.event.event == "push").then(|| self.directory.join(REUSE));
+        let output = self.directory.join(REUSE);
         let record = Record {
             format: 1,
             reused: self.found.is_some(),
@@ -1191,16 +1250,14 @@ impl Session {
             source: self.found.as_ref().map(|found| found.source.clone()),
         };
         record.validate()?;
-        if let Some(output) = &output {
-            fs::DirBuilder::new().mode(0o700).create(output)?;
-            if let Some(found) = &self.found {
-                instance_source::write_new(&output.join(ARCHIVE), &found.archive)?;
-                instance_source::write_new(&output.join(RECEIPT), &found.receipt)?;
-            }
-            let mut bytes = serde_json::to_vec_pretty(&record)?;
-            bytes.push(b'\n');
-            instance_source::write_new(&output.join(RECORD), &bytes)?;
+        fs::DirBuilder::new().mode(0o700).create(&output)?;
+        if let Some(found) = &self.found {
+            instance_source::write_new(&output.join(ARCHIVE), &found.archive)?;
+            instance_source::write_new(&output.join(RECEIPT), &found.receipt)?;
         }
+        let mut bytes = serde_json::to_vec_pretty(&record)?;
+        bytes.push(b'\n');
+        instance_source::write_new(&output.join(RECORD), &bytes)?;
         Ok(serde_json::to_value(Report {
             format: 1,
             repository: self.event.repository.clone(),
@@ -1214,7 +1271,7 @@ impl Session {
             listed: self.listed,
             tried: self.tried.clone(),
             source: record.source,
-            output,
+            output: Some(output),
         })?)
     }
 }

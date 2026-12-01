@@ -60,8 +60,8 @@ CiReuse :: [].{
 		Json.to_str({ directory: parts.directory.to_str(), cases: parts.cases })
 	}
 
-	## A report is accepted only in format 1: a push run's reused result with its source and the one accepted attempt,
-	## or a reason; a push run always names its output directory, a pull request run never does. Every lane is `main`
+	## A report is accepted only in format 1, with its output directory and either a result and one accepted attempt
+	## or a reason. A pull request reads only main's result. Every lane is `main`
 	## or `pull_request`, and a source's objects are below `pr/` exactly when it came from the pull request lane.
 	report : Str -> Try(Report, [InvalidReport])
 	report = |text| {
@@ -71,26 +71,32 @@ CiReuse :: [].{
 		push = decoded.event == "push"
 		explained = decoded.reason.is_ok() != decoded.reused
 		sourced = decoded.source.is_ok() == decoded.reused
-		# Only main's push run reuses, and only it writes DIRECTORY/reuse for ci check.
-		pushed = !decoded.reused or push
-		written = decoded.output.is_ok() == push
+		pulled = decoded.event == "pull_request"
+		written = decoded.output.is_ok()
 		accepted = decoded.tried.keep_if(|tried| tried.accepted).len() == (if decoded.reused 1 else 0)
 		lanes = ["main", "pull_request"]
 		known = decoded.tried.all(|tried| lanes.contains(tried.lane))
 		placed = match decoded.source {
 			Ok(source) => {
-				pulled = source.lane == "pull_request"
+				pr_lane = source.lane == "pull_request"
 				lanes.contains(source.lane)
-					and source.receipt.name.starts_with("pr/") == pulled
-						and source.artifact.name.starts_with("pr/") == pulled
+					and (push or !pr_lane)
+						and source.receipt.name.starts_with("pr/") == pr_lane
+							and source.artifact.name.starts_with("pr/") == pr_lane
 			}
 			Err(_) => Bool.True
 		}
-		if decoded.format == 1 and explained and sourced and pushed and written and accepted and known and placed {
-			Ok({ outcome: decoded, text })
-		} else {
-			Err(InvalidReport)
-		}
+		if
+			decoded.format
+				== 1
+				and (push or pulled) and explained and sourced and written and accepted and known and placed
+				{
+					Ok({ outcome: decoded, text })
+				}
+					else
+						{
+							Err(InvalidReport)
+						}
 	}
 
 	## A failed reuse, which is misconfiguration, exits 6 with the host's message. A lookup that found nothing, read
@@ -174,13 +180,13 @@ expect match CiReuse.report(golden_report) {
 expect CiReuse.report(golden_report.replace_each("\"lane\": \"pull_request\"", "\"lane\": \"main\"")).is_err()
 expect CiReuse.report(golden_report.replace_first("\"lane\": \"main\"", "\"lane\": \"fork\"")).is_err()
 
-# A miss says why; a pull request run names no output directory.
+# A miss says why, including on a pull request.
 miss =
 	\\{"format": 1, "repository": "tools/links", "event": "push", "run": 41, "attempt": 2, "reused": false,
 	\\"reason": "no earlier run stored a result under this key in either lane", "bucket": "exampleco-tools-links-ci",
 	\\"key": null, "listed": 0, "tried": [], "source": null, "output": "/tmp/day2-ci/reuse"}
 
 expect CiReuse.report(miss).is_ok()
-expect CiReuse.report(miss.replace_first("\"event\": \"push\"", "\"event\": \"pull_request\"")).is_err()
+expect CiReuse.report(miss.replace_first("\"event\": \"push\"", "\"event\": \"pull_request\"")).is_ok()
 expect CiReuse.report(miss.replace_first("\"reason\": \"no earlier", "\"reason\": null, \"x\": \"")).is_err()
 expect CiReuse.problem("ci reuse runs once per run").exit_code() == 6

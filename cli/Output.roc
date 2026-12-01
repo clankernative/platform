@@ -985,8 +985,16 @@ ci_checked_text = |request, report| {
 	}
 	reuse = match outcome.reuse {
 		Ok(record) => match record.reason {
-			Ok(reason) => row("Reuse", "nothing reused: ${reason}; built")
-			Err(Null) => row("Reuse", "an earlier run's result, verified again")
+			Ok(reason) => row("Reuse", "nothing reused: ${reason}")
+			Err(Null) => {
+				if outcome.native_reused {
+					row("Reuse", "checked native worker from main; updated UI and campaign checked")
+				} else if outcome.base {
+					row("Reuse", "native inputs changed; compiled")
+				} else {
+					row("Reuse", "an earlier run's result, verified again")
+				}
+			}
 		}
 		Err(Null) => []
 	}
@@ -1024,7 +1032,11 @@ ci_checked_text = |request, report| {
 								.to_str()
 						}, attempt ${source.attempt.to_str()} of ${source.head} (${
 							if source.lane == "pull_request" "a pull request run" else "a main run"
-						}), verified again; not built",
+						}), ${
+							if outcome.native_reused "worker reused"
+							else if outcome.base "cache candidate only"
+							else "artifact verified again"
+						}",
 					)
 					Err(Null) => []
 				}
