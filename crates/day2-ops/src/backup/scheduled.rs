@@ -616,7 +616,10 @@ mod tests {
             "instance":{"installation":"example","environment":"sandbox","apps":{}}
         }))?;
         let summary = json!({"fixture":"historical DATA only"});
-        session.stage = Stage::Complete { manifest, summary: summary.clone() };
+        session.stage = Stage::Complete {
+            manifest,
+            summary: summary.clone(),
+        };
         Ok(summary)
     }
 
@@ -673,27 +676,27 @@ mod tests {
     fn actual_final_post_does_not_replace_or_format_the_original_recipe_error() -> Result<()> {
         for missing in [false, true] {
             for retained in [false, true] {
-            let root = tempfile::tempdir()?;
-            let mut session = unprepared(root.path())?;
-            terminal_data(&mut session)?;
-            let primary = anyhow::Error::new(PrivatePrimary(73));
-            let address = std::ptr::from_ref(primary.downcast_ref::<PrivatePrimary>().unwrap());
-            if missing {
-                std::fs::remove_file(session.state.join("app.operation.lock"))?;
-            }
-            let recipe = if retained {
-                session.failure = Some(primary);
-                Err(anyhow::anyhow!("later recipe failure"))
-            } else {
-                Err(primary)
-            };
-            let error = session.finish(recipe).unwrap_err();
-            assert_eq!(error.downcast_ref::<PrivatePrimary>().unwrap().0, 73);
-            assert_eq!(
-                std::ptr::from_ref(error.downcast_ref::<PrivatePrimary>().unwrap()),
-                address
-            );
-            assert!(!root.path().join("must-not-exist").exists());
+                let root = tempfile::tempdir()?;
+                let mut session = unprepared(root.path())?;
+                terminal_data(&mut session)?;
+                let primary = anyhow::Error::new(PrivatePrimary(73));
+                let address = std::ptr::from_ref(primary.downcast_ref::<PrivatePrimary>().unwrap());
+                if missing {
+                    std::fs::remove_file(session.state.join("app.operation.lock"))?;
+                }
+                let recipe = if retained {
+                    session.failure = Some(primary);
+                    Err(anyhow::anyhow!("later recipe failure"))
+                } else {
+                    Err(primary)
+                };
+                let error = session.finish(recipe).unwrap_err();
+                assert_eq!(error.downcast_ref::<PrivatePrimary>().unwrap().0, 73);
+                assert_eq!(
+                    std::ptr::from_ref(error.downcast_ref::<PrivatePrimary>().unwrap()),
+                    address
+                );
+                assert!(!root.path().join("must-not-exist").exists());
             }
         }
         Ok(())
@@ -705,24 +708,43 @@ mod tests {
         if production.matches(finish).count() != 1 {
             return false;
         }
-        let Some((body, _)) = production.split_once(finish).unwrap().1.split_once(
-            "\n}\n\n/// Execute the installed compiled recipe"
-        ) else { return false };
+        let Some((body, _)) = production
+            .split_once(finish)
+            .unwrap()
+            .1
+            .split_once("\n}\n\n/// Execute the installed compiled recipe")
+        else {
+            return false;
+        };
         let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
         let post = "letpost=self.lease.check(&self.state,&self.app);";
-        let Some((before, after)) = compact.split_once(post) else { return false };
+        let Some((before, after)) = compact.split_once(post) else {
+            return false;
+        };
+        let Some((_, tail)) = body.split_once("})();") else {
+            return false;
+        };
+        let Some((gap, _)) = tail.split_once("let post = self.lease.check(&self.state, &self.app);") else {
+            return false;
+        };
+        if !gap.lines().all(|line| line.trim().is_empty() || line.trim().starts_with("//")) {
+            return false;
+        }
         // The sole early return is inside the already evaluated result closure.
         // It cannot bypass the independent post, or format/promote a later error.
         if !before.starts_with("letresult=(||{")
             || !before.contains("returnErr(primary);")
             || before.matches("return").count() != 1
-            || !before.contains("})();")
+            || before.matches("})();").count() != 1
             || compact.matches(post).count() != 1
-            || after != "match(result,post){(Err(primary),_)=>Err(primary),(Ok(_),Err(error))=>Err(error),(Ok(summary),Ok(()))=>Ok(summary),}}"
+            || after
+                != "match(result,post){(Err(primary),_)=>Err(primary),(Ok(_),Err(error))=>Err(error),(Ok(summary),Ok(()))=>Ok(summary),}}"
         {
             return false;
         }
-        let Some((_, run)) = production.split_once("fn run_with_runner(") else { return false };
+        let Some((_, run)) = production.split_once("fn run_with_runner(") else {
+            return false;
+        };
         let run: String = run.chars().filter(|c| !c.is_whitespace()).collect();
         run.matches("letoutcome=automation::run(").count() == 1
             && run.matches("session.finish(outcome)").count() == 1
@@ -744,18 +766,36 @@ mod tests {
                 "let post = self.lease.check(&self.state, &self.app);\n        match (result, post)",
                 "let post: Result<()> = Ok(());\n        match (result, post)",
             ),
-            ("        let post = self.lease.check(&self.state, &self.app);\n        match (result, post)",
-             "        return result;\n        let post = self.lease.check(&self.state, &self.app);\n        match (result, post)"),
-            ("(Ok(_), Err(error)) => Err(error)", "(Ok(summary), Err(_)) => Ok(summary)"),
-            ("(Err(primary), _) => Err(primary)", "(Err(primary), post) => { post?; Err(primary) }"),
+            (
+                "        let post = self.lease.check(&self.state, &self.app);\n        match (result, post)",
+                "        return result;\n        let post = self.lease.check(&self.state, &self.app);\n        match (result, post)",
+            ),
+            (
+                "(Ok(_), Err(error)) => Err(error)",
+                "(Ok(summary), Err(_)) => Ok(summary)",
+            ),
+            (
+                "(Err(primary), _) => Err(primary)",
+                "(Err(primary), post) => { post?; Err(primary) }",
+            ),
+            (
+                "        })();\n        // automation::run",
+                "        })();\n        Err::<(), anyhow::Error>(anyhow::anyhow!(\"bypass\"))?;\n        // automation::run",
+            ),
             ("session.finish(outcome)", "outcome"),
         ] {
             let changed = if old == "session.finish(outcome)" {
                 assert_eq!(suffix.matches(old).count(), 1);
-                format!("{prefix}{marker}{finish}\n}}\n\n/// Execute the installed compiled recipe{}", suffix.replacen(old, new, 1))
+                format!(
+                    "{prefix}{marker}{finish}\n}}\n\n/// Execute the installed compiled recipe{}",
+                    suffix.replacen(old, new, 1)
+                )
             } else {
                 assert_eq!(finish.matches(old).count(), 1);
-                format!("{prefix}{marker}{}\n}}\n\n/// Execute the installed compiled recipe{suffix}", finish.replacen(old, new, 1))
+                format!(
+                    "{prefix}{marker}{}\n}}\n\n/// Execute the installed compiled recipe{suffix}",
+                    finish.replacen(old, new, 1)
+                )
             };
             assert!(!final_post_is_closed(&changed));
         }
