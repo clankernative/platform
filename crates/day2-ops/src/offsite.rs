@@ -31,6 +31,7 @@ pub const COMPLETE: &str = "COMPLETE";
 const MAX_FILES: usize = 32_768;
 const MAX_DEPTH: usize = 16;
 const OBJECT_TIMEOUT: Duration = Duration::from_secs(900);
+mod complete;
 mod response;
 
 /// Where the token and the uploads go. `day2-backup` always uses
@@ -311,6 +312,24 @@ pub fn upload_gcs(
     );
     let mut relative = Vec::new();
     files(bundle, bundle, 0, &mut relative)?;
+    let manifest = fs::read(bundle.join("backup.json"))?;
+    let manifest_digest = day2::digest(&manifest);
+    let manifest_bytes = u64::try_from(manifest.len())?;
+    let mut manifest = Some(manifest);
+    let inventory = relative
+        .iter()
+        .map(|path| {
+            let name =
+                object_name(prefix, path).map_err(|_| anyhow::anyhow!("offsite_complete_name"))?;
+            let bytes = if path == Path::new("backup.json") {
+                manifest_bytes
+            } else {
+                fs::metadata(bundle.join(path))?.len()
+            };
+            Ok((name, bytes))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let marker = complete::prepare_marker_data(prefix, &manifest_digest, inventory)?;
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(OBJECT_TIMEOUT)
@@ -327,23 +346,35 @@ pub fn upload_gcs(
     let mut total = 0_u64;
     for path in &relative {
         let name = object_name(prefix, path)?;
-        let file = fs::File::open(bundle.join(path))?;
-        let bytes = file.metadata()?.len();
-        objects.push(uploader.put(
-            &name,
-            Body::sized(file, bytes),
-            bytes,
-            "application/octet-stream",
-        )?);
-        total += bytes;
+        let (body, bytes) = if path == Path::new("backup.json") {
+            // Hash, preflight inventory and actual upload share these exact
+            // captured bytes. Never reopen the pathname for this member.
+            let captured = manifest.take().context("offsite_complete_manifest")?;
+            let bytes = u64::try_from(captured.len())?;
+            // Preserve the other streamed members' non-replayable body shape.
+            (Body::sized(std::io::Cursor::new(captured), bytes), bytes)
+        } else {
+            let file = fs::File::open(bundle.join(path))?;
+            let bytes = file.metadata()?.len();
+            (Body::sized(file, bytes), bytes)
+        };
+        objects.push(uploader.put(&name, body, bytes, "application/octet-stream")?);
+        total = total.checked_add(bytes).context("offsite_complete_bytes")?;
     }
-    let manifest = fs::read(bundle.join("backup.json"))?;
-    let marker = serde_json::to_vec_pretty(&json!({
-        "format": 1,
-        "backup_json_sha256": day2::digest(&manifest),
-        "objects": objects.iter().map(|object| json!({"name":object["name"],"bytes":object["bytes"]})).collect::<Vec<_>>(),
-        "bytes": total,
-    }))?;
+    ensure!(manifest.is_none(), "offsite_complete_manifest");
+    let acknowledged = objects
+        .iter()
+        .map(|object| {
+            Ok((
+                object["name"]
+                    .as_str()
+                    .context("offsite_complete_reply")?
+                    .to_owned(),
+                object["bytes"].as_u64().context("offsite_complete_reply")?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    complete::verify_marker_data(&marker, prefix, &manifest_digest, &acknowledged)?;
     let marker_name = format!("{prefix}/{COMPLETE}");
     let marker_bytes = u64::try_from(marker.len())?;
     uploader.put(
@@ -356,7 +387,7 @@ pub fn upload_gcs(
         "bucket": bucket,
         "prefix": prefix,
         "objects": objects.len() + 1,
-        "bytes": total + marker_bytes,
+        "bytes": total.checked_add(marker_bytes).context("offsite_complete_bytes")?,
         "complete": format!("gs://{bucket}/{marker_name}"),
     }))
 }
@@ -390,6 +421,10 @@ mod tests {
             body: String,
         },
         AcceptThenClose(String),
+        ReplaceManifestOnFirstObject {
+            path: PathBuf,
+            replacement: Vec<u8>,
+        },
     }
 
     /// A minimal in-process HTTP/1.1 server standing in for both the GKE
@@ -449,6 +484,11 @@ mod tests {
                         .find(|(key, _)| key == "name")
                         .map(|(_, value)| value.into_owned())
                         .unwrap_or_default();
+                    if let Fault::ReplaceManifestOnFirstObject { path, replacement } = &fault
+                        && name.ends_with("/app.sqlite")
+                    {
+                        fs::write(path, replacement).unwrap();
+                    }
                     match &fault {
                         Fault::Status(status, failing) if name.ends_with(failing.as_str()) => {
                             (*status, "{}".into(), false)
@@ -801,7 +841,7 @@ mod tests {
     #[test]
     fn accepted_member_or_complete_with_lost_ack_remains_local_failure_without_retry() -> Result<()>
     {
-        for suffix in ["app.sqlite", COMPLETE] {
+        for suffix in ["app.sqlite", "backup.json", COMPLETE] {
             let directory = bundle()?;
             let (endpoints, seen) = mock(Fault::AcceptThenClose(suffix.into()))?;
             assert!(upload_gcs(directory.path(), "example-backups", "app/x", &endpoints).is_err());
@@ -822,10 +862,57 @@ mod tests {
                 let marker: Value = serde_json::from_slice(&accepted[0].body)?;
                 assert_eq!(marker["objects"].as_array().unwrap().len(), 5);
                 assert_eq!(requests.len(), 7);
+            } else if suffix == "backup.json" {
+                assert_eq!(requests.len(), 5);
+                assert_eq!(accepted[0].body, br#"{"format":2}"#);
             } else {
                 assert_eq!(requests.len(), 2);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_replacement_during_an_earlier_upload_cannot_split_body_and_marker_digest()
+    -> Result<()> {
+        let directory = bundle()?;
+        let path = directory.path().join("backup.json");
+        let captured = fs::read(&path)?;
+        let replacement = br#"{"format":9}"#.to_vec();
+        assert_eq!(captured.len(), replacement.len());
+        assert_ne!(captured, replacement);
+        let (endpoints, seen) = mock(Fault::ReplaceManifestOnFirstObject {
+            path: path.clone(),
+            replacement: replacement.clone(),
+        })?;
+        upload_gcs(directory.path(), "example-backups", "app/x", &endpoints)?;
+        assert_eq!(fs::read(&path)?, replacement, "actual server-side cut ran");
+        let requests = seen.lock().unwrap();
+        let manifest = requests
+            .iter()
+            .find(|request| query(request, "name").as_deref() == Some("app/x/backup.json"))
+            .unwrap();
+        assert_eq!(
+            manifest.body, captured,
+            "send the exact captured bytes, not the later pathname"
+        );
+        let marker = requests.last().unwrap();
+        assert_eq!(query(marker, "name").as_deref(), Some("app/x/COMPLETE"));
+        let marker: Value = serde_json::from_slice(&marker.body)?;
+        assert_eq!(marker["backup_json_sha256"], day2::digest(&manifest.body));
+        assert_ne!(marker["backup_json_sha256"], day2::digest(&replacement));
+        Ok(())
+    }
+
+    #[test]
+    fn reserved_complete_member_refuses_before_metadata_or_any_object_send() -> Result<()> {
+        let directory = bundle()?;
+        fs::write(directory.path().join(COMPLETE), b"stale synthetic marker")?;
+        let (endpoints, seen) = mock(Fault::None)?;
+        let error =
+            upload_gcs(directory.path(), "example-backups", "app/x", &endpoints).unwrap_err();
+        assert_eq!(error.to_string(), "offsite_complete_name");
+        assert!(seen.lock().unwrap().is_empty());
         Ok(())
     }
 
