@@ -135,6 +135,137 @@ fn reconciled_overrun_still_freezes_admission_and_restore_cannot_assert_old_usag
     Ok(())
 }
 
+/// A serial share budget held by one unknown Drive share blocks every later
+/// share. Maintenance settles it only within the quote, and returns the
+/// unknown record, with its correlation, beside the receipt.
+#[test]
+fn maintenance_reconciliation_stays_within_the_quote_and_returns_its_evidence() -> Result<()> {
+    let mut db = database()?;
+    let operator = crate::authority_state::LocalOperator::assert_local("ops@example.com")?;
+    let serial = BTreeMap::from([(
+        "shares".into(),
+        BudgetDefinition {
+            revision: 1,
+            scope: BudgetScope::Connection,
+            period_seconds: 3600,
+            limits: BudgetLimits {
+                concurrency: Some(1),
+                ..BudgetLimits::default()
+            },
+        },
+    )]);
+    let mut share = request("fx_share_attempt_1", serial.clone());
+    share.quote = Consumption {
+        calls: 19,
+        bytes: 4096,
+        cost_microunits: 0,
+        concurrency: 1,
+    };
+    let reservation = reserve(&mut db, &share)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    settle_in(&tx, &reservation, &Settlement::Unknown)?;
+    tx.commit()?;
+    db.execute_batch("CREATE TABLE day2_resource_correlations(attempt TEXT PRIMARY KEY,exchanges TEXT NOT NULL) STRICT")?;
+    db.execute(
+        "INSERT INTO day2_resource_correlations VALUES(?1,?2)",
+        params![
+            reservation.id,
+            r#"[{"phase":"google_workspace_drive","http_status":null,"request_id":null,"statement_handle":null}]"#
+        ],
+    )?;
+    let mut next = request("fx_next_attempt_1", serial.clone());
+    next.quote = share.quote.clone();
+    assert!(
+        reserve(&mut db, &next)
+            .unwrap_err()
+            .to_string()
+            .contains("exhausted"),
+        "the held slot blocks the next share"
+    );
+    let reconciliation = UsageReconciliation {
+        id: "wonderchrome-share-2026-11-30".into(),
+        ledger_id: reservation.ledger_id.clone(),
+        reservation: reservation.id.clone(),
+        actual: Consumption {
+            calls: 19,
+            bytes: 4096,
+            ..Consumption::default()
+        },
+        reason: "Drive permission create timed out; the attempt is terminal".into(),
+        proof: "correlation google_workspace_drive without status; settled at the quote".into(),
+    };
+    // Malformed requests are refused by the store-free checks.
+    let refused = |change: fn(&mut UsageReconciliation), code: &str| {
+        let mut malformed = reconciliation.clone();
+        change(&mut malformed);
+        let error = malformed.validate().unwrap_err().to_string();
+        assert!(error.contains(code), "{error}");
+    };
+    refused(|r| r.actual.concurrency = 1, "requires_terminal_outcome");
+    refused(|r| r.reservation = "fx share".into(), "reservation_invalid");
+    refused(|r| r.ledger_id.clear(), "reservation_invalid");
+    refused(|r| r.proof = " ".into(), "evidence_required");
+    refused(|r| r.id = "x".repeat(257), "evidence_required");
+    // Above the quote in any unit is refused and changes nothing.
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for over in [
+        Consumption {
+            calls: 20,
+            ..reconciliation.actual.clone()
+        },
+        Consumption {
+            bytes: 4097,
+            ..reconciliation.actual.clone()
+        },
+        Consumption {
+            cost_microunits: 1,
+            ..reconciliation.actual.clone()
+        },
+    ] {
+        let over = UsageReconciliation {
+            actual: over,
+            ..reconciliation.clone()
+        };
+        let error = reconcile_usage_within_quote_in(&tx, &operator, &over)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("exceeds_quote"), "{error}");
+    }
+    tx.commit()?;
+    let held = inspect(&mut db)?;
+    assert_eq!(held.unknown_usage.len(), 1);
+    let slot = |usage: &LedgerStatus| {
+        usage
+            .accounts
+            .iter()
+            .find(|account| account.budget_id == "shares" && account.unit == "concurrency")
+            .map(|account| (account.used, account.reserved))
+    };
+    assert_eq!(slot(&held), Some((0, 1)));
+    assert!(!held.frozen_after_overrun);
+    // Within the quote it settles, releasing the slot, and returns the evidence.
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (receipt, reconciled) = reconcile_usage_within_quote_in(&tx, &operator, &reconciliation)?;
+    assert!(receipt.settlement.settled && !receipt.settlement.overrun);
+    assert_eq!(receipt.operator, "ops@example.com");
+    let reconciled = reconciled.context("the settled unknown record")?;
+    assert_eq!(reconciled.reservation, reservation);
+    assert_eq!(reconciled.quote, share.quote);
+    assert_eq!(reconciled.exchanges[0]["phase"], "google_workspace_drive");
+    // An exact retry returns the same receipt and no record.
+    assert_eq!(
+        reconcile_usage_within_quote_in(&tx, &operator, &reconciliation)?,
+        (receipt, None)
+    );
+    tx.commit()?;
+    let usage = inspect(&mut db)?;
+    assert!(usage.unknown_usage.is_empty());
+    assert_eq!(slot(&usage), Some((0, 0)));
+    assert_eq!(usage.outstanding_attempts, 0);
+    reserve(&mut db, &next)?;
+    Ok(())
+}
+
 fn definition(scope: BudgetScope, calls: u64) -> BudgetDefinition {
     BudgetDefinition {
         revision: 1,

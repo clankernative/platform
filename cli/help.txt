@@ -49,6 +49,11 @@ PLATFORM OPERATIONS
   platform restore BACKUP NEW_DIR           Restore into a new directory.
   platform restore inspect BACKUP           Verify and identify an archive; grants no restore approval.
   platform infra plan CONFIG NEW_DIR        Run the pinned OpenTofu planner.
+  platform maintain OPERATION REQUEST       Run one GKE maintenance operation on an app's
+                                            store: inspect, backup, authority-apply,
+                                            recovery-abandon, reconcile-usage, activate,
+                                            mark-activated, rollout or runtime-rollout.
+                                            See deploy/gke/README.md.
 
   Platform operations return JSON receipts; errors use stderr and a nonzero
   exit code. Local development runs in the foreground until Ctrl-C.

@@ -115,7 +115,10 @@ cause `blocked`; reusing its `request_id` for a different request is refused.
   attempt), known result (the effect's result is recorded and its usage known),
   or unknown outcome (an attempt was admitted and the effect is unresolved, or
   its usage is unknown). Abandoning releases no budget: each reservation stays as
-  the attempt left it. Reconcile unknown outcomes with the provider as above. The
+  the attempt left it. Reconcile unknown outcomes with the provider as above, and
+  settle an unknown reservation's usage with `reconcile-usage` (on GKE, `day2
+  platform maintain reconcile-usage`; see
+  [resource enforcement](RESOURCE-ENFORCEMENT.md)). The
   receipt describes the moment of abandonment; a permit refused afterwards is
   recorded on its attempt.
 - It never retries, never cascades to the command requests the invocation made

@@ -94,6 +94,8 @@ pub enum Operation {
     AuthorityApply,
     /// Abandon listed invocations that will never finish, with the app stopped.
     RecoveryAbandon,
+    /// Settle one unknown budget reservation at reviewed usage, with the app stopped.
+    ReconcileUsage,
     Activate,
     /// Recovery for `activate` of a new artifact when its own stamp step failed.
     MarkActivated,
@@ -108,12 +110,13 @@ impl Operation {
             "backup" => Self::Backup,
             "authority-apply" => Self::AuthorityApply,
             "recovery-abandon" => Self::RecoveryAbandon,
+            "reconcile-usage" => Self::ReconcileUsage,
             "activate" => Self::Activate,
             "rollout" => Self::Rollout,
             "runtime-rollout" => Self::RuntimeRollout,
             "mark-activated" => Self::MarkActivated,
             _ => bail!(
-                "maintain operation must be inspect, backup, authority-apply, recovery-abandon, activate, mark-activated, rollout or runtime-rollout"
+                "maintain operation must be inspect, backup, authority-apply, recovery-abandon, reconcile-usage, activate, mark-activated, rollout or runtime-rollout"
             ),
         })
     }
@@ -124,6 +127,7 @@ impl Operation {
             Self::Backup => "backup",
             Self::AuthorityApply => "authority-apply",
             Self::RecoveryAbandon => "recovery-abandon",
+            Self::ReconcileUsage => "reconcile-usage",
             Self::Activate => "activate",
             Self::Rollout => "rollout",
             Self::RuntimeRollout => "runtime-rollout",
@@ -149,7 +153,7 @@ impl Operation {
         match self {
             Self::Inspect | Self::MarkActivated => 0,
             // The verified backup.
-            Self::Backup | Self::AuthorityApply | Self::RecoveryAbandon => 1,
+            Self::Backup | Self::AuthorityApply | Self::RecoveryAbandon | Self::ReconcileUsage => 1,
             // The backup, which the rehearsal then migrates as its copy, and
             // the WAL and SQLite temporary files that migration grows. The
             // real migration's WAL is on the app's volume; its temporary files
@@ -377,6 +381,11 @@ pub struct Request {
     /// idempotency key and artifact. Only that operation takes them.
     #[serde(default)]
     pub abandon: Vec<day2::recovery::Request>,
+    /// The unknown budget reservation `reconcile-usage` settles, as
+    /// `day2 platform resources reconcile-usage` takes it. Only that operation
+    /// takes it.
+    #[serde(default)]
+    pub reconcile: Option<day2::budget::UsageReconciliation>,
     /// Skip the typed confirmation; recorded in the journal.
     #[serde(default)]
     pub yes: bool,
@@ -537,6 +546,15 @@ impl Request {
                 self.abandon.is_empty(),
                 "only recovery-abandon lists invocations to abandon"
             );
+        }
+        match (&self.reconcile, operation) {
+            // The store-free checks, so a malformed request never stops the app.
+            (Some(reconcile), Operation::ReconcileUsage) => reconcile
+                .validate()
+                .context("reconcile-usage settles one valid unknown reservation")?,
+            (None, Operation::ReconcileUsage) => bail!("reconcile-usage requires reconcile"),
+            (Some(_), _) => bail!("only reconcile-usage takes a reconciliation"),
+            (None, _) => {}
         }
         Ok(())
     }
@@ -3092,6 +3110,7 @@ impl Session {
                         Operation::Backup
                             | Operation::AuthorityApply
                             | Operation::RecoveryAbandon
+                            | Operation::ReconcileUsage
                             | Operation::Activate
                             | Operation::Rollout
                             | Operation::RuntimeRollout
@@ -3193,6 +3212,53 @@ impl Session {
                 );
                 let result = json!({"abandoned": receipts});
                 self.record("recovery-abandoned", result.clone())?;
+                self.state.result = Some(result.clone());
+                Ok(result)
+            }
+            "reconcile-usage" => {
+                ensure!(
+                    self.operation == Operation::ReconcileUsage
+                        && self.state.backup.is_some()
+                        && self.state.confirmed
+                        && self.state.result.is_none(),
+                    "reconcile-usage needs a verified backup and a confirmation, once"
+                );
+                let reconcile = self.request.reconcile.clone().context("reconcile")?;
+                eprintln!("== reconcile usage (reservation {})", reconcile.reservation);
+                self.record("reconcile-usage", json!({"reconcile": reconcile}))?;
+                // One transaction: a refusal changes nothing. The id is the
+                // reconciliation's idempotency key, so rerunning the same
+                // request file returns the committed receipt.
+                let raw = self.exec(
+                    &[
+                        DAY2,
+                        "reconcile-usage",
+                        CURRENT,
+                        &app,
+                        &operator,
+                        &serde_json::to_string(&reconcile)?,
+                    ],
+                    Duration::from_secs(600),
+                )?;
+                let reconciled: Value = serde_json::from_str(raw.trim())?;
+                let receipt: day2::budget::UsageReconciliationReceipt =
+                    serde_json::from_value(reconciled["receipt"].clone())
+                        .context("reconcile-usage returned no receipt")?;
+                ensure!(
+                    receipt.request == reconcile
+                        && receipt.operator == operator
+                        && receipt.settlement.settled
+                        && !receipt.settlement.overrun
+                        && receipt.settlement.reservation.id == reconcile.reservation
+                        && receipt.settlement.reservation.ledger_id == reconcile.ledger_id,
+                    "reconcile-usage returned another reservation's receipt"
+                );
+                let result = json!({
+                    "receipt": receipt,
+                    "reconciled": reconciled["reconciled"],
+                    "usage": reconciled["usage"],
+                });
+                self.record("usage-reconciled", result.clone())?;
                 self.state.result = Some(result.clone());
                 Ok(result)
             }
@@ -4581,6 +4647,25 @@ impl Session {
                     "abandon",
                 )
             }
+            Operation::ReconcileUsage => {
+                ensure!(
+                    self.state.backup.is_some(),
+                    "confirm after the backup is copied"
+                );
+                let reconcile = self.request.reconcile.as_ref().context("reconcile")?;
+                (
+                    format!(
+                        "Type 'reconcile' to settle unknown reservation {} of {} on ledger {} at {} call(s), {} byte(s) and {} cost microunits: ",
+                        reconcile.reservation,
+                        self.request.app,
+                        reconcile.ledger_id,
+                        reconcile.actual.calls,
+                        reconcile.actual.bytes,
+                        reconcile.actual.cost_microunits
+                    ),
+                    "reconcile",
+                )
+            }
             _ => bail!("{} needs no confirmation", self.operation.name()),
         };
         ensure!(!self.state.confirmed, "already confirmed");
@@ -4792,6 +4877,9 @@ impl Session {
             }
             Operation::RecoveryAbandon => {
                 ensure!(self.state.result.is_some(), "recovery-abandon has not run")
+            }
+            Operation::ReconcileUsage => {
+                ensure!(self.state.result.is_some(), "reconcile-usage has not run")
             }
             Operation::Activate => ensure!(
                 self.state.marked,

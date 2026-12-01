@@ -143,6 +143,10 @@ struct FakeCluster {
     denied_operator: Option<String>,
     /// An invocation `day2 recovery-abandon` refuses, refusing the whole list.
     refused_invocation: Option<String>,
+    /// A reservation `day2 reconcile-usage` refuses as not unknown.
+    refused_reservation: Option<String>,
+    /// `day2 reconcile-usage` answers with another reservation's receipt.
+    misreported_reservation: bool,
     /// An orphaned request `day2 migration-apply` abandons in the rehearsal copy.
     orphaned_request: Option<String>,
     drop_on_copy_out: Option<String>,
@@ -617,6 +621,36 @@ impl Cluster for FakeCluster {
                     children: Vec::new(),
                 }).collect::<Vec<_>>())?
             }
+            ["exec", _, "--", DAY2, "reconcile-usage", CURRENT, "example_app", operator, request] => {
+                ensure!(
+                    self.denied_operator.as_deref() != Some(*operator),
+                    "Error: budget_usage_reconciliation_operator_required"
+                );
+                let mut request: day2::budget::UsageReconciliation = day2::json::decode(request.as_bytes())?;
+                // Like `day2 reconcile-usage`: a refusal changes nothing.
+                ensure!(
+                    Some(&request.reservation) != self.refused_reservation.as_ref(),
+                    "Error: budget_usage_reconciliation_requires_unknown"
+                );
+                let quote = json!({"calls":19,"bytes":4096,"cost_microunits":0,"concurrency":1});
+                let reconciled = json!({"reservation":{"id":request.reservation,"ledger_id":request.ledger_id},
+                    "quote":quote,"exchanges":[{"phase":"google_workspace_drive","http_status":null,
+                    "request_id":null,"statement_handle":null}]});
+                if self.misreported_reservation {
+                    request.reservation = "fx_other_attempt_1".into();
+                }
+                json!({
+                    "receipt": {
+                        "request": request,
+                        "operator": operator,
+                        "settlement": {"reservation":{"id":request.reservation,"ledger_id":request.ledger_id},
+                            "settled":true,"overrun":false},
+                    },
+                    "reconciled": reconciled,
+                    "usage": {"ledger_id":request.ledger_id,"unknown_usage":[]},
+                })
+                .to_string()
+            }
             ["exec", _, "--", "cat", file] => fs::read_to_string(self.pod_path(file))?,
             other => bail!("unexpected kubectl {other:?}"),
         })
@@ -677,6 +711,15 @@ impl Harness {
                  "reason": "sync blocked by a policy change"},
             ]);
         }
+        if operation == Operation::ReconcileUsage {
+            request["reconcile"] = json!({
+                "id": "reconcile-share-1", "ledger_id": format!("sha256:{}", "b".repeat(64)),
+                "reservation": "fx_share_attempt_1",
+                "actual": {"calls": 19, "bytes": 4096, "cost_microunits": 0, "concurrency": 0},
+                "reason": "the Drive permission create timed out; the attempt is terminal",
+                "proof": "correlation google_workspace_drive without status; owner sees no grant",
+            });
+        }
         if operation.targeted() {
             request["target"] = json!({"instance": target_file, "app_image": self.target.reference,
                 "artifact_id": self.target.artifact_id});
@@ -714,6 +757,8 @@ impl Harness {
             fail_on: None,
             denied_operator: None,
             refused_invocation: None,
+            refused_reservation: None,
+            misreported_reservation: false,
             orphaned_request: None,
             drop_on_copy_out: None,
             annotations: self.annotations.clone(),
@@ -2911,6 +2956,243 @@ fn only_recovery_abandon_lists_invocations_and_each_once() -> Result<()> {
             .any(|verb| verb == "scale --replicas=0")
     );
     assert!(abandon_calls(&harness).is_empty());
+    Ok(())
+}
+
+/// The `day2 reconcile-usage` calls the session made, as their requests.
+fn reconcile_calls(harness: &Harness) -> Vec<Value> {
+    harness
+        .calls
+        .borrow()
+        .iter()
+        .filter(|call| call.iter().any(|arg| arg == "reconcile-usage"))
+        .map(|call| serde_json::from_str(call.last().unwrap()).unwrap())
+        .collect()
+}
+
+fn reconciliation(harness: &Harness) -> Result<Value> {
+    let request: Value =
+        serde_json::from_slice(&fs::read(harness.directory.path().join("request.json"))?)?;
+    Ok(request["reconcile"].clone())
+}
+
+#[test]
+fn reconcile_usage_needs_a_backup_and_a_confirmation_and_restores_the_app() -> Result<()> {
+    let harness = Harness::new();
+    let mut session = harness.open(Operation::ReconcileUsage, |_| {}, true)?;
+    prepare(&mut session)?;
+    ensure!(
+        session.workflow("reconcile-usage").is_err(),
+        "needs backup and confirmation"
+    );
+    ensure!(session.confirm().is_err(), "confirm after the backup");
+    session.workflow("backup")?;
+    session.copy_backup()?;
+    ensure!(
+        session.workflow("reconcile-usage").is_err(),
+        "needs a confirmation"
+    );
+    ensure!(
+        session.workflow("recovery-abandon").is_err(),
+        "recovery-abandon belongs to its own operation"
+    );
+    session.confirm()?;
+    assert_eq!(*harness.asked.borrow(), 1, "the operator confirmed once");
+    let result = session.workflow("reconcile-usage")?;
+    ensure!(
+        session.workflow("reconcile-usage").is_err(),
+        "reconciles once per session"
+    );
+    let receipt = session.finish()?;
+    // The receipt: the operation's, with the command's receipt for exactly the
+    // reviewed request, the unknown record it settled and the ledger after it.
+    assert_eq!(receipt["operation"], "reconcile-usage");
+    assert_eq!(receipt["replicas_restored"], true);
+    assert!(receipt["backup"].is_string());
+    assert_eq!(receipt["result"], result);
+    let reviewed = reconciliation(&harness)?;
+    assert_eq!(result["receipt"]["request"], reviewed);
+    assert_eq!(result["receipt"]["operator"], "ops@example.com");
+    assert_eq!(
+        result["receipt"]["settlement"],
+        json!({"reservation": {"id": reviewed["reservation"], "ledger_id": reviewed["ledger_id"]},
+            "settled": true, "overrun": false})
+    );
+    assert_eq!(result["reconciled"]["quote"]["calls"], 19);
+    assert_eq!(
+        result["reconciled"]["exchanges"][0]["phase"],
+        "google_workspace_drive"
+    );
+    assert!(result["usage"]["unknown_usage"].as_array().is_some());
+    // One call carried the reviewed request exactly.
+    assert_eq!(reconcile_calls(&harness), vec![reviewed]);
+    // It ran only while the app was stopped, after the backup.
+    let verbs = harness.verbs();
+    let stopped = verbs
+        .iter()
+        .position(|verb| verb == "scale --replicas=0")
+        .unwrap();
+    let reconciled = harness
+        .calls
+        .borrow()
+        .iter()
+        .position(|call| call.iter().any(|arg| arg == "reconcile-usage"))
+        .unwrap();
+    let restored = verbs
+        .iter()
+        .position(|verb| verb == "scale --replicas=1")
+        .unwrap();
+    assert!(stopped < reconciled && reconciled < restored);
+    let journal = harness.journal();
+    let step = |name: &str| journal.iter().position(|step| step == name).unwrap();
+    assert!(step("backup") < step("confirmed"));
+    assert!(step("confirmed") < step("reconcile-usage"));
+    assert!(step("reconcile-usage") < step("usage-reconciled"));
+    assert!(step("usage-reconciled") < step("finish"));
+    assert_eq!(harness.journal_details("usage-reconciled"), vec![result]);
+    Ok(())
+}
+
+#[test]
+fn a_refused_reconcile_usage_changes_nothing_restores_the_app_and_its_request_file_reruns()
+-> Result<()> {
+    for refusal in ["operator", "not-unknown", "receipt", "declined"] {
+        let harness = Harness::new();
+        let mut session = harness.open(
+            Operation::ReconcileUsage,
+            |cluster| match refusal {
+                "operator" => cluster.denied_operator = Some("ops@example.com".into()),
+                "not-unknown" => cluster.refused_reservation = Some("fx_share_attempt_1".into()),
+                "receipt" => cluster.misreported_reservation = true,
+                _ => {}
+            },
+            refusal != "declined",
+        )?;
+        prepare(&mut session)?;
+        session.workflow("backup")?;
+        session.copy_backup()?;
+        if refusal == "declined" {
+            ensure!(session.confirm().is_err(), "the operator said no");
+        } else {
+            session.confirm()?;
+        }
+        let refused = session.workflow("reconcile-usage");
+        ensure!(refused.is_err(), "{refusal} is refused");
+        ensure!(session.finish().is_err(), "reconcile-usage has not run");
+        drop(session);
+        assert!(harness.scaled_up() && harness.deleted_pod(), "{refusal}");
+        assert!(
+            !harness
+                .journal()
+                .iter()
+                .any(|step| step == "usage-reconciled"),
+            "{refusal}"
+        );
+        let expected = if refusal == "declined" { 0 } else { 1 };
+        assert_eq!(reconcile_calls(&harness).len(), expected, "{refusal}");
+        // The same request file in a new session settles it.
+        let mut session = harness.open(Operation::ReconcileUsage, |_| {}, true)?;
+        prepare(&mut session)?;
+        session.workflow("backup")?;
+        session.copy_backup()?;
+        session.confirm()?;
+        session.workflow("reconcile-usage")?;
+        assert_eq!(session.finish()?["replicas_restored"], true);
+        assert_eq!(
+            reconcile_calls(&harness).last(),
+            Some(&reconciliation(&harness)?)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn only_reconcile_usage_takes_a_reconciliation_checked_before_anything_stops() -> Result<()> {
+    let harness = Harness::new();
+    let path = harness.request(Operation::ReconcileUsage);
+    let base: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let refused = |operation: Operation, change: &dyn Fn(&mut Value), code: &str| -> Result<()> {
+        let mut request = base.clone();
+        change(&mut request);
+        fs::write(&path, request.to_string())?;
+        let error = Session::open(operation.name(), &path, harness.tools(|_| {}, true))
+            .err()
+            .context("refused")?;
+        ensure!(format!("{error:#}").contains(code), "{error:#}");
+        Ok(())
+    };
+    let changes: [RequestChange; 9] = [
+        (
+            |request| request["reconcile"]["actual"]["concurrency"] = 1.into(),
+            "budget_usage_reconciliation_requires_terminal_outcome",
+        ),
+        (
+            |request| request["reconcile"]["proof"] = " ".into(),
+            "budget_usage_reconciliation_evidence_required",
+        ),
+        (
+            |request| request["reconcile"]["reason"] = "".into(),
+            "budget_usage_reconciliation_evidence_required",
+        ),
+        (
+            |request| request["reconcile"]["reservation"] = "fx share".into(),
+            "budget_usage_reconciliation_reservation_invalid",
+        ),
+        (
+            |request| request["reconcile"]["ledger_id"] = "".into(),
+            "budget_usage_reconciliation_reservation_invalid",
+        ),
+        (
+            |request| request["reconcile"]["actual"]["calls"] = u64::MAX.into(),
+            "budget_integer_overflow",
+        ),
+        // Exact schemas: no unknown or missing fields.
+        (
+            |request| request["reconcile"]["evidence_url"] = "https://drive".into(),
+            "unknown field `evidence_url`",
+        ),
+        (
+            |request| {
+                request["reconcile"]["actual"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("bytes");
+            },
+            "missing field `bytes`",
+        ),
+        (
+            |request| {
+                request.as_object_mut().unwrap().remove("reconcile");
+            },
+            "reconcile-usage requires reconcile",
+        ),
+    ];
+    for (change, code) in changes {
+        refused(Operation::ReconcileUsage, &change, code)?;
+    }
+    refused(
+        Operation::ReconcileUsage,
+        &|request| {
+            request["abandon"] = json!([{"request_id": "a", "invocation": "b",
+                "expected_artifact": "c", "reason": "d"}]);
+        },
+        "only recovery-abandon lists invocations",
+    )?;
+    for operation in [Operation::Inspect, Operation::Backup] {
+        refused(
+            operation,
+            &|_| {},
+            "only reconcile-usage takes a reconciliation",
+        )?;
+    }
+    // Nothing was stopped and nothing reconciled.
+    assert!(
+        !harness
+            .verbs()
+            .iter()
+            .any(|verb| verb == "scale --replicas=0")
+    );
+    assert!(reconcile_calls(&harness).is_empty());
     Ok(())
 }
 

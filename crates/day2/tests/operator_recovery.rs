@@ -473,6 +473,122 @@ fn an_operator_leaves_orphaned_requests_to_a_migration() -> Result<()> {
     Ok(())
 }
 
+/// `day2 reconcile-usage`, which GKE maintenance runs, checks its operator as
+/// `day2 recovery-abandon` does and settles only an unknown reservation; each
+/// refusal changes nothing.
+#[test]
+fn stopped_usage_reconciliation_needs_a_recovery_operator_and_an_unknown_reservation() -> Result<()>
+{
+    let world = World::new()?;
+    let request = day2::budget::UsageReconciliation {
+        id: "reconcile-share".into(),
+        ledger_id: "sha256:ledger".into(),
+        reservation: "fx_missing_attempt_1".into(),
+        actual: day2::budget::Consumption::default(),
+        reason: "the share's outcome is unknown and its attempt is terminal".into(),
+        proof: "correlation reviewed by the operator".into(),
+    };
+    refused(
+        day2::resource_admin::reconcile_usage_stopped(
+            &world.runtime,
+            &LocalOperator::assert_local("viewer")?,
+            &request,
+        ),
+        "budget_usage_reconciliation_operator_required",
+    );
+    refused(
+        day2::resource_admin::reconcile_usage_stopped(&world.runtime, &operator()?, &request),
+        "budget_usage_reconciliation_requires_unknown",
+    );
+    let mut busy = request.clone();
+    busy.actual.concurrency = 1;
+    refused(
+        day2::resource_admin::reconcile_usage_stopped(&world.runtime, &operator()?, &busy),
+        "budget_usage_reconciliation_requires_terminal_outcome",
+    );
+    // A serial share slot held by an unknown outcome, as the adapter leaves it.
+    let quote = day2::budget::Consumption {
+        calls: 19,
+        bytes: 4096,
+        cost_microunits: 0,
+        concurrency: 1,
+    };
+    let share = |id: &str| day2::budget::ReservationRequest {
+        id: id.into(),
+        binding: "authority+resource+input".into(),
+        context: day2::budget::BudgetContext {
+            app: "reports".into(),
+            actor: "automation".into(),
+            connection: "google_workspace/share".into(),
+            invocation_root: "root".into(),
+            now: 100,
+        },
+        budgets: std::collections::BTreeMap::from([(
+            "shares".into(),
+            day2_capabilities::resources::BudgetDefinition {
+                revision: 1,
+                scope: day2_capabilities::resources::BudgetScope::Connection,
+                period_seconds: 3600,
+                limits: day2_capabilities::resources::BudgetLimits {
+                    concurrency: Some(1),
+                    ..Default::default()
+                },
+            },
+        )]),
+        quote: quote.clone(),
+    };
+    let reservation = {
+        let mut db = rusqlite::Connection::open(world.runtime.db())?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let reservation = day2::budget::reserve_in(&tx, &share("fx_share_attempt_1"))?;
+        day2::budget::settle_in(&tx, &reservation, &day2::budget::Settlement::Unknown)?;
+        tx.commit()?;
+        reservation
+    };
+    let held = |runtime: &day2::store::Runtime| -> Result<(usize, u64)> {
+        let mut db = rusqlite::Connection::open(runtime.db())?;
+        let tx = db.transaction()?;
+        let usage = day2::budget::inspect_in(&tx)?;
+        let slot = usage
+            .accounts
+            .iter()
+            .find(|account| account.unit == "concurrency")
+            .context("the share slot")?;
+        Ok((usage.unknown_usage.len(), slot.reserved))
+    };
+    assert_eq!(held(&world.runtime)?, (1, 1));
+    let settle = day2::budget::UsageReconciliation {
+        ledger_id: reservation.ledger_id.clone(),
+        reservation: reservation.id.clone(),
+        actual: day2::budget::Consumption {
+            concurrency: 0,
+            ..quote.clone()
+        },
+        ..request
+    };
+    let mut over = settle.clone();
+    over.actual.bytes = 4097;
+    refused(
+        day2::resource_admin::reconcile_usage_stopped(&world.runtime, &operator()?, &over),
+        "budget_usage_reconciliation_exceeds_quote",
+    );
+    assert_eq!(held(&world.runtime)?, (1, 1));
+    let settled =
+        day2::resource_admin::reconcile_usage_stopped(&world.runtime, &operator()?, &settle)?;
+    assert_eq!(settled["receipt"]["operator"], "admin");
+    assert_eq!(settled["receipt"]["settlement"]["settled"], true);
+    assert_eq!(settled["receipt"]["settlement"]["overrun"], false);
+    assert_eq!(settled["reconciled"]["reservation"]["id"], reservation.id);
+    assert_eq!(settled["reconciled"]["quote"]["calls"], 19);
+    assert_eq!(held(&world.runtime)?, (0, 0));
+    // An exact retry returns the same receipt; the record is already settled.
+    let again =
+        day2::resource_admin::reconcile_usage_stopped(&world.runtime, &operator()?, &settle)?;
+    assert_eq!(again["receipt"], settled["receipt"]);
+    assert!(again["reconciled"].is_null());
+    Ok(())
+}
+
 #[test]
 fn a_list_is_abandoned_all_or_nothing_and_checked_before_any_change() -> Result<()> {
     // Reads cut off before the policy change that blocks the notify are blocked

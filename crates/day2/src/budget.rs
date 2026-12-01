@@ -165,6 +165,39 @@ pub struct UsageReconciliation {
     pub proof: String,
 }
 
+impl UsageReconciliation {
+    /// The checks that need no store, so a malformed request is refused before
+    /// an app is stopped for it.
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.id.is_empty()
+                && self.id.len() <= 256
+                && !self.reason.trim().is_empty()
+                && self.reason.len() <= 4096
+                && !self.proof.trim().is_empty()
+                && self.proof.len() <= 4096,
+            "budget_usage_reconciliation_evidence_required"
+        );
+        let token = |value: &str| {
+            !value.is_empty()
+                && value.len() <= 256
+                && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+        };
+        ensure!(
+            token(&self.ledger_id) && token(&self.reservation),
+            "budget_usage_reconciliation_reservation_invalid"
+        );
+        ensure!(
+            self.actual.concurrency == 0,
+            "budget_usage_reconciliation_requires_terminal_outcome"
+        );
+        for unit in UNITS {
+            integer(amount(&self.actual, unit))?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UsageReconciliationReceipt {
@@ -872,19 +905,7 @@ pub fn reconcile_usage_in(
     request: &UsageReconciliation,
 ) -> Result<UsageReconciliationReceipt> {
     atomic(connection, || {
-        ensure!(
-            !request.id.is_empty()
-                && request.id.len() <= 256
-                && !request.reason.trim().is_empty()
-                && request.reason.len() <= 4096
-                && !request.proof.trim().is_empty()
-                && request.proof.len() <= 4096,
-            "budget_usage_reconciliation_evidence_required"
-        );
-        ensure!(
-            request.actual.concurrency == 0,
-            "budget_usage_reconciliation_requires_terminal_outcome"
-        );
+        request.validate()?;
         let fingerprint = crate::digest(&serde_json::to_vec(request)?);
         let existing: Option<(String, String)> = connection
             .query_row(
@@ -932,6 +953,41 @@ pub fn reconcile_usage_in(
             params![request.id, fingerprint, serde_json::to_string(&receipt)?],
         )?;
         Ok(receipt)
+    })
+}
+
+/// [`reconcile_usage_in`] for an operator with no way to resolve an overrun
+/// afterwards, such as GKE maintenance: a settlement above the reservation's
+/// quote would freeze every later admission on the ledger, so it is refused
+/// and nothing changes. Also returns the unknown record it settled, with its
+/// bounded provider correlation, as the evidence the receipt answers; an exact
+/// retry of a committed reconciliation returns its receipt and no record.
+pub(crate) fn reconcile_usage_within_quote_in(
+    connection: &Connection,
+    operator: &crate::authority_state::LocalOperator,
+    request: &UsageReconciliation,
+) -> Result<(UsageReconciliationReceipt, Option<UnknownUsage>)> {
+    atomic(connection, || {
+        request.validate()?;
+        let unknown = inspect_in(connection)?
+            .unknown_usage
+            .into_iter()
+            .find(|unknown| unknown.reservation.id == request.reservation);
+        if let Some(unknown) = &unknown {
+            ensure!(
+                request.actual.calls <= unknown.quote.calls
+                    && request.actual.bytes <= unknown.quote.bytes
+                    && request.actual.cost_microunits <= unknown.quote.cost_microunits,
+                "budget_usage_reconciliation_exceeds_quote"
+            );
+        }
+        let receipt = reconcile_usage_in(connection, operator, request)?;
+        // Charges reserve per account; the settlement is the final word.
+        ensure!(
+            !receipt.settlement.overrun,
+            "budget_usage_reconciliation_exceeds_quote"
+        );
+        Ok((receipt, unknown))
     })
 }
 

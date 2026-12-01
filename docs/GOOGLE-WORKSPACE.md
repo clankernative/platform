@@ -474,8 +474,10 @@ that cannot read the create's answer lists again before it answers.
   attempt lists first and answers `AlreadyShared` if the first one landed.
   It admits nothing after an unknown outcome.
 - **After an unknown outcome.** The held reservation blocks every later
-  action on its budget until an installation administrator reconciles it, as
-  a Linear write's does under a one-slot budget
+  action on its budget until it is reconciled, as a Linear write's does under
+  a one-slot budget. Locally, an installation administrator reconciles it; on
+  GKE, an instance operator or an administrator of the app's policy does,
+  through `day2 platform maintain reconcile-usage` (below)
   ([LINEAR-SIMULATION.md](LINEAR-SIMULATION.md)):
 
   ```text
@@ -488,6 +490,33 @@ that cannot read the create's answer lists again before it answers.
   [RESOURCE-ENFORCEMENT.md](RESOURCE-ENFORCEMENT.md) for the request. Then
   the application issues a new command; the new share lists first, so it
   answers `AlreadyShared` if the first one landed.
+
+  On GKE, run it with the app stopped through `day2 platform maintain
+  reconcile-usage` (see RESOURCE-ENFORCEMENT.md). For a share, the request's
+  `reconcile` holds:
+
+  - `reservation`: the share's attempt, `<effect>_attempt_<n>`, held unknown;
+    `ledger_id`: the ledger that holds it. Both are in the app's store only.
+    On GKE, read them from a `day2 platform maintain backup` copy (or the
+    latest offsite backup) opened read-only: the reservation is an `id` in
+    `day2_budget_unknown` with no row in `day2_budget_settlements`, and its
+    row in `day2_budget_reservations` carries its `ledger_id`, which must be
+    `day2_budget_meta`'s, and its quote (`request`). A reservation that is not
+    an unsettled unknown one there is refused and nothing changes.
+  - `actual`: `concurrency` 0, since the attempt returned and nothing is in
+    flight. The meter's calls and bytes are not kept for an unknown outcome,
+    but the attempt never spends more than its reserved envelope: nothing is
+    retried and every read is bounded. Settling at the quote's `calls`, `bytes`
+    and `cost_microunits` is therefore an upper bound. More than the quote is
+    refused.
+  - `reason` and `proof`, recorded as the operator's assertion. The platform
+    reads neither Drive nor Google's logs for it: the maintenance pod holds no
+    provider credential. Cite the attempt, the failure code and time from the
+    app's log, and the correlation (the receipt's `reconciled` record repeats it).
+    Whether the grant landed decides nothing here, since the next share lists
+    first; to record it, the file's owner checks its sharing in Drive, or a
+    Workspace administrator reads the Drive audit log for the file around
+    the failure.
 - **Give shares their own budget.** A slot that grants `share_artifact` must
   bind a budget with `concurrency` 1, or resource validation refuses it
   (`google_workspace_share_requires_a_serial_budget`). Shares on that budget
