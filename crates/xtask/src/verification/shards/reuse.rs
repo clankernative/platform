@@ -762,7 +762,10 @@ mod tests {
         for (pointer, value) in [
             (format!("/jobs/jobs/{job}/name"), json!("unrelated")),
             (format!("/jobs/jobs/{job}/conclusion"), json!("failure")),
-            (format!("/checks/check_runs/{check}/name"), json!("unrelated")),
+            (
+                format!("/checks/check_runs/{check}/name"),
+                json!("unrelated"),
+            ),
             (format!("/checks/check_runs/{check}/app/id"), json!(1)),
         ] {
             let mut changed = serde_json::to_value(&candidate)?;
