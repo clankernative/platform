@@ -421,7 +421,7 @@ mod tests {
             body: String,
         },
         AcceptThenClose(String),
-        ReplaceManifestOnFirstObject {
+        ReplaceMemberOnFirstObject {
             path: PathBuf,
             replacement: Vec<u8>,
         },
@@ -484,7 +484,7 @@ mod tests {
                         .find(|(key, _)| key == "name")
                         .map(|(_, value)| value.into_owned())
                         .unwrap_or_default();
-                    if let Fault::ReplaceManifestOnFirstObject { path, replacement } = &fault
+                    if let Fault::ReplaceMemberOnFirstObject { path, replacement } = &fault
                         && name.ends_with("/app.sqlite")
                     {
                         fs::write(path, replacement).unwrap();
@@ -881,7 +881,7 @@ mod tests {
         let replacement = br#"{"format":9}"#.to_vec();
         assert_eq!(captured.len(), replacement.len());
         assert_ne!(captured, replacement);
-        let (endpoints, seen) = mock(Fault::ReplaceManifestOnFirstObject {
+        let (endpoints, seen) = mock(Fault::ReplaceMemberOnFirstObject {
             path: path.clone(),
             replacement: replacement.clone(),
         })?;
@@ -913,6 +913,45 @@ mod tests {
             upload_gcs(directory.path(), "example-backups", "app/x", &endpoints).unwrap_err();
         assert_eq!(error.to_string(), "offsite_complete_name");
         assert!(seen.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn later_member_size_changes_leave_partial_objects_but_never_publish_complete() -> Result<()> {
+        for replacement in [Vec::new(), b"grew after inventory".to_vec()] {
+            let directory = bundle()?;
+            let path = directory.path().join("artifacts/abc/artifact.json");
+            assert_eq!(fs::read(&path)?, b"{}");
+            assert_ne!(replacement.len(), 2);
+            let (endpoints, seen) = mock(Fault::ReplaceMemberOnFirstObject {
+                path: path.clone(),
+                replacement: replacement.clone(),
+            })?;
+            let error =
+                upload_gcs(directory.path(), "example-backups", "app/x", &endpoints).unwrap_err();
+            assert_eq!(error.to_string(), "offsite_complete_mismatch");
+            assert_eq!(fs::read(path)?, replacement, "the real server cut ran");
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 6, "one token plus five successful member sends");
+            assert_eq!(seen[0].target, "/token");
+            let uploads = &seen[1..];
+            let names: Vec<_> = uploads.iter().map(|r| query(r, "name").unwrap()).collect();
+            assert_eq!(names, [
+                "app/x/app.sqlite",
+                "app/x/artifacts/abc/artifact.json",
+                "app/x/artifacts/abc/web/app.css",
+                "app/x/backup.json",
+                "app/x/providers/notifications.sqlite",
+            ]);
+            assert_eq!(uploads[1].body, replacement);
+            for request in uploads {
+                assert_eq!(request.method, "POST");
+                assert_eq!(query(request, "ifGenerationMatch").as_deref(), Some("0"));
+            }
+            // Exact closed mismatch comes after validating every member ACK.
+            // No retry or COMPLETE is allowed after either shrink or growth.
+            assert!(!names.iter().any(|name| name.ends_with("/COMPLETE")));
+        }
         Ok(())
     }
 
