@@ -6370,6 +6370,216 @@ fn backup_time_ordered(body: &str, required: &[&str]) -> bool {
     true
 }
 
+// Close every actual use of this budget, not just the old calls' presence.
+// Extra aliases, shadowing, field writes, context narrowing or arguments leave
+// an unaccounted path/use. Parse macro expressions too; unknown macro syntax
+// mentioning this variable cannot hide an extra mutable loan.
+fn backup_budget_uses(
+    block: &syn::Block,
+    root: &str,
+    bindings: usize,
+    budget_fields: usize,
+    expected: &[(&str, &str)],
+) -> bool {
+    use syn::parse::Parser;
+    use syn::visit::Visit;
+    struct Uses<'a> {
+        root: &'a str,
+        paths: usize,
+        bindings: usize,
+        budget_fields: usize,
+        uses: Vec<(String, String)>,
+        opaque: bool,
+    }
+    fn names(expression: &syn::Expr, root: &str) -> bool {
+        matches!(expression, syn::Expr::Path(path) if path.qself.is_none() && path.path.is_ident(root))
+    }
+    fn mentions(tokens: proc_macro2::TokenStream, root: &str) -> bool {
+        tokens.into_iter().any(|token| match token {
+            proc_macro2::TokenTree::Ident(ident) => ident == root,
+            proc_macro2::TokenTree::Group(group) => mentions(group.stream(), root),
+            _ => false,
+        })
+    }
+    impl<'ast> Visit<'ast> for Uses<'_> {
+        fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+            if path.qself.is_none() && path.path.is_ident(self.root) { self.paths += 1; }
+            syn::visit::visit_expr_path(self, path);
+        }
+        fn visit_pat_ident(&mut self, pattern: &'ast syn::PatIdent) {
+            if pattern.ident == self.root { self.bindings += 1; }
+            syn::visit::visit_pat_ident(self, pattern);
+        }
+        fn visit_expr_field(&mut self, field: &'ast syn::ExprField) {
+            if matches!(&field.member, syn::Member::Named(name) if name == "budget") { self.budget_fields += 1; }
+            syn::visit::visit_expr_field(self, field);
+        }
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if names(&call.receiver, self.root) {
+                self.uses.push(("method".into(), canonical(call.to_token_stream()).to_string()));
+            }
+            if call.args.iter().any(|arg| names(arg, self.root)) {
+                self.uses.push(("argument".into(), canonical(call.to_token_stream()).to_string()));
+            }
+            syn::visit::visit_expr_method_call(self, call);
+        }
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if call.args.iter().any(|arg| names(arg, self.root)) {
+                self.uses.push(("argument".into(), canonical(call.to_token_stream()).to_string()));
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+        fn visit_expr_struct(&mut self, value: &'ast syn::ExprStruct) {
+            for field in &value.fields {
+                if names(&field.expr, self.root) {
+                    self.uses.push(("field".into(), canonical(value.path.to_token_stream()).to_string()));
+                }
+            }
+            syn::visit::visit_expr_struct(self, value);
+        }
+        fn visit_macro(&mut self, value: &'ast syn::Macro) {
+            if !["ensure", "matches", "json"].iter().any(|name| value.path.is_ident(name)) {
+                self.opaque = true;
+                return;
+            }
+            if let Ok(expressions) = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated.parse2(value.tokens.clone()) {
+                for expression in expressions { self.visit_expr(&expression); }
+            } else if mentions(value.tokens.clone(), self.root) { self.opaque = true; }
+        }
+    }
+    let mut actual = Uses { root, paths: 0, bindings: 0, budget_fields: 0, uses: Vec::new(), opaque: false };
+    actual.visit_block(block);
+    !actual.opaque && actual.paths == expected.len() && actual.bindings == bindings && actual.budget_fields == budget_fields
+        && actual.uses == expected.iter().map(|(kind, value)| ((*kind).to_owned(), fragment(value))).collect::<Vec<_>>()
+}
+
+fn backup_read_budget_custody_contract(counter: &str, budgets: &str) -> bool {
+    let read = outer_selected_method(counter, "CounterRequest < '_ >", "read_retained");
+    let retained = outer_selected_function(budgets, "read_with_budget_retained");
+    let once = outer_selected_function(budgets, "read_once");
+    let rollback = outer_selected_method(budgets, "ReadTransaction", "rollback");
+    let call = outer_selected_method(budgets, "Budget", "call");
+    let post = outer_selected_method(counter, "CounterRequest < '_ >", "post");
+    let port = outer_selected_method(counter, "CounterReadPort < '_ , '_ , '_ , '_ >", "post");
+    let file = syn::parse_file(counter).unwrap();
+    let methods = file.items.iter().filter_map(|item| match item {
+        syn::Item::Impl(block) if block.trait_.is_some() && block.self_ty.to_token_stream().to_string() == "CounterReadPort < '_ , '_ , '_ , '_ >" => Some(block),
+        _ => None,
+    }).flat_map(|block| block.items.iter()).filter_map(|item| match item {
+        syn::ImplItem::Fn(method) => Some(method.sig.ident.to_string()),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let file = syn::parse_file(budgets).unwrap();
+    let decoding = file.items.iter().find_map(|item| match item {
+        syn::Item::Trait(item) if item.ident == "Port" => item.items.iter().find_map(|item| match item {
+            syn::TraitItem::Fn(method) if method.sig.ident == "decoding_sample" => method.default.as_ref(),
+            _ => None,
+        }),
+        _ => None,
+    });
+    // The whole mutable containers must not escape either. Keep these two
+    // fixed existing envelopes closed, including every error/unwind post;
+    // presence of the old budget calls alone would miss opaque_pending(pending).
+    canonical(read.block.to_token_stream()).to_string() == fragment(r#"{
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pending.enter(self)?;
+            ensure!(self.connection.selection == Digest::of(selection)? && names.matches_selection(selection), "epoch_counter_request_selection_changed");
+            self.check(stage)?;
+            let budget = self.request.acquisition.budget()?;
+            pending.read = Some(firestore::PendingEpochRead::new(budget));
+            firestore::read_with_budget_retained(&mut CounterReadPort { request: self, stage }, names, pending.read.as_mut().expect("installed actual coherent read"))
+        }));
+        let posted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_retained_read(stage, pending) }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posted, Ok(Ok(()))) { self.refuse(); pending.refuse(); }
+        settle_counter_read_result(requested, posted)?;
+        pending.state = CounterReadState::Checked; Ok(())
+    }"#)
+        && canonical(retained.block.to_token_stream()).to_string() == fragment(r#"{
+            let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ensure!(pending.state == PendingEpochReadState::Entered && pending.budget.is_some() && pending.observation.is_none(), "security_epoch_read_attempt_spent");
+                let budget = pending.budget.as_mut().expect("installed actual read budget");
+                let mut snapshot = read_once(port, budget, names)?;
+                if names.activate.is_none() && let Some(Versioned { value: AuthorityRecord { phase: Phase::ActiveFirstHolder { completion }, .. }, .. }) = &snapshot.root {
+                    let operation = completion.operation.clone();
+                    let complete = Names::new(&names.selection, &names.bootstrap, Some(&operation))?;
+                    snapshot = read_once(port, budget, &complete)?;
+                    ensure!(matches!(&snapshot.root, Some(root) if matches!(&root.value.phase, Phase::ActiveFirstHolder { completion } if completion.operation == operation)), "security_epoch_discovery_state_changed");
+                }
+                kernel::reconcile(&names.selection, &Request::CreateInitialAuthority { bootstrap: names.bootstrap.clone() }, &snapshot)?;
+                budget.remaining_decoding(port)?;
+                let selection = Digest::of(&names.selection)?;
+                let budget = pending.budget.take().expect("prevalidated actual read budget");
+                pending.observation = Some(EpochObservation { selection, snapshot, budget, valid: true, local: PhantomData });
+                pending.state = PendingEpochReadState::Ready; Ok(())
+            }));
+            if !matches!(&requested, Ok(Ok(()))) { pending.refuse(); }
+            match requested { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result }
+        }"#)
+        && backup_budget_uses(&read.block, "budget", 1, 0, &[("argument", "firestore::PendingEpochRead::new(budget)")])
+        && backup_budget_uses(&retained.block, "budget", 2, 3, &[
+            ("argument", "read_once(port, budget, names)"),
+            ("argument", "read_once(port, budget, &complete)"),
+            ("method", "budget.remaining_decoding(port)"),
+            ("field", "EpochObservation"),
+        ])
+        && backup_time_ordered(&canonical(retained.block.to_token_stream()).to_string(), &[
+            "ensure!(pending.state == PendingEpochReadState::Entered && pending.budget.is_some() && pending.observation.is_none(), \"security_epoch_read_attempt_spent\");",
+            "let budget = pending.budget.as_mut().expect(\"installed actual read budget\");",
+            "let mut snapshot = read_once(port, budget, names)?;",
+            "snapshot = read_once(port, budget, &complete)?;",
+            "budget.remaining_decoding(port)?;",
+            "let budget = pending.budget.take().expect(\"prevalidated actual read budget\");",
+            "pending.observation = Some(EpochObservation { selection, snapshot, budget, valid: true, local: PhantomData });",
+            "pending.state = PendingEpochReadState::Ready;",
+        ])
+        && backup_budget_uses(&once.block, "budget", 0, 0, &[
+            ("method", "budget.call(port, &names.endpoint(\"batchGet\"), &names.read_body()?)"),
+            ("argument", "transaction.rollback(port, budget, names)"),
+            ("method", "budget.remaining_decoding(port)"),
+        ])
+        && backup_budget_uses(&rollback.block, "budget", 0, 0, &[
+            ("method", "budget.call(port, &names.endpoint(\"rollback\"), &body)"),
+            ("method", "budget.remaining_decoding(port)"),
+        ])
+        && backup_budget_uses(&call.block, "self", 0, 0, &[
+            ("argument", "port.post(url, body, self, MAX_BYTES)"),
+            ("method", "self.remaining_decoding(port)"),
+        ])
+        && backup_budget_uses(&post.block, "budget", 0, 0, &[
+            ("method", "budget.remaining_native(&mut self.request.acquisition)"),
+            ("method", "budget.remaining_native(&mut self.request.acquisition)"),
+        ])
+        && backup_budget_uses(&port.block, "budget", 0, 0, &[
+            ("method", "budget.remaining(self)"),
+            ("argument", "self.request.post(self.stage, url, body, budget, max_bytes)"),
+        ])
+        && methods == ["sample", "post", "refuse"]
+        && decoding.is_some_and(|body| canonical(body.to_token_stream()).to_string() == fragment("{ self.sample() }"))
+        && backup_time_body(counter, "CounterReadPort < '_ , '_ , '_ , '_ >", "sample") == fragment("{ self.request.sample(self.stage) }")
+        && backup_time_body(budgets, "Budget", "remaining") == fragment("{ let sample = port.sample()?; self.observe(sample) }")
+        && backup_time_body(budgets, "Budget", "remaining_decoding") == fragment("{ self.observe(port.decoding_sample()?) }")
+        && backup_time_body(budgets, "Budget", "remaining_native") == fragment("{ self.observe(acquisition.sample()?) }")
+        && backup_time_body(budgets, "Budget", "observe") == fragment(r#"{
+            ensure!(sample.domain == self.domain && sample.elapsed >= self.latest, "security_epoch_clock_domain_or_rewind");
+            self.latest = sample.elapsed;
+            let elapsed = sample.elapsed.checked_sub(self.start).context("security_epoch_clock_rewind")?;
+            let remaining = self.limit.checked_sub(elapsed).context("security_epoch_acquisition_expired")?;
+            ensure!(!remaining.is_zero(), "security_epoch_acquisition_expired"); Ok(remaining)
+        }"#)
+        && backup_time_body(budgets, "PendingEpochRead", "new") == fragment("{ Self { budget: Some(budget), observation: None, state: PendingEpochReadState::Entered } }")
+        && backup_time_body(budgets, "PendingEpochRead", "move_ready") == fragment(r#"{
+            if self.state != PendingEpochReadState::Ready || self.observation.is_none() || self.budget.is_some() { self.refuse(); anyhow::bail!("security_epoch_retained_read_not_ready"); }
+            let observed = self.observation.take().expect("prevalidated whole read observation");
+            self.state = PendingEpochReadState::Transferred; Ok(observed)
+        }"#)
+        && backup_time_body(counter, "PendingCounterRead", "move_checked") == fragment(r#"{
+            if self.state != CounterReadState::Checked || self.read.is_none() { self.refuse(); anyhow::bail!("epoch_counter_read_not_checked"); }
+            let result = self.read.as_mut().expect("prevalidated actual retained read").move_ready();
+            if result.is_err() { self.refuse(); }
+            let observed = result?; self.state = CounterReadState::Transferred; Ok(observed)
+        }"#)
+}
+
 fn backup_read_time_domination_contract(
     counter: &str,
     clock: &str,
@@ -6400,7 +6610,11 @@ fn backup_read_time_domination_contract(
     let retirement = backup_time_body(clock, "NativeConnectionClock", "retire_checked");
     let scope = backup_time_body(clock, "NativeAcquisition", "require_scope");
     let observe = backup_time_body(clock, "NativeAcquisition", "observe");
-    backup_time_ordered(&read, &[
+    backup_read_budget_custody_contract(counter, budgets)
+        && backup_time_body(clock, "NativeAcquisition", "exchange_current_views") == fragment("{ self.exchange_views(other, AcquisitionScope::Current) }")
+        && backup_time_body(clock, "NativeAcquisition", "join_current_view_retained") == fragment("{ self.join_view_retained(current, AcquisitionScope::Current) }")
+        && backup_time_body(budgets, "Budget", "from_native_origin") == fragment("{ Self::from_original_parts(sample, origin, deadline, ACQUISITION_BUDGET) }")
+        && backup_time_ordered(&read, &[
         "pending.enter(self)?;", "self.check(stage)?;",
         "let budget = self.request.acquisition.budget()?;",
         "pending.read = Some(firestore::PendingEpochRead::new(budget));",
@@ -6488,7 +6702,81 @@ fn actual_counter_read_time_bounds_dominate_only_under_the_same_saved_original()
         )
     };
     assert!(accepts(inputs));
+    // This real port must use the actual trait default, not a new override
+    // that silently supplies a cached or reconstructed decoding sample.
+    let mut file = syn::parse_file(inputs[2]).unwrap();
+    let mut selected = 0;
+    for item in &mut file.items {
+        if let syn::Item::Trait(item) = item && item.ident == "Port" {
+            for item in &mut item.items {
+                if let syn::TraitItem::Fn(method) = item && method.sig.ident == "decoding_sample" {
+                    method.default = Some(syn::parse_quote!({ Ok(cached) })); selected += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(selected, 1);
+    let changed = file.to_token_stream().to_string();
+    let mut values = inputs; values[2] = &changed;
+    assert!(!accepts(values));
+    let mut file = syn::parse_file(inputs[0]).unwrap();
+    let mut selected = 0;
+    for item in &mut file.items {
+        if let syn::Item::Impl(block) = item && block.trait_.is_some() && block.self_ty.to_token_stream().to_string() == "CounterReadPort < '_ , '_ , '_ , '_ >" {
+            block.items.push(syn::parse_quote!(fn decoding_sample(&mut self) -> Result<Sample> { Ok(cached) })); selected += 1;
+        }
+    }
+    assert_eq!(selected, 1);
+    let changed = file.to_token_stream().to_string();
+    let mut values = inputs; values[0] = &changed;
+    assert!(!accepts(values));
+    for (name, from, to) in [
+        ("read_with_budget_retained", "read_once(port, budget, names)?", "{ budget.constrain_to(replacement, sample)?; read_once(port, budget, names)? }"),
+        ("read_with_budget_retained", "budget, valid: true", "budget: replacement, valid: true"),
+        ("read_with_budget_retained", "let budget = pending.budget.take()", "let budget = replacement.take()"),
+        ("read_once", "budget.remaining_decoding(port)?;", "budget.constrain_to(replacement, sample)?; budget.remaining_decoding(port)?;"),
+        ("read_once", "transaction.rollback(port, budget, names)?;", "transaction.rollback(port, replacement, names)?;"),
+        ("read_with_budget_retained", "let budget = pending.budget.as_mut()", "opaque_pending(pending)?; let budget = pending.budget.as_mut()"),
+        ("read_with_budget_retained", "let budget = pending.budget.as_mut()", "pending.replace_budget()?; let budget = pending.budget.as_mut()"),
+        ("read_with_budget_retained", "let budget = pending.budget.as_mut()", "opaque_pending!(pending); let budget = pending.budget.as_mut()"),
+        ("read_once", "budget.remaining_decoding(port)?;", "opaque_capture!(); budget.remaining_decoding(port)?;"),
+        ("read_once", "budget.remaining_decoding(port)?;", "let alias = &mut *budget; opaque(alias); budget.remaining_decoding(port)?;"),
+        ("read_once", "budget.remaining_decoding(port)?;", "opaque_budget!(budget => replacement); budget.remaining_decoding(port)?;"),
+        ("read_with_budget_retained", "let mut snapshot = read_once(port, budget, names)?;", "pending.budget = Some(replacement); let mut snapshot = read_once(port, budget, names)?;"),
+    ] {
+        let mut file = syn::parse_file(inputs[2]).unwrap();
+        let mut methods = 0;
+        for item in &mut file.items {
+            if let syn::Item::Fn(function) = item && function.sig.ident == name {
+                let mut targets = 0;
+                let changed = outer_replace_tokens(function.to_token_stream(), &from.parse().unwrap(), &to.parse().unwrap(), &mut targets);
+                assert_eq!(targets, 1, "{name}: {from}");
+                *function = syn::parse2(changed).unwrap();
+                methods += 1;
+            }
+        }
+        assert_eq!(methods, 1);
+        let changed = file.to_token_stream().to_string();
+        let mut values = inputs; values[2] = &changed;
+        assert!(!accepts(values), "real read callee mutation escaped: {name}: {from}");
+    }
     for (input, owner, method, from, to) in [
+        (0, "CounterRequest < '_ >", "read_retained", "pending.enter(self)?;", "pending.enter(self)?; opaque_pending(pending)?;"),
+        (0, "CounterRequest < '_ >", "read_retained", "pending.enter(self)?;", "pending.enter(self)?; pending.replace_budget()?;"),
+        (0, "CounterRequest < '_ >", "read_retained", "pending.enter(self)?;", "pending.enter(self)?; opaque_capture!();"),
+        (1, "NativeAcquisition", "exchange_current_views", "self.exchange_views(other, AcquisitionScope::Current)", "Ok(())"),
+        (1, "NativeAcquisition", "join_current_view_retained", "self.join_view_retained(current, AcquisitionScope::Current)", "Ok(())"),
+        (2, "Budget", "from_native_origin", "deadline, ACQUISITION_BUDGET", "deadline + Duration::from_secs(1), ACQUISITION_BUDGET"),
+        (2, "Budget", "from_native_origin", "origin, deadline", "sample.elapsed, deadline"),
+        (2, "PendingEpochRead", "new", "Some(budget)", "Some(replacement)"),
+        (2, "PendingEpochRead", "move_ready", "self.observation.take()", "replacement.take()"),
+        (0, "PendingCounterRead", "move_checked", ".move_ready()", ".replace_budget_and_move()"),
+        (2, "ReadTransaction", "rollback", "budget.remaining_decoding(port)?;", "budget.constrain_to(replacement, sample)?; budget.remaining_decoding(port)?;"),
+        (2, "Budget", "call", "port.post(url, body, self, MAX_BYTES)?", "{ self.constrain_to(replacement, sample)?; port.post(url, body, self, MAX_BYTES)? }"),
+        (2, "Budget", "remaining_decoding", "self.observe(port.decoding_sample()?)", "Ok(Duration::from_secs(5))"),
+        (2, "Budget", "observe", "self.latest = sample.elapsed;", "self.latest = self.start;"),
+        (0, "CounterRequest < '_ >", "post", "let timeout = budget", "let budget = &mut replacement; let timeout = budget"),
+        (0, "CounterReadPort < '_ , '_ , '_ , '_ >", "post", "self.request.post(self.stage, url, body, budget, max_bytes)", "self.request.post(self.stage, url, body, replacement, max_bytes)"),
         (
             0,
             "CounterRequest < '_ >",
