@@ -672,6 +672,7 @@ mod tests {
     #[test]
     fn actual_final_post_does_not_replace_or_format_the_original_recipe_error() -> Result<()> {
         for missing in [false, true] {
+            for retained in [false, true] {
             let root = tempfile::tempdir()?;
             let mut session = unprepared(root.path())?;
             terminal_data(&mut session)?;
@@ -680,13 +681,20 @@ mod tests {
             if missing {
                 std::fs::remove_file(session.state.join("app.operation.lock"))?;
             }
-            let error = session.finish(Err(primary)).unwrap_err();
+            let recipe = if retained {
+                session.failure = Some(primary);
+                Err(anyhow::anyhow!("later recipe failure"))
+            } else {
+                Err(primary)
+            };
+            let error = session.finish(recipe).unwrap_err();
             assert_eq!(error.downcast_ref::<PrivatePrimary>().unwrap().0, 73);
             assert_eq!(
                 std::ptr::from_ref(error.downcast_ref::<PrivatePrimary>().unwrap()),
                 address
             );
             assert!(!root.path().join("must-not-exist").exists());
+            }
         }
         Ok(())
     }
