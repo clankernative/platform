@@ -30,6 +30,73 @@ pub(in crate::security_epoch::native_enrollment) const CONTROLLER_OFFER_PURPOSE:
 pub(in crate::security_epoch::native_enrollment) const MAX_CONTROLLER_OFFER_BYTES: usize =
     super::MAX_PACKET;
 
+/// Comparison only. Each value is produced from an already retained actual
+/// root under the same original; parsed values supply no process authority.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(in crate::security_epoch::native_enrollment) struct ControllerRootData {
+    pub controller_self: super::PidfsComparisonData,
+    pub hello_message: super::PidfsComparisonData,
+    pub hello_connection: super::PidfsComparisonData,
+}
+
+impl ControllerRootData {
+    pub(in crate::security_epoch::native_enrollment) fn validate_data(&self) -> Result<()> {
+        self.controller_self.validate_data()?;
+        self.hello_message.validate_data()?;
+        self.hello_connection.validate_data()?;
+        ensure!(
+            self.hello_message == self.hello_connection
+                && self.controller_self.boot == self.hello_message.boot,
+            "backup_offer_root_comparison_changed"
+        );
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for ControllerRootData {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct MapOnly;
+        impl<'de> serde::de::Visitor<'de> for MapOnly {
+            type Value = ControllerRootData;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a Controller root comparison map")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> std::result::Result<Self::Value, M::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Wire {
+                    controller_self: super::PidfsComparisonData,
+                    hello_message: super::PidfsComparisonData,
+                    hello_connection: super::PidfsComparisonData,
+                }
+                let wire = Wire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let data = ControllerRootData {
+                    controller_self: wire.controller_self,
+                    hello_message: wire.hello_message,
+                    hello_connection: wire.hello_connection,
+                };
+                data.validate_data().map_err(|_| {
+                    serde::de::Error::custom("backup_offer_root_comparison_changed")
+                })?;
+                Ok(data)
+            }
+        }
+        deserializer.deserialize_map(MapOnly)
+    }
+}
+
+/// Fixed nonescaping loan output. This holds DATA only, never a descriptor,
+/// current original, role, signer, accepting requester or receiving grant.
+pub(in crate::security_epoch::native_enrollment) struct PreparedControllerOfferData {
+    pub offer: crate::security_epoch::scheduled_backup::requester::SubmitOfferData,
+    pub roots: ControllerRootData,
+}
+
 /// Public key-lineage and fresh comparison DATA from the fixed Controller
 /// producer. The admission is historical key attribution, NOT a fresh stage,
 /// physical peer check, recipient, protected CREATE or source permission.
@@ -37,6 +104,7 @@ pub(in crate::security_epoch::native_enrollment) const MAX_CONTROLLER_OFFER_BYTE
 #[serde(deny_unknown_fields)]
 pub(in crate::security_epoch::native_enrollment) struct ControllerOfferData {
     pub offer: crate::security_epoch::scheduled_backup::requester::SubmitOfferData,
+    pub roots: ControllerRootData,
     pub certificate: IssuerCertificate,
     pub controller_admission: super::SignedStage,
 }
@@ -74,6 +142,7 @@ impl From<ControllerOfferWire> for SignedControllerOfferData {
 
 impl SignedControllerOfferData {
     pub(in crate::security_epoch::native_enrollment) fn encode_data(&self) -> Result<Vec<u8>> {
+        self.data.roots.validate_data()?;
         ensure!(self.signature.len() == 86, "backup_offer_signature_data");
         ensure!(
             self.data.offer.requester_nonce != self.data.offer.controller_nonce,
@@ -101,6 +170,7 @@ impl SignedControllerOfferData {
         policy: &EnrollmentPolicy,
         expected_nonce: &Digest,
     ) -> Result<()> {
+        self.data.roots.validate_data()?;
         self.data.certificate.verify(policy)?;
         let admission = &self.data.controller_admission;
         let issuer = self.data.certificate.digest()?;
@@ -115,6 +185,7 @@ impl SignedControllerOfferData {
             .ok_or_else(|| anyhow::anyhow!("backup_offer_key_lineage_changed"))?;
         ensure!(
             policy.scheduled_backup.is_some()
+                && self.data.roots.controller_self.boot == admission.data.runtime.boot
                 && admission.data.issuer == issuer
                 && admission.data.policy == policy.digest()?
                 && admission.data.role == super::NativeRole::EpochController
@@ -160,6 +231,10 @@ pub(in crate::security_epoch::native_enrollment) fn decode_controller_offer_data
         &[][..],
         &["data"][..],
         &["data", "offer"][..],
+        &["data", "roots"][..],
+        &["data", "roots", "controller_self"][..],
+        &["data", "roots", "hello_message"][..],
+        &["data", "roots", "hello_connection"][..],
         &["data", "certificate"][..],
         &["data", "certificate", "data"][..],
         &["data", "certificate", "data", "process"][..],

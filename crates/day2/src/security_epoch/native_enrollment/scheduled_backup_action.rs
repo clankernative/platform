@@ -50,7 +50,7 @@ impl ScheduledBackupOfferLoan<'_> {
     pub(in crate::security_epoch::native_enrollment) fn prepare_data(
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
-    ) -> anyhow::Result<crate::security_epoch::scheduled_backup::requester::SubmitOfferData> {
+    ) -> anyhow::Result<super::protocol::backup_handoff::PreparedControllerOfferData> {
         #[cfg(target_os = "linux")]
         {
             self.pending

@@ -4,6 +4,74 @@ use super::*;
 use crate::security_epoch::native_enrollment::protocol::{IssuerData, KeyOwner, ProcessData};
 use serde_json::{Value, json};
 
+#[test]
+fn controller_roots_are_validated_full_width_maps_without_owner_construction() -> Result<()> {
+    let root = super::super::PidfsComparisonData {
+        device: u64::MAX,
+        inode: u64::MAX,
+        boot: "01234567-89ab-cdef-0123-456789abcdef".into(),
+    };
+    let roots = ControllerRootData {
+        controller_self: root.clone(),
+        hello_message: root.clone(),
+        hello_connection: root,
+    };
+    let wire = serde_json::to_vec(&roots)?;
+    assert!(crate::json::decode::<ControllerRootData>(&wire)? == roots);
+    assert!(serde_json::from_slice::<ControllerRootData>(&wire)? == roots);
+    let value = serde_json::to_value(&roots)?;
+    let mut unknown = value.clone();
+    unknown
+        .as_object_mut()
+        .unwrap()
+        .insert("authority".into(), Value::Bool(true));
+    assert!(serde_json::from_value::<ControllerRootData>(unknown).is_err());
+    let duplicate = String::from_utf8(wire.clone())?.replacen(
+        '{',
+        &format!(
+            "{{\"controller_self\":{},",
+            serde_json::to_string(&roots.controller_self)?
+        ),
+        1,
+    );
+    assert!(crate::json::decode::<ControllerRootData>(duplicate.as_bytes()).is_err());
+    assert!(serde_json::from_str::<ControllerRootData>(&duplicate).is_err());
+    for name in ["controller_self", "hello_message", "hello_connection"] {
+        for field in ["device", "inode", "boot"] {
+            let mut changed = value.clone();
+            changed[name].as_object_mut().unwrap().remove(field);
+            assert!(
+                crate::json::decode::<ControllerRootData>(&serde_json::to_vec(&changed)?).is_err()
+            );
+        }
+        for bad in [
+            Value::Null,
+            json!([]),
+            json!({"device":1,"inode":0,"boot":"01234567-89ab-cdef-0123-456789abcdef"}),
+        ] {
+            let mut changed = value.clone();
+            changed[name] = bad;
+            let bytes = serde_json::to_vec(&changed)?;
+            assert!(crate::json::decode::<ControllerRootData>(&bytes).is_err());
+            assert!(serde_json::from_slice::<ControllerRootData>(&bytes).is_err());
+        }
+    }
+    let mut different = roots.clone();
+    different.hello_connection.inode = 1;
+    assert!(different.validate_data().is_err());
+    let mut different = roots.clone();
+    different.controller_self.boot = "11234567-89ab-cdef-0123-456789abcdef".into();
+    assert!(different.validate_data().is_err());
+    let array = serde_json::to_vec(&[
+        &roots.controller_self,
+        &roots.hello_message,
+        &roots.hello_connection,
+    ])?;
+    assert!(crate::json::decode::<ControllerRootData>(&array).is_err());
+    assert!(serde_json::from_slice::<ControllerRootData>(&array).is_err());
+    Ok(())
+}
+
 fn controller_offer(f: &Fixture) -> Result<SignedControllerOfferData> {
     use crate::security_epoch::native_enrollment::{
         NativeRole,
@@ -34,7 +102,7 @@ fn controller_offer(f: &Fixture) -> Result<SignedControllerOfferData> {
                 restart_count: 0,
             },
             node_uid: "synthetic-node".into(),
-            boot: "synthetic-boot".into(),
+            boot: "01234567-89ab-cdef-0123-456789abcdef".into(),
         },
         // Historical key attribution, deliberately not a current clock grant.
         origin_ns: 100,
@@ -62,6 +130,23 @@ fn controller_offer(f: &Fixture) -> Result<SignedControllerOfferData> {
     )?;
     let data = ControllerOfferData {
         offer,
+        roots: ControllerRootData {
+            controller_self: super::super::PidfsComparisonData {
+                device: 19,
+                inode: 21,
+                boot: "01234567-89ab-cdef-0123-456789abcdef".into(),
+            },
+            hello_message: super::super::PidfsComparisonData {
+                device: 19,
+                inode: 22,
+                boot: "01234567-89ab-cdef-0123-456789abcdef".into(),
+            },
+            hello_connection: super::super::PidfsComparisonData {
+                device: 19,
+                inode: 22,
+                boot: "01234567-89ab-cdef-0123-456789abcdef".into(),
+            },
+        },
         certificate: f.certificate.clone(),
         controller_admission: admission,
     };
@@ -175,6 +260,85 @@ fn controller_offer_lineage_is_bounded_signed_data_and_never_a_current_or_recipi
             .sign(CONTROLLER_OFFER_PURPOSE, &historical.data)?;
         historical.verify_key_lineage_data(&f.policy, &expected)?;
     }
+    Ok(())
+}
+
+#[test]
+fn controller_offer_signs_all_root_comparisons_and_refuses_incomplete_or_aliased_maps() -> Result<()>
+{
+    let f = fixture()?;
+    let signed = controller_offer(&f)?;
+    let expected_nonce = signed.data.offer.requester_nonce.clone();
+    let value = serde_json::to_value(&signed)?;
+    let roots = value["data"]["roots"].as_object().unwrap();
+    assert_eq!(
+        roots
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>(),
+        ["controller_self", "hello_message", "hello_connection"]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+    );
+    for peer in ["controller_self", "hello_message", "hello_connection"] {
+        assert_eq!(
+            roots[peer]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["device", "inode", "boot"]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        for replacement in [
+            Value::Null,
+            Value::Array(vec![]),
+            json!({"device":19,"inode":0,"boot":"01234567-89ab-cdef-0123-456789abcdef"}),
+        ] {
+            let mut changed = value.clone();
+            changed["data"]["roots"][peer] = replacement;
+            assert!(decode_controller_offer_data(&serde_json::to_vec(&changed)?).is_err());
+        }
+        let mut changed = value.clone();
+        changed["data"]["roots"]
+            .as_object_mut()
+            .unwrap()
+            .remove(peer);
+        assert!(decode_controller_offer_data(&serde_json::to_vec(&changed)?).is_err());
+    }
+    for controller in [true, false] {
+        let mut changed = signed.clone();
+        if controller {
+            changed.data.roots.controller_self.inode += 1;
+        } else {
+            changed.data.roots.hello_message.inode += 1;
+            changed.data.roots.hello_connection.inode += 1;
+        }
+        changed.data.roots.validate_data()?;
+        assert!(
+            changed
+                .verify_key_lineage_data(&f.policy, &expected_nonce)
+                .is_err()
+        );
+        // A fixture can sign alternate comparison DATA, but cannot obtain any
+        // genuine owner. The real producer's prepared cache is a separate join.
+        changed.signature = f.controller.sign(CONTROLLER_OFFER_PURPOSE, &changed.data)?;
+        changed.verify_key_lineage_data(&f.policy, &expected_nonce)?;
+    }
+    for changed in [
+        "{\"controller_self\":null,\"controller_self\":null,\"hello_message\":null,\"hello_connection\":null}",
+        "[null,null,null]",
+    ] {
+        assert!(crate::json::decode::<ControllerRootData>(changed.as_bytes()).is_err());
+        assert!(serde_json::from_str::<ControllerRootData>(changed).is_err());
+    }
+    assert_eq!(
+        crate::security_epoch::scheduled_backup::requester::MAX_OFFER_BYTES,
+        1024
+    );
+    assert_eq!(MAX_CONTROLLER_OFFER_BYTES, 8192);
     Ok(())
 }
 
@@ -300,7 +464,7 @@ fn controller_offer_rejects_every_nested_struct_sequence_alias_of_the_same_signe
     for (path, fields) in [
         (
             &["data"][..],
-            &["offer", "certificate", "controller_admission"][..],
+            &["offer", "roots", "certificate", "controller_admission"][..],
         ),
         (
             &["data", "offer"][..],
@@ -380,6 +544,22 @@ fn controller_offer_rejects_every_nested_struct_sequence_alias_of_the_same_signe
         for part in path {
             selected = &mut selected[part];
         }
+        // A sequence-alias control must contain every current field in the
+        // actual struct order, not turn into a malformed/missing-field case
+        // when the signed record grows.
+        assert_eq!(
+            fields
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>(),
+            selected
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            "complete sequence fixture {path:?}"
+        );
         let values = fields
             .iter()
             .map(|field| selected[*field].clone())

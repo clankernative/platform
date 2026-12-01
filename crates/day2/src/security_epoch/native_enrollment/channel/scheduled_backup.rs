@@ -10,7 +10,10 @@ use crate::security_epoch::{
         issuer_peer::IssuerReceipt,
         owner::BackupSubmitOriginal,
         process::{backup_anchor::ScheduledJobSender, pidfs_data},
-        protocol::{BackupObserverIdentityData, SignedBackupObservation},
+        protocol::{
+            BackupObserverIdentityData, SignedBackupObservation,
+            backup_handoff::{ControllerRootData, PreparedControllerOfferData},
+        },
         storage_socket_directory::ScheduledBackupSocketDirectory,
     },
     scheduled_backup::requester,
@@ -21,7 +24,13 @@ use rustix::{
     fs::{Mode, OFlags},
     net::{self, AddressFamily, SendFlags, SocketFlags, SocketType},
 };
-use std::{cell::Cell, fs::File, io::IoSliceMut, os::unix::fs::MetadataExt, rc::Rc};
+use std::{
+    cell::Cell,
+    fs::File,
+    io::IoSliceMut,
+    os::{fd::AsFd, unix::fs::MetadataExt},
+    rc::Rc,
+};
 
 const PATH: &str = "/run/day2-native-enrollment/scheduled-backup/request.sock";
 const MAX_SUBMIT: usize = crate::security_epoch::scheduled_backup::requester::MAX_SUBMIT_BYTES;
@@ -69,6 +78,7 @@ pub(in crate::security_epoch::native_enrollment) struct CapturedScheduledBackupS
     original: BackupSubmitOriginal,
     controller_self: File,
     controller_self_data: super::super::protocol::PidfsComparisonData,
+    prepared_roots: ControllerRootData,
     refused: bool,
 }
 
@@ -351,6 +361,7 @@ pub(in crate::security_epoch::native_enrollment) struct PendingBackupSubmit {
     selected: Option<crate::security_epoch::scheduled_backup::requester::RequesterPolicy>,
     controller_self: Option<File>,
     controller_self_data: Option<super::super::protocol::PidfsComparisonData>,
+    prepared_roots: Option<ControllerRootData>,
     offer_signing_attempted: bool,
     submit_attempted: bool,
     posts_attempted: bool,
@@ -385,6 +396,7 @@ impl PendingBackupSubmit {
             selected: None,
             controller_self: None,
             controller_self_data: None,
+            prepared_roots: None,
             offer_signing_attempted: false,
             submit_attempted: false,
             posts_attempted: false,
@@ -426,7 +438,8 @@ impl PendingBackupSubmit {
         self.controller_self_data = Some(pidfs_data(
             self.controller_self
                 .as_ref()
-                .expect("installed actual Controller self root"),
+                .expect("installed actual Controller self root")
+                .as_fd(),
             original,
         )?);
         let mut hello_bytes = [0_u8; requester::MAX_HELLO_BYTES];
@@ -639,6 +652,7 @@ impl PendingBackupSubmit {
                 && self.original.is_some()
                 && self.controller_self.is_some()
                 && self.controller_self_data.is_some()
+                && self.prepared_roots.is_some()
                 && self.hello_sender.is_some()
                 && self.sender.is_some()
                 && self.offer.is_some()
@@ -664,6 +678,10 @@ impl PendingBackupSubmit {
             .controller_self_data
             .take()
             .expect("prevalidated actual Controller self data");
+        let prepared_roots = self
+            .prepared_roots
+            .take()
+            .expect("prevalidated actual root comparisons");
         let hello_sender = self
             .hello_sender
             .take()
@@ -693,6 +711,7 @@ impl PendingBackupSubmit {
             original: original_guard,
             controller_self,
             controller_self_data,
+            prepared_roots,
             refused: false,
         });
         self.submit
@@ -791,7 +810,7 @@ impl PendingBackupSubmit {
         let Some(root) = root else {
             return Ok(SubmitPostData::NotEntered);
         };
-        let actual = pidfs_data(root, original)?;
+        let actual = pidfs_data(root.as_fd(), original)?;
         ensure!(
             expected == Some(&actual),
             "backup_controller_self_root_changed"
@@ -815,7 +834,7 @@ impl PendingBackupSubmit {
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
         original: &mut NativeAcquisition,
-    ) -> Result<crate::security_epoch::scheduled_backup::requester::SubmitOfferData> {
+    ) -> Result<PreparedControllerOfferData> {
         ensure!(
             !std::mem::replace(&mut self.offer_signing_attempted, true)
                 && self.attempted
@@ -824,6 +843,7 @@ impl PendingBackupSubmit {
                 && !self.transferred
                 && self.offer_proof.is_none()
                 && self.offer_proof_wire.is_none()
+                && self.prepared_roots.is_none()
                 && self.hello_sender.is_some()
                 && self.submit.is_none(),
             "backup_offer_signing_spent"
@@ -832,11 +852,41 @@ impl PendingBackupSubmit {
         self.post_resources()?;
         self.post_hello(original)?;
         stage.check_serving_acquisition(original)?;
-        Ok(self
-            .offer
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("backup_offer_missing"))?
-            .clone())
+        let controller_self = pidfs_data(
+            self.controller_self
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_controller_self_root_missing"))?
+                .as_fd(),
+            original,
+        )?;
+        ensure!(
+            self.controller_self_data.as_ref() == Some(&controller_self),
+            "backup_controller_self_root_changed"
+        );
+        let [hello_message, hello_connection] = self
+            .hello_sender
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_hello_sender_missing"))?
+            .pidfs_comparison_data(original)?;
+        let roots = ControllerRootData {
+            controller_self,
+            hello_message,
+            hello_connection,
+        };
+        roots.validate_data()?;
+        self.prepared_roots = Some(roots);
+        Ok(PreparedControllerOfferData {
+            offer: self
+                .offer
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_offer_missing"))?
+                .clone(),
+            roots: self
+                .prepared_roots
+                .as_ref()
+                .expect("retained actual root comparisons")
+                .clone(),
+        })
     }
 
     /// The signer prevalidates this empty one-shot slot before crypto. The
@@ -852,7 +902,8 @@ impl PendingBackupSubmit {
             .as_ref()
             .expect("installed whole Controller offer proof");
         ensure!(
-            self.offer.as_ref() == Some(&proof.data.offer),
+            self.offer.as_ref() == Some(&proof.data.offer)
+                && self.prepared_roots.as_ref() == Some(&proof.data.roots),
             "backup_offer_proof_changed"
         );
         proof.verify_key_lineage_data(
@@ -871,7 +922,22 @@ impl PendingBackupSubmit {
         &mut self,
         original: &mut NativeAcquisition,
     ) -> Result<()> {
-        self.post_hello(original).map(|_| ())
+        let hello = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_hello(original).map(|_| ())
+        }));
+        let controller = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_controller_self(original).map(|_| ())
+        }));
+        let posts =
+            crate::security_epoch::bootstrap::settle_scheduled_backup_posts([hello, controller]);
+        if !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            original.refuse();
+        }
+        match posts {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
     }
 
     fn post_resources(&mut self) -> Result<()> {
@@ -893,7 +959,20 @@ impl PendingBackupSubmit {
         let Some(sender) = sender else {
             return Ok(SubmitPostData::NotEntered);
         };
-        sender.check(original)?;
+        let pair = sender.pidfs_comparison_data(original)?;
+        let expected = match &self.submit {
+            Some(submit) => Some(&submit.prepared_roots),
+            None => self.prepared_roots.as_ref(),
+        };
+        if let Some(expected) = expected {
+            ensure!(
+                pair == [
+                    expected.hello_message.clone(),
+                    expected.hello_connection.clone()
+                ],
+                "backup_hello_roots_changed"
+            );
+        }
         Ok(SubmitPostData::ActorChecked)
     }
 
@@ -930,6 +1009,7 @@ impl PendingBackupSubmit {
                 && self.original.is_none()
                 && self.controller_self.is_none()
                 && self.controller_self_data.is_none()
+                && self.prepared_roots.is_none()
                 && self.hello_sender.is_none()
                 && self.sender.is_none()
                 && self.offer.is_none()
@@ -1091,9 +1171,11 @@ impl CapturedScheduledBackupSubmit {
         let requested = (|| {
             ensure!(!self.refused, "backup_submit_refused");
             self.original.check(original)?;
-            let root = pidfs_data(&self.controller_self, original)?;
+            let root = pidfs_data(self.controller_self.as_fd(), original)?;
             ensure!(
-                root == self.controller_self_data,
+                root == self.controller_self_data
+                    && root == self.prepared_roots.controller_self
+                    && self.offer_proof.data.roots == self.prepared_roots,
                 "backup_controller_self_root_changed"
             );
             self.connection.check_resources()?;

@@ -10746,7 +10746,7 @@
         "fn post_sender (& mut self , original : & mut NativeAcquisition) -> Result < SubmitPostData >",
         "pub (in crate :: security_epoch :: native_enrollment) fn post_submit_all (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < () >",
         "fn post_whole (& mut self , original : & mut NativeAcquisition) -> Result < SubmitPostData >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn prepare_controller_offer_data (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < crate :: security_epoch :: scheduled_backup :: requester :: SubmitOfferData >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn prepare_controller_offer_data (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < PreparedControllerOfferData >",
         "pub (in crate :: security_epoch :: native_enrollment) fn prepare_hello (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn prepare_submit (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)",
@@ -10810,7 +10810,7 @@
         },
         {
           "owner": "PendingBackupSubmit",
-          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn prepare_controller_offer_data (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < crate :: security_epoch :: scheduled_backup :: requester :: SubmitOfferData >"
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn prepare_controller_offer_data (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < PreparedControllerOfferData >"
         },
         {
           "owner": "PendingBackupSubmit",
@@ -10979,7 +10979,7 @@
       "consuming_methods": [],
       "methods": [
         "fn check_connection_root (& mut self) -> Result < () >",
-        "fn check_offer_packet (& self) -> Result < () >",
+        "fn check_offer_packet (& mut self) -> Result < () >",
         "fn check_self_root (& mut self) -> Result < () >",
         "fn check_socket (& self) -> Result < () >",
         "fn check_window (& mut self) -> Result < () >",
@@ -11002,7 +11002,7 @@
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
-          "signature": "fn check_offer_packet (& self) -> Result < () >"
+          "signature": "fn check_offer_packet (& mut self) -> Result < () >"
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
@@ -21943,7 +21943,7 @@
         "pub (in crate :: security_epoch :: native_enrollment) fn check_storage (& mut self , storage : & mut EnrolledStorageStage < '_ , '_ >) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn identity_data (& mut self , storage : & mut EnrolledStorageStage < '_ , '_ >) -> Result < super :: protocol :: BackupObserverIdentityData >",
         "pub (in crate :: security_epoch :: native_enrollment) fn post_actor (& mut self) -> anyhow :: Result < () >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn prepare_data (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> anyhow :: Result < crate :: security_epoch :: scheduled_backup :: requester :: SubmitOfferData >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn prepare_data (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> anyhow :: Result < super :: protocol :: backup_handoff :: PreparedControllerOfferData >",
         "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)",
         "pub (in crate :: security_epoch :: native_enrollment) fn retain_data (& mut self , signed : super :: protocol :: backup_handoff :: SignedControllerOfferData , policy : & super :: policy :: EnrollmentPolicy) -> anyhow :: Result < () >"
       ],
@@ -21968,7 +21968,7 @@
         },
         {
           "owner": "ScheduledBackupOfferLoan < '_ >",
-          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn prepare_data (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> anyhow :: Result < crate :: security_epoch :: scheduled_backup :: requester :: SubmitOfferData >"
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn prepare_data (& mut self , stage : & mut EnrolledRoleStage < '_ >) -> anyhow :: Result < super :: protocol :: backup_handoff :: PreparedControllerOfferData >"
         },
         {
           "owner": "ScheduledBackupOfferLoan < '_ >",

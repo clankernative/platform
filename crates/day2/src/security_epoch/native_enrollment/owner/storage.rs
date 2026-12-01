@@ -45,7 +45,8 @@ impl EnrolledStorageStage<'_, '_> {
                     CONTROLLER_OFFER_PURPOSE, ControllerOfferData, SignedControllerOfferData,
                 };
                 let data = ControllerOfferData {
-                    offer,
+                    offer: offer.offer,
+                    roots: offer.roots,
                     certificate: self.stage.owner.certificate.clone(),
                     controller_admission: self.stage.owner.admission.clone(),
                 };

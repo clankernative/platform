@@ -578,10 +578,9 @@ fn start(process: &File, pid: u32, acquisition: &mut NativeAcquisition) -> Resul
 
 // Comparison facts only; no native owner, getter or authorization is returned.
 pub(super) fn pidfs_data(
-    file: &File,
+    file: BorrowedFd<'_>,
     original: &mut NativeAcquisition,
 ) -> Result<super::protocol::PidfsComparisonData> {
-    use std::os::unix::fs::MetadataExt;
     original.remaining()?;
     ensure!(usize::BITS == 64, "backup_client_root_width_unsupported");
     // Linux v6.12 include/uapi/linux/magic.h: PID_FS_MAGIC ("PIDF").
@@ -593,10 +592,10 @@ pub(super) fn pidfs_data(
         rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC),
         "backup_client_root_cloexec"
     );
-    let metadata = file.metadata()?;
+    let metadata = rustix::fs::fstat(file)?;
     // pidfs masks S_IFMT: no regular-file or anon-inode-path surrogate.
-    ensure!(metadata.ino() != 0, "backup_client_root_inode");
-    let mut polls = [rustix::event::PollFd::new(file, PollFlags::IN)];
+    ensure!(metadata.st_ino != 0, "backup_client_root_inode");
+    let mut polls = [rustix::event::PollFd::new(&file, PollFlags::IN)];
     ensure!(
         rustix::event::poll(
             &mut polls,
@@ -610,8 +609,8 @@ pub(super) fn pidfs_data(
     );
     let boot = crate::security_epoch::native_enrollment::process::boot(original)?;
     let data = super::protocol::PidfsComparisonData {
-        device: metadata.dev(),
-        inode: metadata.ino(),
+        device: metadata.st_dev,
+        inode: metadata.st_ino,
         boot,
     };
     data.validate_data()?;
