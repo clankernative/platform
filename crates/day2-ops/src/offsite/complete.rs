@@ -123,10 +123,7 @@ fn inventory_data<'a>(
     let mut total = 0_u64;
     for (name, bytes) in entries {
         ensure!(found.len() < super::MAX_FILES, "offsite_complete_members");
-        ensure!(
-            name.len() <= MAX_OBJECT_NAME_BYTES,
-            "offsite_complete_name"
-        );
+        ensure!(name.len() <= MAX_OBJECT_NAME_BYTES, "offsite_complete_name");
         let relative = name
             .strip_prefix(&start)
             .ok_or_else(|| anyhow!("offsite_complete_prefix"))?;
@@ -165,7 +162,11 @@ pub(super) fn prepare_marker_data(
     entries: Vec<(String, u64)>,
 ) -> Result<Vec<u8>> {
     digest_data(manifest_digest)?;
-    let total = inventory_data(prefix, entries.iter().map(|(name, bytes)| (name.as_str(), *bytes)))?.1;
+    let total = inventory_data(
+        prefix,
+        entries.iter().map(|(name, bytes)| (name.as_str(), *bytes)),
+    )?
+    .1;
     let marker = Marker {
         backup_json_sha256: manifest_digest.to_owned(),
         bytes: total,
@@ -177,8 +178,7 @@ pub(super) fn prepare_marker_data(
                 .collect(),
         ),
     };
-    let body = serde_json::to_vec_pretty(&marker)
-        .map_err(|_| anyhow!("offsite_complete_codec"))?;
+    let body = serde_json::to_vec_pretty(&marker).map_err(|_| anyhow!("offsite_complete_codec"))?;
     ensure!(body.len() <= MAX_MARKER_BYTES, "offsite_complete_budget");
     ensure!(
         total.checked_add(body.len() as u64).is_some(),
@@ -205,7 +205,9 @@ pub(super) fn verify_marker_data(
     let marker = MapOnly::<Marker>::deserialize(&mut decoder)
         .map_err(|_| anyhow!("offsite_complete_codec"))?
         .0;
-    decoder.end().map_err(|_| anyhow!("offsite_complete_codec"))?;
+    decoder
+        .end()
+        .map_err(|_| anyhow!("offsite_complete_codec"))?;
     ensure!(
         5 + 3 * marker.objects.0.len() <= MAX_JSON_NODES,
         "offsite_complete_budget"
@@ -213,7 +215,11 @@ pub(super) fn verify_marker_data(
     digest_data(&marker.backup_json_sha256)?;
     let (observed, observed_bytes) = inventory_data(
         prefix,
-        marker.objects.0.iter().map(|member| (member.name.as_str(), member.bytes)),
+        marker
+            .objects
+            .0
+            .iter()
+            .map(|member| (member.name.as_str(), member.bytes)),
     )?;
     ensure!(
         marker.format == 1

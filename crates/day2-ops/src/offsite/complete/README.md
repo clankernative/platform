@@ -15,7 +15,8 @@ Object names are bounded to 1,024 bytes. This bounds admitted data, not every
 temporary Serde allocation. The global JSON decoder is unchanged.
 
 The ordinary producer prepares known inventory/path/size/budget checks before
-token lookup or any upload. After all actual member replies, their full names
+token lookup or any upload. The manifest upload uses the exact captured bytes
+that were hashed, not a later reopen of the pathname. After all actual member replies, their full names
 and sizes must match the prepared marker before its single create-only send.
 The existing no-retry and lost-acknowledgement rules remain: a remote COMPLETE
 may exist while the local result is still a failure or uncertain outcome.
