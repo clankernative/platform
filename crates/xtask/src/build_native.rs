@@ -1397,6 +1397,7 @@ mod verification_profile_tests {
             serde_json::from_slice::<Value>(&receipt)?,
             json!({
                 "artifact": "/platform/artifacts/0000",
+                "native_reused": false,
                 "verification": {
                     "artifact": "sha256:artifact",
                     "seed": "42",
