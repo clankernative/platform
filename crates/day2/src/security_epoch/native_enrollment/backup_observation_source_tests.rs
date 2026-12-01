@@ -6347,7 +6347,12 @@ fn issuer_request_health_schedule_keeps_first_primary_but_never_advances_after_h
 // These controls bind existing temporal premises only. They cannot construct
 // an enrolled owner or qualify the still-closed ACK/Source/terminal path.
 fn backup_time_body(source: &str, owner: &str, method: &str) -> String {
-    canonical(outer_selected_method(source, owner, method).block.to_token_stream()).to_string()
+    canonical(
+        outer_selected_method(source, owner, method)
+            .block
+            .to_token_stream(),
+    )
+    .to_string()
 }
 
 fn backup_time_ordered(body: &str, required: &[&str]) -> bool {
@@ -6357,7 +6362,9 @@ fn backup_time_ordered(body: &str, required: &[&str]) -> bool {
         if body.matches(&value).count() != 1 {
             return false;
         }
-        let Some(at) = tail.find(&value) else { return false; };
+        let Some(at) = tail.find(&value) else {
+            return false;
+        };
         tail = &tail[at + value.len()..];
     }
     true
@@ -6380,8 +6387,16 @@ fn backup_read_time_domination_contract(
     let join = backup_time_body(clock, "NativeAcquisition", "join_view_retained");
     let meet = backup_time_body(owner, "SameEnrolledOwner", "meet_current_read_view");
     let exchange = backup_time_body(clock, "NativeAcquisition", "exchange_views");
-    let storage = backup_time_body(stage, "EnrolledStorageStage < '_ , '_ >", "check_storage_acquisition");
-    let serving = backup_time_body(stage, "EnrolledRoleStage < '_ >", "check_serving_acquisition");
+    let storage = backup_time_body(
+        stage,
+        "EnrolledStorageStage < '_ , '_ >",
+        "check_storage_acquisition",
+    );
+    let serving = backup_time_body(
+        stage,
+        "EnrolledRoleStage < '_ >",
+        "check_serving_acquisition",
+    );
     let retirement = backup_time_body(clock, "NativeConnectionClock", "retire_checked");
     let scope = backup_time_body(clock, "NativeAcquisition", "require_scope");
     let observe = backup_time_body(clock, "NativeAcquisition", "observe");
@@ -6452,7 +6467,11 @@ fn backup_read_time_domination_contract(
 #[test]
 fn actual_counter_read_time_bounds_dominate_only_under_the_same_saved_original() {
     let mut stage = syn::parse_file(include_str!("owner/storage.rs")).unwrap();
-    stage.items.extend(syn::parse_file(include_str!("owner/serving.rs")).unwrap().items);
+    stage.items.extend(
+        syn::parse_file(include_str!("owner/serving.rs"))
+            .unwrap()
+            .items,
+    );
     let stage = stage.to_token_stream().to_string();
     let inputs = [
         include_str!("../authenticated_reads/connection.rs"),
@@ -6463,44 +6482,231 @@ fn actual_counter_read_time_bounds_dominate_only_under_the_same_saved_original()
         include_str!("owner/request_frame.rs"),
         include_str!("scheduled_backup_action.rs"),
     ];
-    let accepts = |values: [&str; 7]| backup_read_time_domination_contract(values[0], values[1], values[2], values[3], values[4], values[5], values[6]);
+    let accepts = |values: [&str; 7]| {
+        backup_read_time_domination_contract(
+            values[0], values[1], values[2], values[3], values[4], values[5], values[6],
+        )
+    };
     assert!(accepts(inputs));
     for (input, owner, method, from, to) in [
-        (0, "CounterRequest < '_ >", "read_retained", "self.check(stage)?;", ""),
-        (0, "CounterRequest < '_ >", "read_retained", "let budget = self.request.acquisition.budget()?;", "let budget = Budget::begin(port, 5)?;"),
-        (0, "CounterRequest < '_ >", "read_retained", "self.check(stage)?; let budget = self.request.acquisition.budget()?;", "let budget = self.request.acquisition.budget()?; self.check(stage)?;"),
-        (0, "CounterRequest < '_ >", "read_retained", "PendingEpochRead::new(budget)", "PendingEpochRead::new(replacement)"),
-        (0, "CounterRequest < '_ >", "sample", "self.connection.owner.meet_current_read_view(stage, &mut self.request.acquisition)?;", ""),
-        (0, "CounterRequest < '_ >", "finish", "self.check(stage)?;", ""),
-        (1, "NativeAcquisition", "budget", "self.origin, self.deadline", "self.deadline, self.origin"),
-        (2, "Budget", "from_original_parts", "sample.elapsed < deadline", "sample.elapsed <= deadline"),
-        (2, "Budget", "from_original_parts", "latest: sample.elapsed", "latest: origin"),
-        (1, "NativeAcquisition", "join_view_retained", "Rc::ptr_eq(&self.observation, &current.observation)", "true"),
-        (1, "NativeAcquisition", "join_view_retained", "self.deadline <= current.deadline", "self.deadline >= current.deadline"),
-        (1, "NativeAcquisition", "exchange_views", "Rc::ptr_eq(&self.observation, &other.observation)", "true"),
-        (1, "NativeAcquisition", "exchange_views", "self.domain == other.domain", "true"),
-        (1, "NativeAcquisition", "exchange_views", "self.process == other.process", "true"),
-        (1, "NativeAcquisition", "exchange_views", "self.origin == other.origin", "true"),
-        (1, "NativeAcquisition", "exchange_views", "self.deadline.min(other.deadline)", "self.deadline.max(other.deadline)"),
-        (1, "NativeAcquisition", "exchange_views", "self.deadline = ceiling;", ""),
-        (1, "NativeAcquisition", "exchange_views", "other.deadline = ceiling;", ""),
-        (1, "NativeAcquisition", "exchange_views", "other.observe(outgoing.elapsed)?;", ""),
-        (3, "SameEnrolledOwner", "meet_current_read_view", "stage.acquisition.as_mut().exchange_current_views(actual)?;", ""),
-        (4, "EnrolledStorageStage < '_ , '_ >", "check_storage_acquisition", "child_deadline <= deadline.min(self.stage.deadline)", "child_deadline >= deadline"),
-        (4, "EnrolledRoleStage < '_ >", "check_serving_acquisition", "self.storage()?.check_storage_acquisition(acquisition)", "Ok(())"),
-        (1, "NativeConnectionClock", "retire_checked", "original.require_scope(AcquisitionScope::Current)?;", ""),
-        (1, "NativeAcquisition", "require_scope", "self.sample().map(|_| ())", "Ok(())"),
-        (1, "NativeAcquisition", "observe", "now >= self.deadline", "now > self.deadline"),
-        (1, "NativeAcquisition", "observe", "now < original.latest", "false"),
-        (1, "NativeAcquisition", "observe", "now < shared.get().latest", "false"),
-        (5, "EnrolledRequestFrame", "require_backup_original", "backup_deadline <= deadline", "backup_deadline >= deadline"),
-        (5, "EnrolledRequestFrame", "retire_scheduled_backup", "clock.retire_checked(original)", "Ok(())"),
-        (6, "RetainedScheduledBackupAction < 'controller >", "retire", "self.parent.retired = true;", "self.parent.check()?; self.parent.retired = true;"),
+        (
+            0,
+            "CounterRequest < '_ >",
+            "read_retained",
+            "self.check(stage)?;",
+            "",
+        ),
+        (
+            0,
+            "CounterRequest < '_ >",
+            "read_retained",
+            "let budget = self.request.acquisition.budget()?;",
+            "let budget = Budget::begin(port, 5)?;",
+        ),
+        (
+            0,
+            "CounterRequest < '_ >",
+            "read_retained",
+            "self.check(stage)?; let budget = self.request.acquisition.budget()?;",
+            "let budget = self.request.acquisition.budget()?; self.check(stage)?;",
+        ),
+        (
+            0,
+            "CounterRequest < '_ >",
+            "read_retained",
+            "PendingEpochRead::new(budget)",
+            "PendingEpochRead::new(replacement)",
+        ),
+        (
+            0,
+            "CounterRequest < '_ >",
+            "sample",
+            "self.connection.owner.meet_current_read_view(stage, &mut self.request.acquisition)?;",
+            "",
+        ),
+        (
+            0,
+            "CounterRequest < '_ >",
+            "finish",
+            "self.check(stage)?;",
+            "",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "budget",
+            "self.origin, self.deadline",
+            "self.deadline, self.origin",
+        ),
+        (
+            2,
+            "Budget",
+            "from_original_parts",
+            "sample.elapsed < deadline",
+            "sample.elapsed <= deadline",
+        ),
+        (
+            2,
+            "Budget",
+            "from_original_parts",
+            "latest: sample.elapsed",
+            "latest: origin",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "join_view_retained",
+            "Rc::ptr_eq(&self.observation, &current.observation)",
+            "true",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "join_view_retained",
+            "self.deadline <= current.deadline",
+            "self.deadline >= current.deadline",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "exchange_views",
+            "Rc::ptr_eq(&self.observation, &other.observation)",
+            "true",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "exchange_views",
+            "self.domain == other.domain",
+            "true",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "exchange_views",
+            "self.process == other.process",
+            "true",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "exchange_views",
+            "self.origin == other.origin",
+            "true",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "exchange_views",
+            "self.deadline.min(other.deadline)",
+            "self.deadline.max(other.deadline)",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "exchange_views",
+            "self.deadline = ceiling;",
+            "",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "exchange_views",
+            "other.deadline = ceiling;",
+            "",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "exchange_views",
+            "other.observe(outgoing.elapsed)?;",
+            "",
+        ),
+        (
+            3,
+            "SameEnrolledOwner",
+            "meet_current_read_view",
+            "stage.acquisition.as_mut().exchange_current_views(actual)?;",
+            "",
+        ),
+        (
+            4,
+            "EnrolledStorageStage < '_ , '_ >",
+            "check_storage_acquisition",
+            "child_deadline <= deadline.min(self.stage.deadline)",
+            "child_deadline >= deadline",
+        ),
+        (
+            4,
+            "EnrolledRoleStage < '_ >",
+            "check_serving_acquisition",
+            "self.storage()?.check_storage_acquisition(acquisition)",
+            "Ok(())",
+        ),
+        (
+            1,
+            "NativeConnectionClock",
+            "retire_checked",
+            "original.require_scope(AcquisitionScope::Current)?;",
+            "",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "require_scope",
+            "self.sample().map(|_| ())",
+            "Ok(())",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "observe",
+            "now >= self.deadline",
+            "now > self.deadline",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "observe",
+            "now < original.latest",
+            "false",
+        ),
+        (
+            1,
+            "NativeAcquisition",
+            "observe",
+            "now < shared.get().latest",
+            "false",
+        ),
+        (
+            5,
+            "EnrolledRequestFrame",
+            "require_backup_original",
+            "backup_deadline <= deadline",
+            "backup_deadline >= deadline",
+        ),
+        (
+            5,
+            "EnrolledRequestFrame",
+            "retire_scheduled_backup",
+            "clock.retire_checked(original)",
+            "Ok(())",
+        ),
+        (
+            6,
+            "RetainedScheduledBackupAction < 'controller >",
+            "retire",
+            "self.parent.retired = true;",
+            "self.parent.check()?; self.parent.retired = true;",
+        ),
     ] {
         let changed = outer_mutate_method(inputs[input], owner, method, from, to);
         let mut values = inputs;
         values[input] = &changed;
-        assert!(!accepts(values), "temporal premise mutation escaped: {owner}::{method}: {from}");
+        assert!(
+            !accepts(values),
+            "temporal premise mutation escaped: {owner}::{method}: {from}"
+        );
     }
 }
 
@@ -6512,14 +6718,17 @@ fn four_old_budget_time_domination_is_strict_sticky_and_twice_replayable() {
     let mut outcomes = [0_usize; 2];
     let mut earliest_cut = [false; 4];
     for encoded in 0..256_u32 {
-        let deadlines = std::array::from_fn::<_, 4, _>(|i| 102 + u64::from((encoded >> (i * 2)) & 3));
+        let deadlines =
+            std::array::from_fn::<_, 4, _>(|i| 102 + u64::from((encoded >> (i * 2)) & 3));
         for stage in 101..=*deadlines.iter().min().unwrap() {
             for backup in 101..=stage {
                 for first in 100..=106 {
                     for second in 100..=106 {
                         let history = [first, second, 100, backup];
                         let replay = || {
-                            let initial = std::array::from_fn::<_, 4, _>(|i| 100 + u64::from((encoded >> (i * 2)) & 3) % (backup - 100));
+                            let initial = std::array::from_fn::<_, 4, _>(|i| {
+                                100 + u64::from((encoded >> (i * 2)) & 3) % (backup - 100)
+                            });
                             let mut shared_latest = *initial.iter().max().unwrap();
                             let mut refused = false;
                             let mut observed = initial;
@@ -6527,10 +6736,17 @@ fn four_old_budget_time_domination_is_strict_sticky_and_twice_replayable() {
                             let mut results = Vec::new();
                             for now in history {
                                 refused |= now < shared_latest || now >= backup;
-                                if !refused { shared_latest = now; }
+                                if !refused {
+                                    shared_latest = now;
+                                }
                                 for (latest, deadline) in observed.iter_mut().zip(deadlines) {
-                                    oracle_refused |= now < *latest || now >= deadline || now >= stage || now >= backup;
-                                    if !oracle_refused { *latest = now; }
+                                    oracle_refused |= now < *latest
+                                        || now >= deadline
+                                        || now >= stage
+                                        || now >= backup;
+                                    if !oracle_refused {
+                                        *latest = now;
+                                    }
                                 }
                                 assert_eq!(!refused, !oracle_refused);
                                 results.push(!refused);
@@ -6539,11 +6755,20 @@ fn four_old_budget_time_domination_is_strict_sticky_and_twice_replayable() {
                         };
                         let observed = replay();
                         assert_eq!(observed, replay());
-                        for allowed in &observed { outcomes[usize::from(*allowed)] += 1; }
-                        if first == backup { assert!(!observed[0], "equality must refuse"); }
+                        for allowed in &observed {
+                            outcomes[usize::from(*allowed)] += 1;
+                        }
+                        if first == backup {
+                            assert!(!observed[0], "equality must refuse");
+                        }
                         if backup == stage && first == stage {
                             for (i, deadline) in deadlines.iter().enumerate() {
-                                if *deadline == stage && deadlines.iter().enumerate().all(|(j, other)| i == j || other > deadline) {
+                                if *deadline == stage
+                                    && deadlines
+                                        .iter()
+                                        .enumerate()
+                                        .all(|(j, other)| i == j || other > deadline)
+                                {
                                     earliest_cut[i] = true;
                                 }
                             }
