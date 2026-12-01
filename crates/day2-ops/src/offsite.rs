@@ -31,6 +31,7 @@ pub const COMPLETE: &str = "COMPLETE";
 const MAX_FILES: usize = 32_768;
 const MAX_DEPTH: usize = 16;
 const OBJECT_TIMEOUT: Duration = Duration::from_secs(900);
+mod complete;
 mod response;
 
 /// Where the token and the uploads go. `day2-backup` always uses
@@ -311,6 +312,18 @@ pub fn upload_gcs(
     );
     let mut relative = Vec::new();
     files(bundle, bundle, 0, &mut relative)?;
+    let manifest = fs::read(bundle.join("backup.json"))?;
+    let manifest_digest = day2::digest(&manifest);
+    let inventory = relative
+        .iter()
+        .map(|path| {
+            let name = object_name(prefix, path)
+                .map_err(|_| anyhow::anyhow!("offsite_complete_name"))?;
+            let bytes = fs::metadata(bundle.join(path))?.len();
+            Ok((name, bytes))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let marker = complete::prepare_marker_data(prefix, &manifest_digest, inventory)?;
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(OBJECT_TIMEOUT)
@@ -335,15 +348,20 @@ pub fn upload_gcs(
             bytes,
             "application/octet-stream",
         )?);
-        total += bytes;
+        total = total
+            .checked_add(bytes)
+            .context("offsite_complete_bytes")?;
     }
-    let manifest = fs::read(bundle.join("backup.json"))?;
-    let marker = serde_json::to_vec_pretty(&json!({
-        "format": 1,
-        "backup_json_sha256": day2::digest(&manifest),
-        "objects": objects.iter().map(|object| json!({"name":object["name"],"bytes":object["bytes"]})).collect::<Vec<_>>(),
-        "bytes": total,
-    }))?;
+    let acknowledged = objects
+        .iter()
+        .map(|object| {
+            Ok((
+                object["name"].as_str().context("offsite_complete_reply")?.to_owned(),
+                object["bytes"].as_u64().context("offsite_complete_reply")?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    complete::verify_marker_data(&marker, prefix, &manifest_digest, &acknowledged)?;
     let marker_name = format!("{prefix}/{COMPLETE}");
     let marker_bytes = u64::try_from(marker.len())?;
     uploader.put(
@@ -356,7 +374,7 @@ pub fn upload_gcs(
         "bucket": bucket,
         "prefix": prefix,
         "objects": objects.len() + 1,
-        "bytes": total + marker_bytes,
+        "bytes": total.checked_add(marker_bytes).context("offsite_complete_bytes")?,
         "complete": format!("gs://{bucket}/{marker_name}"),
     }))
 }
@@ -826,6 +844,18 @@ mod tests {
                 assert_eq!(requests.len(), 2);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reserved_complete_member_refuses_before_metadata_or_any_object_send() -> Result<()> {
+        let directory = bundle()?;
+        fs::write(directory.path().join(COMPLETE), b"stale synthetic marker")?;
+        let (endpoints, seen) = mock(Fault::None)?;
+        let error = upload_gcs(directory.path(), "example-backups", "app/x", &endpoints)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "offsite_complete_name");
+        assert!(seen.lock().unwrap().is_empty());
         Ok(())
     }
 
