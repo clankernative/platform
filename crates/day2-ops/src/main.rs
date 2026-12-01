@@ -515,6 +515,11 @@ impl Operations {
                 if parameters.tests {
                     builder.arg("tested");
                 }
+                if let Some(session) = &self.ci_session
+                    && let Some(base) = session.native_base(&output.join("native-base"))?
+                {
+                    builder.arg(base);
+                }
                 // Required application verification scales with the operation and
                 // obligation count, not with source size. A 26-operation app such as
                 // People Ops exceeds ten minutes on a developer machine while still

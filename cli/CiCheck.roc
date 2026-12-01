@@ -35,6 +35,7 @@ CiCheck :: [].{
 		extension_pinned : Try(Bool, [Null]),
 		source_inputs : Str,
 		artifact : Str,
+		native_reused : Bool,
 		output : Try(Str, [Null]),
 		receipt : Try(Receipt, [Null]),
 		reuse : Try(CiReuse.Record, [Null]),
@@ -67,10 +68,12 @@ CiCheck :: [].{
 			Ok(record) => record.reused
 			Err(Null) => Bool.False
 		}
-		reused = (decoded.artifact == "reused") == recorded
+		reused = (decoded.artifact == "reused") == (recorded and !decoded.base)
+		native = !decoded.native_reused or (decoded.base and recorded and decoded.artifact != "reused")
 		if
 			decoded.format == 1
-				and known and reused and decoded.output.is_ok() == written and decoded.receipt.is_ok() == written
+				and known
+					and reused and native and decoded.output.is_ok() == written and decoded.receipt.is_ok() == written
 				{
 					Ok({ outcome: decoded, text })
 				} else {
@@ -134,7 +137,7 @@ expect CiCheck.report(golden_report.replace_first("\"format\": 1", "\"format\": 
 expect CiCheck.report(golden_report.replace_first("\"output\": \"/work/ci\"", "\"output\": null")).is_err()
 expect CiCheck.report(golden_report.replace_first("\"artifact\": \"written\"", "\"artifact\": \"routed\"")).is_err()
 expect CiCheck.report(golden_report.replace_first("\"artifact\": \"written\"", "\"artifact\": \"maybe\"")).is_err()
-# A push run names ci reuse's directory; a run with a base tree never reuses, and only ci check takes --reuse.
+# Both events can name ci reuse's directory. Only ci check takes --reuse.
 expect match check(["--reuse", "/work/ci/reuse", "head", "6", "out"]) {
 	Ok(value) => CiCheck.request(value).contains("\"reuse\":\"/work/ci/reuse\"")
 		and Cli.arguments(Cli.Request.CiCheck(value))
@@ -142,7 +145,7 @@ expect match check(["--reuse", "/work/ci/reuse", "head", "6", "out"]) {
 	Err(_) => Bool.False
 }
 expect check(["head", "6", "out", "--reuse=/work/ci/reuse"]).is_ok()
-expect check(["--reuse", "/work/ci/reuse", "head", "base", "6", "out"]).is_err()
+expect check(["--reuse", "/work/ci/reuse", "head", "base", "6", "out"]).is_ok()
 expect check(["--reuse", "a", "--reuse", "b", "head", "6", "out"]).is_err()
 expect check(["--reuse"]).is_err()
 expect Cli.parse(["ci", "store", "/work/ci", "--reuse", "/work/ci/reuse"]).is_err()
@@ -157,6 +160,7 @@ reused_record =
 	\\"artifact": {"name": "pr/a/b-4/39/1/artifact.tar.gz", "generation": "1", "time_created": "2026-11-25T18:15:00Z"}}}
 
 reused_report = golden_report
+	.replace_first("\"base\": true", "\"base\": false")
 	.replace_first("\"artifact\": \"written\"", "\"artifact\": \"reused\"")
 	.replace_first("\"reuse\": null", "\"reuse\": ${reused_record}")
 

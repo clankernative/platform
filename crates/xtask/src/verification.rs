@@ -995,6 +995,7 @@ impl FixtureBuild {
             None,
             self.imports.as_ref(),
             profile,
+            None,
         )?
         .artifact;
         if let Some(overlay) = &self.refused {
@@ -1006,6 +1007,7 @@ impl FixtureBuild {
                 None,
                 self.imports.as_ref(),
                 profile,
+                None,
             );
             let error = match refused {
                 Ok(built) => bail!(

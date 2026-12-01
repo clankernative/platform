@@ -55,7 +55,7 @@ mod route;
 pub(crate) mod tests;
 
 pub use artifact::{File, files, pack, source_inputs};
-pub use route::{Entry, Lanes, Reason, Route, Tree, read_tree, route};
+pub use route::{Entry, Lanes, Reason, Route, Tree, read_tree, route, ui_only};
 
 /// Every app CI campaign's seed.
 pub const SEED: u64 = 42;
@@ -108,7 +108,7 @@ pub struct Request {
     pub base: Option<PathBuf>,
     pub cases: u64,
     pub output: PathBuf,
-    /// `ci reuse`'s directory, `DIRECTORY/reuse`, for a push run.
+    /// `ci reuse`'s directory, `DIRECTORY/reuse`.
     pub reuse: Option<PathBuf>,
 }
 
@@ -145,16 +145,11 @@ impl Request {
             "the new output directory's parent must exist: {}",
             output.display()
         );
-        let reuse = match &request.reuse {
-            Some(reuse) => {
-                ensure!(
-                    base.is_none(),
-                    "only a push run, which has no base tree, reuses an earlier run's result"
-                );
-                Some(real_directory(reuse, "the reuse directory")?)
-            }
-            None => None,
-        };
+        let reuse = request
+            .reuse
+            .as_ref()
+            .map(|reuse| real_directory(reuse, "the reuse directory"))
+            .transpose()?;
         Ok(Self {
             head,
             base,
@@ -274,7 +269,7 @@ fn reuse_directory(
         );
         ensure!(
             receipt.source_inputs == source_inputs(app)?,
-            "the reused result was checked for other source inputs than the head tree's app"
+            "the reused result was checked for other source inputs than the selected tree's app"
         );
         ensure!(
             receipt.verification.cases == cases,
@@ -362,12 +357,28 @@ impl Session {
         let request = Request::read(path)?;
         let head = read_tree(&request.head)?;
         let reuse = match &request.reuse {
-            Some(directory) => Some(reuse_directory(
-                directory,
-                &request.head.join(day2::app_capture::ROOT),
-                request.cases,
-                sdk.as_ref(),
-            )?),
+            Some(directory) => {
+                let source = request.base.as_ref().unwrap_or(&request.head);
+                let cached = reuse_directory(
+                    directory,
+                    &source.join(day2::app_capture::ROOT),
+                    request.cases,
+                    sdk.as_ref(),
+                )?;
+                if let (Some(base), Some(origin)) = (&request.base, &cached.record.source) {
+                    let run = directory.parent().context("the fetched CI directory")?;
+                    ensure!(
+                        *directory == run.join(crate::ci_reuse::REUSE)
+                            && request.head == run.join("head")
+                            && *base == run.join("base")
+                            && origin.lane == crate::instance_source::app_ci::Lane::Main
+                            && crate::ci_fetch::Event::read(run)?.base.as_ref()
+                                == Some(&origin.head),
+                        "the native cache must be a main result for the fetched merge base"
+                    );
+                }
+                Some(cached)
+            }
             None => None,
         };
         Ok(Self {
@@ -399,7 +410,34 @@ impl Session {
 
     /// The reused result, verified when the session started.
     fn reused(&self) -> Option<&Reused> {
-        self.reuse.as_ref().and_then(|reuse| reuse.result.as_ref())
+        if self.request.base.is_none() {
+            self.reuse.as_ref().and_then(|reuse| reuse.result.as_ref())
+        } else {
+            None
+        }
+    }
+
+    /// Extract the previously verified merge-base artifact as a private build
+    /// input. The compiler adapter independently checks its native inputs.
+    pub fn native_base(&self, output: &Path) -> Result<Option<PathBuf>> {
+        let Some(base) = &self.request.base else {
+            return Ok(None);
+        };
+        let Some(reuse) = &self.reuse else {
+            return Ok(None);
+        };
+        let (Some(result), Some(directory)) = (&reuse.result, &self.request.reuse) else {
+            return Ok(None);
+        };
+        if !ui_only(&read_tree(&self.request.head)?, &read_tree(base)?) {
+            return Ok(None);
+        }
+        let id = crate::instance_candidate::native::extract(
+            &directory.join(crate::ci_reuse::ARCHIVE),
+            output,
+            &serde_json::to_value(&result.receipt)?,
+        )?;
+        Ok(Some(output.join(id)))
     }
 
     pub fn step(&mut self, name: &str) -> Result<Value> {
@@ -742,6 +780,10 @@ impl Session {
             extension_pinned: self.extension,
             source_inputs,
             artifact: self.artifact.name().to_owned(),
+            native_reused: self
+                .built
+                .as_ref()
+                .is_some_and(|built| built.receipt.native_reused),
             output: receipt.as_ref().map(|_| self.request.output.clone()),
             receipt,
             reuse: self.reuse.as_ref().map(|reuse| reuse.record.clone()),
@@ -770,6 +812,7 @@ pub struct Report {
     pub extension_pinned: Option<bool>,
     pub source_inputs: String,
     pub artifact: String,
+    pub native_reused: bool,
     pub output: Option<PathBuf>,
     pub receipt: Option<Receipt>,
     pub reuse: Option<crate::ci_reuse::Record>,

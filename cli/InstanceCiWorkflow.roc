@@ -183,7 +183,7 @@ InstanceCiWorkflow :: [].{
 						"      - name: check",
 						"        env:",
 						"          DAY2_CI_EXTENSION: ${dollar}{{ toJSON(fromJSON('${map}')[github.repository].extension) }}",
-						"        run: ${cli} ci check ${run}/head ${dollar}{{ github.event_name == 'pull_request' && '${run}/base' || '--reuse ${run}/reuse' }} ${
+						"        run: ${cli} ci check --reuse ${run}/reuse ${run}/head ${dollar}{{ github.event_name == 'pull_request' && '${run}/base' || '' }} ${
 							lookup(".cases")
 						} ${run}/out",
 						"      - name: store",

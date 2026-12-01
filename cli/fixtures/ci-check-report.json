@@ -44,6 +44,7 @@
   "extension_pinned": true,
   "source_inputs": "sha256:abababababababababababababababababababababababababababababababab",
   "artifact": "written",
+  "native_reused": false,
   "output": "/work/ci",
   "receipt": {
     "version": 1,

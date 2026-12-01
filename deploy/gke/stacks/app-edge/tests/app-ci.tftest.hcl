@@ -30,6 +30,7 @@ run "app_ci_is_off_without_forge_oidc" {
       length(google_storage_bucket.app_ci) == 0 &&
       length(google_storage_bucket_iam_member.app_ci_store) == 0 &&
       length(google_storage_bucket_iam_member.app_ci_pull_request_store) == 0 &&
+      length(google_storage_bucket_iam_member.app_ci_pull_request_read_main) == 0 &&
       length(google_storage_bucket_iam_member.app_ci_reader) == 0 &&
       google_storage_bucket.backups.name == "example-tools-example-backups"
     )
@@ -85,8 +86,7 @@ run "results_bucket_is_private_and_short_lived" {
     error_message = "only the app repository's principal set in the day2-ci pool creates and reads results"
   }
 
-  # Pull request runs create below pr/ only, under their own attribute, and
-  # read nothing; IAM conditions need the uniform access asserted above.
+  # Pull requests create below pr/ only, under their own attribute.
   assert {
     condition = (
       google_storage_bucket_iam_member.app_ci_pull_request_store[0].bucket == "example-tools-example-ci" &&
@@ -97,6 +97,16 @@ run "results_bucket_is_private_and_short_lived" {
       google_storage_bucket_iam_member.app_ci_pull_request_store[0].condition[0].expression == "resource.name.startsWith(\"projects/_/buckets/example-tools-example-ci/objects/pr/\")"
     )
     error_message = "the app repository's pull request principal set only creates results, and only below pr/"
+  }
+
+  assert {
+    condition = (
+      google_storage_bucket_iam_member.app_ci_pull_request_read_main[0].bucket == "example-tools-example-ci" &&
+      google_storage_bucket_iam_member.app_ci_pull_request_read_main[0].role == "roles/storage.objectViewer" &&
+      google_storage_bucket_iam_member.app_ci_pull_request_read_main[0].member == "principalSet://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/day2-ci/attribute.pull_request_repository_id/245" &&
+      google_storage_bucket_iam_member.app_ci_pull_request_read_main[0].condition[0].expression == "resource.name.startsWith(\"projects/_/buckets/example-tools-example-ci/objects/\") && !resource.name.startsWith(\"projects/_/buckets/example-tools-example-ci/objects/pr/\") && (resource.name.endsWith(\"/receipt.json\") || resource.name.endsWith(\"/artifact.tar.gz\"))"
+    )
+    error_message = "pull request runs can read checked main objects by name only"
   }
 
   assert {

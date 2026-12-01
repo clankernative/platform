@@ -56,7 +56,7 @@ fn event(kind: &str) -> Event {
         repository_id: 17,
         event: kind.into(),
         head: HEAD.into(),
-        base: pull.then(|| "2".repeat(40)),
+        base: pull.then(|| EARLIER.to_owned()),
         pull_request: pull.then_some(9),
         run: 41,
         attempt: 2,
@@ -228,6 +228,10 @@ impl Run {
         let ci = directory.path().join("ci");
         fs::create_dir_all(ci.join("head/app")).unwrap();
         fs::write(ci.join("head/app/App.roc"), APP).unwrap();
+        if kind == "pull_request" {
+            fs::create_dir_all(ci.join("base/app")).unwrap();
+            fs::write(ci.join("base/app/App.roc"), APP).unwrap();
+        }
         let inputs = crate::ci_check::source_inputs(&ci.join("head/app")).unwrap();
         let event = event(kind);
         fs::write(
@@ -583,23 +587,61 @@ impl Storage for Flaky {
 }
 
 #[test]
-fn a_pull_request_run_never_reuses_and_reaches_nothing() -> Result<()> {
+fn a_pull_request_without_ui_changes_reaches_nothing() -> Result<()> {
     let run = Run::new("pull_request");
     run.stored(40, 1);
     let session = run.session()?;
     assert_eq!(session.plan(), json!({"lookup": false}));
     let (report, replies) = run.reuse()?;
     assert!(replies.is_empty());
-    assert_eq!(
-        (report.reused, report.reason.as_deref(), &report.output),
-        (false, Some(PULL_REQUEST), &None)
-    );
+    assert!(!report.reused);
+    assert_eq!(report.reason.as_deref(), Some(PULL_REQUEST));
+    assert_eq!(report.output, Some(run.ci().join(REUSE)));
     assert_eq!((&report.bucket, &report.key), (&None, &None));
-    // No forge read, token, listing or file.
+    // Only the miss record, with no forge read, token or listing.
     assert!(run.fake.calls().is_empty());
     assert!(run.servers.seen().is_empty());
     assert!(run.fake.0.borrow().lists.is_empty());
-    assert!(!run.ci().join(REUSE).exists());
+    assert!(!Record::read(&run.ci().join(REUSE))?.reused);
+    Ok(())
+}
+
+#[test]
+fn a_ui_only_pull_request_reads_only_the_exact_main_merge_base() -> Result<()> {
+    let listing = format!(
+        "{PREFIX}/actions/workflows/verification.yml/runs?scoped_workflow_source_repo_id=412\
+         &event=push&branch=main&head_sha={EARLIER}&limit=50"
+    );
+    for candidate_head in [EARLIER, PULL_HEAD] {
+        let run = Run::new("pull_request");
+        fs::create_dir(run.ci().join("head/app/ui"))?;
+        fs::write(run.ci().join("head/app/ui/app.css"), "body { color: red }")?;
+        run.stored(40, 1);
+        run.stored_in(Lane::PullRequest, 39, 1);
+        run.fake.route(
+            &format!("{PREFIX}/actions/runs/41"),
+            vec![ok(pull_record(41, 2, HEAD, "in_progress"))],
+        );
+        run.fake.route(
+            &listing,
+            vec![ok(
+                json!({"workflow_runs": [record(40, 1, EARLIER, "completed")]}),
+            )],
+        );
+        run.fake.route(
+            &format!("{PREFIX}/actions/runs/40"),
+            vec![ok(record(40, 1, candidate_head, "completed"))],
+        );
+        let (report, _) = run.reuse()?;
+        assert!(run.fake.0.borrow().lists.is_empty());
+        assert_eq!(report.reused, candidate_head == EARLIER);
+        assert_eq!(report.tried.len(), 1);
+        assert_eq!(report.tried[0].lane, Lane::Main);
+        if let Some(source) = report.source {
+            assert_eq!(source.head, EARLIER);
+            assert_eq!(source.run, 40);
+        }
+    }
     Ok(())
 }
 

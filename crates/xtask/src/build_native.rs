@@ -47,9 +47,10 @@ impl VerificationProfile {
 
 /// How long each compiler subprocess may run, and how much the build verifies.
 #[derive(Clone, Copy)]
-pub(crate) struct BuildCampaign {
+pub(crate) struct BuildCampaign<'a> {
     pub(crate) budget: BuildCampaignBudget,
     pub(crate) verification: VerificationProfile,
+    pub(crate) native_base: Option<&'a Path>,
 }
 
 impl Default for VerificationProfile {
@@ -85,7 +86,7 @@ impl VerificationSummary {
 
     /// The receipt for the selected artifact, whose verification.json holds the
     /// evidence this summarizes.
-    fn selected(self, artifact: PathBuf) -> day2::development::BuildReceipt {
+    fn selected(self, artifact: PathBuf, native_reused: bool) -> day2::development::BuildReceipt {
         day2::development::BuildReceipt {
             verification: day2::development::BuildVerification {
                 artifact: self.artifact,
@@ -96,6 +97,7 @@ impl VerificationSummary {
                 evidence: artifact.join("verification.json"),
             },
             artifact,
+            native_reused,
         }
     }
 }
@@ -633,22 +635,119 @@ fn admit_fixture_sources(
     sources: &BTreeMap<String, String>,
 ) -> Result<()> {
     let mut actual = sources.clone();
-    // The release host archive is an output, admitted by the artifact's worker
-    // digest and the separate exact compiler/profile/source cache identity.
-    let archive = actual
-        .remove(&format!("native/{}/libhost.a", target.roc_target()))
-        .context("cached fixture native archive identity missing")?;
-    ensure!(
-        archive.len() == 71
-            && archive.starts_with("sha256:")
-            && archive[7..].bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "cached fixture native archive identity invalid"
-    );
+    take_native_archive(target, &mut actual)?;
     ensure!(
         actual == *expected,
         "cached fixture closed source inputs changed"
     );
     Ok(())
+}
+
+fn take_native_archive(
+    target: native_toolchain::Target,
+    sources: &mut BTreeMap<String, String>,
+) -> Result<(String, String)> {
+    // The release host archive is an output, admitted by the artifact's worker
+    // digest and the separate exact compiler/profile/source cache identity.
+    let path = format!("native/{}/libhost.a", target.roc_target());
+    let archive = sources
+        .remove(&path)
+        .context("cached native archive identity missing")?;
+    ensure!(
+        archive.len() == 71
+            && archive.starts_with("sha256:")
+            && archive[7..].bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "cached native archive identity invalid"
+    );
+    Ok((path, archive))
+}
+
+/// Reuse a checked worker only if the captured native inputs, including the
+/// generated template and asset modules, are unchanged. The checked base
+/// comes from the CI custody check for a successful run on main.
+fn reuse_native(prepared: &mut Prepared, directory: &Path) -> Result<Option<Bound>> {
+    let loaded = day2::artifact::LoadedArtifact::load(directory)?;
+    loaded.require_current_api()?;
+    let contract = loaded.contract();
+    let stage = &prepared.stage;
+    if contract.namespace != prepared.namespace
+        || contract.imports != prepared.imports
+        || day2_assets::roc_module(&contract.assets)?
+            != fs::read_to_string(stage.join("app/Assets.roc"))?
+        || day2::web_templates::roc_sdk_module(&contract.templates)?
+            != fs::read_to_string(stage.join("sdk/Template.roc"))?
+    {
+        return Ok(None);
+    }
+    let mut sources = prepared.hashes.clone();
+    sources.extend(prepared.platform_hashes.clone());
+    sources.extend(native_toolchain::stage_system_link_inputs(
+        prepared.target,
+        stage,
+    )?);
+    let mut retained = contract.sources.clone();
+    let archive = take_native_archive(prepared.target, &mut retained)?;
+    if !native_sources_match(&sources, &retained) {
+        return Ok(None);
+    }
+    for path in sources
+        .keys()
+        .filter(|path| path.starts_with("app/") && path.ends_with(".roc"))
+    {
+        // A file import can embed bytes from the stage, including from an
+        // unlinked module's top-level tests. Build those apps normally.
+        if file_import(&fs::read_to_string(stage.join("sources").join(path))?) {
+            return Ok(None);
+        }
+    }
+    let identity = day2::identity::prepare(&stage.join("app"), &contract.schema, true)?;
+    ensure!(
+        serde_json::to_value(identity)? == serde_json::to_value(&contract.identities)?,
+        "cached native identity ledger differs"
+    );
+    let worker = loaded.materialize_worker()?;
+    native_toolchain::verify_executable_target(prepared.target, worker.as_ref())?;
+    let checked_types = fs::read(directory.join("checked-types.json"))?;
+    fs::copy(worker.as_ref(), stage.join("worker"))?;
+    fs::write(stage.join("checked-types.json"), &checked_types)?;
+    sources.insert(archive.0, archive.1);
+    prepared.hashes = sources;
+    Ok(Some(Bound {
+        checked_types,
+        schema: contract.schema.clone(),
+        identities: contract.identities.clone(),
+        outputs: contract.outputs.clone(),
+        declarations: contract.declarations.clone(),
+        connections: contract.connection_declarations.clone(),
+        credentials: contract.credential_declarations.clone(),
+        credential_manifest: contract.credential_manifest.clone(),
+    }))
+}
+
+fn native_sources_match(left: &BTreeMap<String, String>, right: &BTreeMap<String, String>) -> bool {
+    let native = |path: &str| {
+        !day2::app_capture::ui_presentation(path.strip_prefix("ui-source/").unwrap_or(path))
+    };
+    left.iter()
+        .filter(|(path, _)| native(path))
+        .eq(right.iter().filter(|(path, _)| native(path)))
+}
+
+fn file_import(source: &str) -> bool {
+    source.match_indices("import").any(|(at, keyword)| {
+        if source[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|previous| previous.is_alphanumeric() || previous == '_')
+        {
+            return false;
+        }
+        source[at + keyword.len()..]
+            .lines()
+            .map(str::trim_start)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .is_some_and(|line| line.starts_with('"'))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -742,17 +841,19 @@ pub fn execute(
     isolated_job: Option<&Path>,
     import_context: Option<&BuildImportContext>,
     runner: &Path,
-    campaign: BuildCampaign,
+    campaign: BuildCampaign<'_>,
 ) -> Result<day2::development::BuildReceipt> {
     let BuildCampaign {
         budget,
         verification,
+        native_base,
     } = campaign;
     let mut prepared = None;
     let mut bound = None;
     let mut done = BTreeSet::new();
     let mut published = None;
     let mut verified = None;
+    let mut reused_native = false;
     // Build.roc owns both orders; the tested recipe adds `build-test`.
     let recipe = if verification.tests {
         "build-tested-recipe"
@@ -767,7 +868,21 @@ pub fn execute(
         );
         ensure!(!done.contains(&request.action), "duplicate compiler effect");
         if request.action == "build-stage" {
-            prepared = Some(prepare(root, app, overrides, import_context)?);
+            let mut input = prepare(root, app, overrides, import_context)?;
+            if let Some(directory) = native_base {
+                ensure!(
+                    verification.tests && overrides.is_none() && import_context.is_none(),
+                    "only a tested standalone CI build may reuse native outputs"
+                );
+                bound = reuse_native(&mut input, directory)?;
+                reused_native = bound.is_some();
+                if reused_native {
+                    println!("Reusing the checked native worker for the updated UI");
+                }
+            }
+            prepared = Some(input);
+            done.insert(request.action);
+            return Ok(json!({"reused_native": reused_native}));
         } else {
             let prepared = prepared
                 .as_mut()
@@ -1067,7 +1182,10 @@ pub fn execute(
                     )?;
                 }
                 "build-publish" => {
-                    ensure!(done.contains("build-link"), "linked worker required");
+                    ensure!(
+                        reused_native || done.contains("build-link"),
+                        "linked worker required"
+                    );
                     let artifact =
                         publish(root, prepared, bound.as_ref().context("checked schema")?)?;
                     published = Some(artifact.clone());
@@ -1155,12 +1273,44 @@ pub fn execute(
     );
     // build-select requires build-verify, which records the summary.
     let summary = verified.context("workflow omitted required application verification")?;
-    Ok(summary.selected(artifact))
+    Ok(summary.selected(artifact, reused_native))
 }
 
 #[cfg(test)]
 mod verification_profile_tests {
     use super::*;
+
+    #[test]
+    fn native_cache_ignores_only_browser_source_bytes() {
+        let base = BTreeMap::from([
+            ("app/App.roc".to_owned(), "roc".to_owned()),
+            ("ui-provider/executable".to_owned(), "provider".to_owned()),
+            ("app/ui/app.js".to_owned(), "old".to_owned()),
+            (
+                "ui-source/app/ui/pages/home.html".to_owned(),
+                "old".to_owned(),
+            ),
+        ]);
+        let mut updated = base.clone();
+        updated.remove("app/ui/app.js");
+        updated.insert("app/ui/app.css".to_owned(), "new".to_owned());
+        updated.insert(
+            "ui-source/app/ui/pages/home.html".to_owned(),
+            "new".to_owned(),
+        );
+        assert!(native_sources_match(&updated, &base));
+        updated.insert("ui-provider/executable".to_owned(), "foreign".to_owned());
+        assert!(!native_sources_match(&updated, &base));
+
+        assert!(!file_import("import pf.Api\nimport Models"));
+        assert!(!file_import(
+            r#"definition = Example.define("legacy_import", Ok(steps))"#
+        ));
+        assert!(file_import(
+            "import \"../sources/app/ui/app.js\" as data : Str"
+        ));
+        assert!(file_import("import # data\n    \"file.txt\" as data : Str"));
+    }
 
     #[test]
     fn requested_campaigns_keep_the_build_minimum_and_bounds() -> Result<()> {
@@ -1233,8 +1383,8 @@ mod verification_profile_tests {
             error_traces: vec![trace],
         };
         ensure!(serde_json::to_vec(&evidence)?.len() > 4 << 20);
-        let selected =
-            VerificationSummary::of(&evidence).selected(PathBuf::from("/platform/artifacts/0000"));
+        let selected = VerificationSummary::of(&evidence)
+            .selected(PathBuf::from("/platform/artifacts/0000"), false);
         let receipt = serde_json::to_vec(&selected)?;
         // The receipt fits the ordinary JSON budget that `build-source` decodes
         // it under. The day2-ops workflow tests feed this same type to

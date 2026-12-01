@@ -1097,13 +1097,13 @@ recovery behavior still needs live qualification.
 App CI is the [required check](#derived-names): one org-scoped workflow in
 `<org>/day2-ci` runs for every app repository, so an app repository can neither
 edit, skip nor impersonate it. Its job runs four `day2` commands and nothing
-else. The YAML holds no logic beyond choosing the check's optional base or, for
-a push run, its reuse directory (see [Workflow](#workflow)).
+else. The YAML chooses the check's optional merge base (see [Workflow](#workflow)).
 
 1. `day2 ci fetch DIRECTORY` reads the run and its trees from the forge.
 2. `day2 ci reuse DIRECTORY CASES` looks, for main's push run, for the result
    an earlier run stored under the same key: an earlier push run on main's, or
-   a pull request run's (see [Reuse](#reuse)).
+   a pull request run's. A UI-only pull request looks up the checked result for
+   its exact merge base (see [Reuse](#reuse)).
 3. `day2 ci check [--reuse DIRECTORY/reuse] DIRECTORY/head [DIRECTORY/base]
    CASES DIRECTORY/out` checks them, reading only local trees (see
    [Check](#check) and the CLI's [README](../cli/README.md)).
@@ -1189,14 +1189,10 @@ constraints below hold for the `day2.json` an apply runs.
     merge that change right after the selection; a deploy meanwhile still takes
     the last checked main commit's stored artifact, whose release still names
     the pinned ID and update URL.
-- **Logic.** The check step passes `/tmp/day2-ci/base` for `pull_request` and
-  `--reuse /tmp/day2-ci/reuse` otherwise, that is for the push run
-  (`${{ github.event_name == 'pull_request' && '/tmp/day2-ci/base' || '--reuse
-  /tmp/day2-ci/reuse' }}`), because `ci check` takes its base as an optional
-  positional and a reuse directory only without one. That expression is the
-  one choice the YAML makes, beside the audience the map keys by event; reuse
-  itself decides a pull request reuses nothing, and store which lane a run
-  writes.
+- **Logic.** The check step passes `--reuse /tmp/day2-ci/reuse` for both
+  events and `/tmp/day2-ci/base` only for pull requests. The reuse and check
+  recipes decide what the current run can reuse. Store chooses the lane
+  from the run's event.
 - **Rollout.** The workflow runs `ci reuse` and `ci check --reuse` from each
   app's tooling image, the one its selected SDK release (`apps.<id>.sdk`)
   pins. Apply this workflow only once every app's selected SDK carries those
@@ -1298,10 +1294,22 @@ and verified. Reuse finds that earlier result, in either of
 [store](#store)'s lanes, so check can verify it again in well under a minute
 instead of building the app and running its campaign.
 
-- **Only push runs.** A `pull_request` record reuses nothing: the command
-  reports "pull_request runs never reuse" and succeeds. It reads no store
-  input, mints no token, reaches no service and writes nothing. Only main's
-  push run reuses, a pull request's result included.
+- **UI-only pull requests.** Changes to regular HTML, CSS and JavaScript
+  files under `app/ui/` can reuse the native worker. Changes to other app
+  inputs take the ordinary path. Reuse asks the forge for the successful
+  scoped main run of the exact merge base, under the same workflow commit,
+  SDK and profile. It reads that run's receipt and archive by name, using
+  the main lane's custody checks. This identity can read main results by
+  name and create objects below `pr/`. It has no bucket list permission.
+  Check recaptures the head and compares every native input, including the
+  generated template and asset handles, compiler and SDK. An absent or
+  incompatible cache uses the ordinary build. Roc file imports take the
+  ordinary path because they can embed stage file bytes. On a hit, check
+  uses the previously checked native worker and types, admits the new
+  templates and browser resources, and runs the campaign on the new
+  artifact. The resulting receipt binds the head tree's app and the
+  newly packaged artifact. Main accepts a PR result through the same
+  whole-tree and custody checks as before.
 - **Lanes.** The main lane, `<sdk>/<source inputs>-<cases>/`, holds earlier
   push runs on main; the pull request lane, the same key below `pr/`, holds
   same-repository pull request runs, each with its `run.json` marker. Both
@@ -1346,8 +1354,8 @@ instead of building the app and running its campaign.
   - **The pull request lane.** A pull request's code is unreviewed, and code
     the check step runs can rewrite what store uploads. What it can reach is
     bounded by identity: the pull request provider's principal creates objects
-    only below `pr/`, reads none, and never matches the push grant (see
-    [Infrastructure](#infrastructure)), so a pull request run cannot touch
+    only below `pr/`, and can read main's receipts and artifacts by name
+    (see [Infrastructure](#infrastructure)). A pull request run cannot write
     main's lane, and a deploy never reads `pr/`. Within `pr/` it can plant a
     result under any key and any run's name, but the marker refuses one under
     a run that did not write it, and the tree binding decides the rest: main
@@ -1372,8 +1380,8 @@ instead of building the app and running its campaign.
 - **Run.** `DIRECTORY/event.json` must be this run's record, checked as
   [store](#store) checks it, and `DIRECTORY/reuse` must not exist yet.
 - **Key.** `<sdk>/<source inputs>-<cases>/` from `DAY2_CI_SDK`, the source
-  inputs of `DIRECTORY/head/app` (recomputed, as check and store compute them)
-  and `CASES`, the app's `verification`. Nothing has run in the job before
+  inputs of `DIRECTORY/head/app` on main or `DIRECTORY/base/app` on pull
+  requests (recomputed), and `CASES`, the app's `verification`. Nothing has run in the job before
   reuse except fetch, which wrote that tree from the forge's archive.
 - **Inputs.** `GITHUB_TOKEN` for forge reads, and the store inputs
   (`ACTIONS_ID_TOKEN_REQUEST_URL` and `_TOKEN`, `DAY2_CI_BUCKET`,
@@ -1383,7 +1391,7 @@ instead of building the app and running its campaign.
   step out of order:
   1. `run`: the forge's record of this run (`GET
      /repos/<org>/<id>/actions/runs/<run>` with the job token) must be app CI's
-     scoped verification run of this push: its commit, attempt and workflow
+     scoped verification run of this event: its commit, attempt and workflow
      commit. It names the CI repository's ID; the job token reads only its own
      repository, so `<org>/day2-ci` itself is not read.
   2. `mint` and `exchange`: git-oidc and Google STS, as store mints and
@@ -1394,7 +1402,8 @@ instead of building the app and running its campaign.
      page of at most 1000 names at a time (`fields=items(name),nextPageToken`),
      at most 10 pages. Each `<run>/<attempt>/receipt.json`, the commit marker
      store writes last, is a stored attempt. A lane with more pages is a miss,
-     never a partial newest-first.
+     never a partial newest-first. A pull request uses the forge's scoped
+     run index for its merge base and takes only that main run's attempt.
   4. For each of its stored attempts, newest run first (then newest attempt),
      the recipe runs the lane's custody steps until one refuses it. Once every
      one is refused, or the lane listed none, `list` runs again for the pull
@@ -1463,9 +1472,10 @@ instead of building the app and running its campaign.
      `head`, `workflow_commit`, `started_at`, `completed_at`, `bucket`, and
      its `receipt` and `artifact` objects' `name`, below `pr/` exactly for the
      pull request lane, `generation` and `time_created`; else null). Store
-     then stores the result as this run's own main entry, whichever lane it
-     came from.
-- **Deadline.** The lookup ends 300 s after it starts. Every forge, git-oidc,
+     stores the check's result in this run's own lane. A push stores the
+     checked result it reused. A pull request stores the fresh UI artifact.
+- **Deadline.** The lookup ends after 300 s on main and 30 s on a pull
+  request. Every forge, git-oidc,
   STS and bucket request, downloads included, is bounded by the time left as
   well as by its own deadline, and retries ([fetch](#fetch)'s wait) stop there
   too. A step that would begin later misses without a request.
@@ -1487,7 +1497,7 @@ instead of building the app and running its campaign.
 - **Failures** exit 6 (`ci_reuse_failed`), because they are misconfiguration
   that a rebuild would hide: an unusable request, run record or directory; a
   missing or invalid job token or store input; this run's own forge record
-  refused outright (401, 403, 404), not app CI's scoped run of this push, or
+  refused outright (401, 403, 404), not app CI's scoped run of this event, or
   without its workflow commit; this run's own head commit, read at the first
   pull request attempt's `tree` step, refused outright or naming no tree; a
   listing GCS refuses outright (401, 403, 404) in either lane. A transient
@@ -1502,8 +1512,8 @@ instead of building the app and running its campaign.
 ### Check
 
 `ci check [--reuse REUSE] HEAD [BASE] CASES NEW_DIRECTORY` is documented in
-the CLI's [README](../cli/README.md). In app CI the push run passes `--reuse
-DIRECTORY/reuse`; `--reuse` with a base tree is refused.
+the CLI's [README](../cli/README.md). App CI passes `--reuse DIRECTORY/reuse`
+for both push and pull request runs.
 
 - **A pull request's base.** Routing against `BASE` only skips what the change
   cannot affect, and the native build is the one lane worth skipping: a change
@@ -1516,13 +1526,13 @@ DIRECTORY/reuse`; `--reuse` with a base tree is refused.
   and a run that skipped a cheap lane, nearly every pull request, would write
   nothing to reuse. A change that selects no native lane builds nothing, so it
   writes no artifact (`not_built`), and main builds or reuses as before.
-- **A miss** (`reuse.json` with a reason, alone in the directory) changes
-  nothing: every lane runs and the build writes the artifact. The report's
-  `reuse` is the record.
+- **A miss** (`reuse.json` with a reason, alone in the directory) uses the
+  original routing and build. The report's `reuse` is the record.
 - **A reused result** is verified again before any step, against what check
   itself knows: the directory holds exactly `app.tar.gz`, `receipt.json` and
   `reuse.json`; the receipt is a complete run's, byte for byte as check writes
-  one; its source inputs are `HEAD/app`'s, recomputed; its cases are `CASES`
+  one; its source inputs are `HEAD/app`'s for a push and `BASE/app`'s for a
+  pull request, recomputed; its cases are `CASES`
   and its seed 42; its `sdk_distribution` is this tooling image's own
   precompiled distribution (identity and size); the archive is the receipt's;
   and the record's object names end in this key's
@@ -1532,10 +1542,15 @@ DIRECTORY/reuse`; `--reuse` with a base tree is refused.
   a main run's. Any failure exits 6 (`the
   reused result fails verification`): only a bad reuse record can produce one,
   so it is never a silent rebuild.
-- **Then** the JavaScript, Roc format and extension checks run; the native
+- **On a push hit**, the JavaScript, Roc format and extension checks run; the native
   build and its campaign do not. `NEW_DIRECTORY` gets `app.tar.gz` and then
   `receipt.json`, exactly as a built artifact's would be, and the report says
   `artifact: reused`, with the record as `reuse`.
+- **On a UI hit**, the check verifies that the result came from main and
+  names the fetched merge base. It still runs the normal lanes, checks
+  whether the retained native inputs match, and admits and verifies the
+  new artifact. The report records `native_reused` when compilation was
+  skipped.
 
 ### Store
 
@@ -1704,13 +1719,14 @@ and `instance render`, `plan` and `apply` say why under `APP CI`.
 - **Grants, per bucket, and nothing else.** `roles/storage.objectCreator` and
   `roles/storage.objectViewer` for the app CI push principal, the principal
   set of the app repository's ID (`attribute.repository_id`) in `day2-ci`;
-  `roles/storage.objectCreator` alone for the app CI pull request principal
+  `roles/storage.objectCreator` for the app CI pull request principal
   (`attribute.pull_request_repository_id`), conditioned on
   `resource.name.startsWith("projects/_/buckets/<project>-<id>-ci/objects/pr/")`,
-  which uniform bucket-level access makes enforceable; and
-  `roles/storage.objectViewer` for the apply identity, which builds
-  candidates. The pull request principal reads nothing: an upload's reply
-  describes the object it created. Neither role overwrites or deletes.
+  which uniform bucket-level access makes enforceable;
+  `roles/storage.objectViewer` for that principal, conditioned on main
+  receipt and artifact object names, so it can fetch those objects by name;
+  and `roles/storage.objectViewer` for the apply identity, which builds
+  candidates. Neither role overwrites or deletes.
 - **Forge IDs.** The trust is pinned to native IDs, discovered on every run and
   never configured. After the credentials, plan and apply read
   `<org>/day2-ci` (its ID and its owner's) for the project root and

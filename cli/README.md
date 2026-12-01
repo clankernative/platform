@@ -92,10 +92,11 @@ in app CI's required workflow, `ci fetch` writes its trees, `ci reuse` looks for
 an earlier run's stored result (main's for the same `app/`, or a pull request's
 for the same whole tree) and `ci store` stores its artifact, a pull request
 run's below `pr/` (see
-[app CI](../docs/INSTANCE.md#app-ci)). A push run passes `--reuse
-DIRECTORY/reuse`: a result `ci reuse` found is verified again and written as the
-artifact (`reused`) instead of building, and a result that fails verification is
-a failure, never a silent rebuild (see [Check](../docs/INSTANCE.md#check)). When a bounded mount
+[app CI](../docs/INSTANCE.md#app-ci)). Both events pass `--reuse DIRECTORY/reuse`. A push can reuse the
+entire checked result. A UI-only pull request uses the merge base's checked
+worker only when native inputs and generated UI handles match. It admits the
+updated UI, reruns the campaign and writes a new artifact. A result that fails
+custody verification refuses reuse (see [Check](../docs/INSTANCE.md#check)). When a bounded mount
 hides the platform's generated worker ABI, it is initialized from the tooling
 image's reviewed seed, `/usr/local/lib/day2/roc_platform_abi.rs`.
 
