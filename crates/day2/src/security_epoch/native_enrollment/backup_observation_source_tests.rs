@@ -6509,6 +6509,8 @@ fn four_old_budget_time_domination_is_strict_sticky_and_twice_replayable() {
     // Independent scalar histories only, not a native clock/owner constructor.
     // One observer carries the common high-water and narrow final bound; the
     // oracle observes each original budget independently at each actual step.
+    let mut outcomes = [0_usize; 2];
+    let mut earliest_cut = [false; 4];
     for encoded in 0..256_u32 {
         let deadlines = std::array::from_fn::<_, 4, _>(|i| 102 + u64::from((encoded >> (i * 2)) & 3));
         for stage in 101..=*deadlines.iter().min().unwrap() {
@@ -6535,10 +6537,22 @@ fn four_old_budget_time_domination_is_strict_sticky_and_twice_replayable() {
                             }
                             results
                         };
-                        assert_eq!(replay(), replay());
+                        let observed = replay();
+                        assert_eq!(observed, replay());
+                        for allowed in &observed { outcomes[usize::from(*allowed)] += 1; }
+                        if first == backup { assert!(!observed[0], "equality must refuse"); }
+                        if backup == stage && first == stage {
+                            for (i, deadline) in deadlines.iter().enumerate() {
+                                if *deadline == stage && deadlines.iter().enumerate().all(|(j, other)| i == j || other > deadline) {
+                                    earliest_cut[i] = true;
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+    assert!(outcomes.into_iter().all(|count| count > 0));
+    assert!(earliest_cut.into_iter().all(|seen| seen));
 }
