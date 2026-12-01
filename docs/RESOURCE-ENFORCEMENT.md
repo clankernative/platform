@@ -227,7 +227,7 @@ Known results settle idempotently and release unused capacity. Unknown outcomes
 retain their maximum reservation. Work the ledger refuses waits, pending and
 runnable, until capacity returns, and the command scheduler paces its retries
 ([OPERATOR-RECOVERY.md](OPERATOR-RECOVERY.md#work-waiting-on-a-budget)). The
-exception is a cross-app send (`app.send.v1`), which a refusal blocks. Each physical retry needs another admission and
+exception is a cross-app send (`app.send.v1`), which an exhausted budget or grant limit blocks. Each physical retry needs another admission and
 reservation; provider effect deduplication is separate from billing deduplication.
 Already admitted work can settle after revocation without authorizing new business
 writes. An overrun records the full amount and freezes admission. Operator overrun

@@ -114,7 +114,8 @@ Local web serving owns the scheduler. It resumes accepted commands independently
 of HTTP request capacity; multiple schedulers converge on transaction receipts and
 provider idempotency. Work whose budget reservation the ledger refuses commits
 nothing and waits, still pending and runnable. Only a cross-app send
-(`app.send.v1`) refused this way is blocked instead. The scheduler spends no tick
+(`app.send.v1`) refused by an exhausted budget or grant limit is blocked instead;
+one refused by an unavailable budget waits like any other work. The scheduler spends no tick
 slot on waiting work, holds it per refusing account and probes that account with
 exponential backoff (1 second, doubling to 60), trying the waiter it tried least
 recently, so one exhausted budget cannot starve the rest of the queue. A tick

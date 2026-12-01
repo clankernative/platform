@@ -8,7 +8,7 @@ new authority; it does not prove an already dispatched effect never happened.
 ## Work waiting on a budget
 
 An exhausted or frozen budget does not block work, with one exception: a
-cross-app send (`app.send.v1`) that a budget or grant limit refuses is blocked
+cross-app send (`app.send.v1`) that an exhausted budget or grant limit refuses is blocked
 (below), because it may not wait. Otherwise a reservation the budget ledger
 refuses commits nothing, and the invocation stays pending and runnable until the
 ledger admits it. The refusal is `budget_exhausted`, or `budget_unavailable` for
