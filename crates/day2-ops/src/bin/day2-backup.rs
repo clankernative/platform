@@ -129,7 +129,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("day2-backup: {error:#}");
+            eprintln!("day2-backup: {}", backup::scheduled_refusal_evidence(&error));
             ExitCode::FAILURE
         }
     }
