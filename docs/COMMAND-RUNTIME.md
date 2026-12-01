@@ -113,11 +113,14 @@ completion/audit evidence, but get no durable preparation journal by default.
 Local web serving owns the scheduler. It resumes accepted commands independently
 of HTTP request capacity; multiple schedulers converge on transaction receipts and
 provider idempotency. Work whose budget reservation the ledger refuses commits
-nothing and waits, still pending and runnable; it is never blocked. The scheduler
-spends no tick slot on it, holds it per refusing account and probes that account
-with exponential backoff (1 second, doubling to 60), so one exhausted budget
-cannot starve the rest of the queue. Only the first refusal of each wait is
-audited; see [OPERATOR-RECOVERY.md](OPERATOR-RECOVERY.md#work-waiting-on-a-budget).
+nothing and waits, still pending and runnable. Only a cross-app send
+(`app.send.v1`) refused this way is blocked instead. The scheduler spends no tick
+slot on waiting work, holds it per refusing account and probes that account with
+exponential backoff (1 second, doubling to 60), trying the waiter it tried least
+recently, so one exhausted budget cannot starve the rest of the queue. A tick
+still runs at most four refused attempts per slot, 40 workers in all for the
+command pump's 8 slots. Each serving process audits only the first refusal of
+each wait; see [OPERATOR-RECOVERY.md](OPERATOR-RECOVERY.md#work-waiting-on-a-budget).
 The ordinary same-node rolling profile also drains accepted
 queries interrupted before execution. The successor executes them under their
 original admitted artifact, so a pending read cannot strand source work and
