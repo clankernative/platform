@@ -336,6 +336,7 @@ pub(in crate::security_epoch::native_enrollment) struct PendingJobSender {
     // Historical comparison DATA only. It cannot become an actor, CREATE,
     // common-clock proof, recipient or permission for a later capture.
     observation_attempted: bool,
+    issuer_comparison_attempted: bool,
     observation: Option<ScheduledRuntimeData>,
     progress: SenderProgress,
 }
@@ -374,6 +375,7 @@ impl PendingJobSender {
             connector_input: None,
             sender: None,
             observation_attempted: false,
+            issuer_comparison_attempted: false,
             observation: None,
             progress: SenderProgress::Captured,
         }
@@ -438,6 +440,28 @@ impl PendingJobSender {
         ]) {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(result) => result,
+        }
+    }
+
+    /// Actual issuer-side comparison only; no readiness/common-clock witness.
+    pub(in crate::security_epoch::native_enrollment) fn compare_issuer_self_borrowed(
+        &mut self, issuer_attempt:&mut crate::security_epoch::native_enrollment::service::IssuerConnectionAttempt,
+        received:&rustix::net::ReceivedPidfdPacket, original:&mut NativeAcquisition,
+    )->Result<()> {
+        let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(!std::mem::replace(&mut self.issuer_comparison_attempted,true),"backup_courier_issuer_comparison_spent");
+            self.require_checked()?;
+            let sender=self.sender.as_mut().context("backup_courier_checked_sender_missing")?;
+            sender.check(original)?;
+            issuer_attempt.compare_courier_self_fixed(&mut sender.process,&mut sender.connector,received,original)
+        }));
+        let retained=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_retained(original)));
+        let issuer=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||issuer_attempt.post_courier_self_root(original)));
+        let packet=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||pidfs_data(received.process.as_fd(),original).map(|_|())));
+        let original_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||original.remaining().map(|_|())));
+        if [&requested,&retained,&issuer,&packet,&original_post].iter().any(|x|!matches!(x,Ok(Ok(())))) {self.refuse();original.refuse();}
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,retained,issuer,packet,original_post]) {
+            Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,
         }
     }
 
@@ -780,6 +804,7 @@ impl PendingJobSender {
                 && self.connector_input.is_none()
                 && self.sender.is_none()
                 && !self.observation_attempted
+                && !self.issuer_comparison_attempted
                 && self.observation.is_none();
             if !empty {
                 self.refuse();
@@ -914,7 +939,7 @@ impl PendingJobSender {
 
     fn move_checked(&mut self) -> ScheduledJobSender {
         assert!(
-            !self.observation_attempted && self.observation.is_none(),
+            !self.observation_attempted && !self.issuer_comparison_attempted && self.observation.is_none(),
             "observed courier cannot transfer a normal sender"
         );
         self.progress = SenderProgress::Transferred;

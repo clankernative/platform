@@ -191,7 +191,7 @@ mod tests {
         for replay in 0..2 {
             for cut in 0..6 {
                 for kind in 1..=2 {
-                    for failed_post in 0..=12 {
+                    for failed_post in 0..=13 {
                         for health in 0..=2 {
                             let trace = Rc::new(RefCell::new(Vec::new()));
                             let held = (0..[0, 1, 2, 2, 3, 3][cut])
@@ -213,12 +213,12 @@ mod tests {
                                 ))
                             };
                             let requested = event(cut, kind);
-                            let posted = (0..12)
+                            let posted = (0..13)
                                 .map(|post| {
                                     event(20 + post, if post == failed_post { kind } else { 0 })
                                 })
                                 .collect::<Vec<_>>();
-                            let posted: [std::thread::Result<Result<()>>; 12] =
+                            let posted: [std::thread::Result<Result<()>>; 13] =
                                 posted.try_into().unwrap_or_else(|_| unreachable!());
                             let posts =
                                 crate::security_epoch::bootstrap::settle_scheduled_backup_posts(
@@ -273,7 +273,7 @@ mod tests {
                             };
                             assert_eq!(observed, expected, "replay {replay}, cut {cut}");
                             let trace = trace.borrow();
-                            assert_eq!(&trace[1..13], &(20..32).collect::<Vec<_>>());
+                            assert_eq!(&trace[1..14], &(20..33).collect::<Vec<_>>());
                             assert_eq!(
                                 trace.iter().filter(|id| **id == 40).count(),
                                 usize::from(cut == 5)
