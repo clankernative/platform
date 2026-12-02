@@ -9,7 +9,7 @@ license = "MIT"
 
 [patch.crates-io]
 # Own every kernel-installed sender pidfd before validating ancillary messages.
-rustix = { git = "https://github.com/clankernative/rustix", rev = "a7834e0edace258dc42f344f2401a2d21349460f" }
+rustix = { git = "https://github.com/clankernative/rustix", rev = "65d749ac21104185c11ece69c947fbb1171a88ab" }
 
 
 # Compiler profiles live only in build/bazel and .bazelrc. This manifest is a

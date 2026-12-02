@@ -50225,7 +50225,7 @@ DEALINGS IN THE SOFTWARE.
 
 ===== rustix 1.1.5 =====
 License: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
-Source: git+https://github.com/clankernative/rustix?rev=a7834e0edace258dc42f344f2401a2d21349460f#a7834e0edace258dc42f344f2401a2d21349460f
+Source: git+https://github.com/clankernative/rustix?rev=65d749ac21104185c11ece69c947fbb1171a88ab#65d749ac21104185c11ece69c947fbb1171a88ab
 
 --- LICENSE-APACHE ---
                               Apache License
