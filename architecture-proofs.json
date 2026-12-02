@@ -165,7 +165,7 @@
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/birth.rs",
       "scope": "const",
-      "fingerprint": "sha256:536b67c73e6f44a82b179c81630b802ed4a2d600f4519f35ac3b2217343d444d",
+      "fingerprint": "sha256:e258445c61a2c95e670fb7485139e0eb0e30af2e07f5a098819a9f2ae1a937d4",
       "registration": null
     },
     {
@@ -245,7 +245,7 @@
       "source": "crates/day2/src/security_epoch/native_enrollment/service.rs",
       "scope": "const",
       "registration": null,
-      "fingerprint": "sha256:791fc507fe2430c946f27e44888aaf07e37b6028d9a672f4c7cc70349bd338f9"
+      "fingerprint": "sha256:69a90789dbe463ff814645d96a86df1a1eb4d5f150bae429476e8e2241b3e991"
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/storage_peer.rs",
@@ -10754,9 +10754,22 @@
       "type_name": "CourierAttempt",
       "kind": "private_material",
       "owning_children": [],
-      "methods": [],
-      "factories": [],
-      "material_uses": [],
+      "methods": [
+        "fn empty () -> Self",
+        "fn refuse (& mut self)"
+      ],
+      "factories": [
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn empty () -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn refuse (& mut self)"
+        }
+      ],
       "proof_uses": [],
       "consuming_methods": []
     },
@@ -10766,16 +10779,16 @@
       "kind": "private_material",
       "owning_children": [],
       "methods": [
-        "pub (super) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "fn check_retained (& self , original : & mut NativeAcquisition) -> Result < () >",
-        "pub (super) fn empty () -> Self",
-        "pub (super) fn prepare (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn empty () -> Self",
+        "pub (in crate :: security_epoch :: native_enrollment) fn prepare (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "fn prepare_at (& mut self , parent : & Path , original : & mut NativeAcquisition) -> Result < () >"
       ],
       "factories": [
         {
           "owner": "IssuerCourierListener",
-          "signature": "pub (super) fn empty () -> Self"
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn empty () -> Self"
         }
       ],
       "material_uses": [
@@ -10789,11 +10802,11 @@
         },
         {
           "owner": "IssuerCourierListener",
-          "signature": "pub (super) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >"
         },
         {
           "owner": "IssuerCourierListener",
-          "signature": "pub (super) fn prepare (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn prepare (& mut self , original : & mut NativeAcquisition) -> Result < () >"
         }
       ],
       "proof_uses": [],
@@ -10805,9 +10818,72 @@
       "type_name": "IssuerRequestRoot",
       "kind": "private_material",
       "owning_children": [],
-      "methods": [],
-      "factories": [],
-      "material_uses": [],
+      "methods": [
+        "fn accept_next (& mut self) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn capture (issuer : & 'issuer mut IssuerOwner) -> Self",
+        "fn parent_before (& mut self , costs : & Costs) -> Result < () >",
+        "fn post_capture (& mut self) -> Result < CourierPost >",
+        "fn post_greeting (& mut self) -> Result < CourierPost >",
+        "fn post_resource (& mut self) -> Result < () >",
+        "fn posts (& mut self , costs : & Costs) -> std :: thread :: Result < Result < () > >",
+        "fn refuse (& mut self)",
+        "pub (in crate :: security_epoch :: native_enrollment) fn run_once (mut self , state : & mut IssuerState , recorder : & mut Recorder < std :: io :: Stderr >) -> Result < () >",
+        "fn serve_courier_closed (& mut self) -> Result < std :: convert :: Infallible >",
+        "fn serve_selected (& mut self , state : & mut IssuerState , costs : & Costs) -> Result < () >",
+        "fn wait_select (& mut self) -> Result < Purpose >"
+      ],
+      "factories": [
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn capture (issuer : & 'issuer mut IssuerOwner) -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "fn accept_next (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "fn parent_before (& mut self , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "fn post_capture (& mut self) -> Result < CourierPost >"
+        },
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "fn post_greeting (& mut self) -> Result < CourierPost >"
+        },
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "fn post_resource (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "fn posts (& mut self , costs : & Costs) -> std :: thread :: Result < Result < () > >"
+        },
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "fn refuse (& mut self)"
+        },
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "fn serve_courier_closed (& mut self) -> Result < std :: convert :: Infallible >"
+        },
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "fn serve_selected (& mut self , state : & mut IssuerState , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "fn wait_select (& mut self) -> Result < Purpose >"
+        },
+        {
+          "owner": "IssuerRequestRoot < 'issuer >",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn run_once (mut self , state : & mut IssuerState , recorder : & mut Recorder < std :: io :: Stderr >) -> Result < () >"
+        }
+      ],
       "proof_uses": [],
       "consuming_methods": []
     },
@@ -23203,18 +23279,18 @@
       "consuming_methods": [],
       "owning_children": [],
       "methods": [
-        "fn admit_issuer_prefix (& mut self , issuer : & IssuerOwner , acquisition : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "pub (super) fn admit_issuer_prefix (& mut self , issuer : & IssuerOwner , acquisition : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
         "pub (super) fn admit_received_backup (& mut self , bytes : & [u8] , code : & day2_capabilities :: Digest , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition , costs : & super :: issuer_costs :: HashCosts) -> Result < Option < super :: handshake :: Frame > >",
         "pub (super) fn admit_received_hello (& mut self , bytes : & [u8] , policy : & EnrollmentPolicy , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition , costs : & super :: issuer_costs :: HashCosts) -> Result < Option < super :: handshake :: Frame > >",
         "pub (super) fn begin_backup (& mut self , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn begin_hello (& mut self , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition) -> Result < () >",
-        "fn empty () -> Self",
-        "fn post_anchors (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
-        "fn post_namespace (& mut self , original : & mut NativeAcquisition) -> Result < () >",
-        "fn post_original (& mut self , original : & mut NativeAcquisition) -> Result < () >",
-        "fn post_peer (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
-        "fn post_process (& mut self , original : & mut NativeAcquisition) -> Result < () >",
-        "fn refuse_exchange (& mut self , channel : & mut Channel , original : & mut NativeAcquisition)",
+        "pub (super) fn empty () -> Self",
+        "pub (super) fn post_anchors (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "pub (super) fn post_namespace (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (super) fn post_original (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (super) fn post_peer (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "pub (super) fn post_process (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (super) fn refuse_exchange (& mut self , channel : Option < & mut Channel > , original : & mut NativeAcquisition)",
         "fn require_binding (& mut self , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn retain_backup (& mut self , received : rustix :: net :: ReceivedPidfdRightsPacket)",
         "pub (super) fn retain_hello (& mut self , received : rustix :: net :: ReceivedPidfdPacket)"
@@ -23222,7 +23298,7 @@
       "factories": [
         {
           "owner": "IssuerConnectionAttempt",
-          "signature": "fn empty () -> Self"
+          "signature": "pub (super) fn empty () -> Self"
         }
       ],
       "material_uses": [
@@ -23232,39 +23308,15 @@
         },
         {
           "owner": null,
-          "signature": "fn serve (issuer : & mut IssuerOwner , enrolled : & mut BTreeMap < (u32 , u64 , super :: NativeRole) , Enrollment > , issuance : & mut Issuance , channel : & mut Channel , acquisition : & mut NativeAcquisition , costs : & Costs , attempt : & mut IssuerConnectionAttempt) -> Result < () >"
-        },
-        {
-          "owner": "IssuerConnectionAttempt",
-          "signature": "fn admit_issuer_prefix (& mut self , issuer : & IssuerOwner , acquisition : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
-        },
-        {
-          "owner": "IssuerConnectionAttempt",
-          "signature": "fn post_anchors (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
-        },
-        {
-          "owner": "IssuerConnectionAttempt",
-          "signature": "fn post_namespace (& mut self , original : & mut NativeAcquisition) -> Result < () >"
-        },
-        {
-          "owner": "IssuerConnectionAttempt",
-          "signature": "fn post_original (& mut self , original : & mut NativeAcquisition) -> Result < () >"
-        },
-        {
-          "owner": "IssuerConnectionAttempt",
-          "signature": "fn post_peer (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
-        },
-        {
-          "owner": "IssuerConnectionAttempt",
-          "signature": "fn post_process (& mut self , original : & mut NativeAcquisition) -> Result < () >"
-        },
-        {
-          "owner": "IssuerConnectionAttempt",
-          "signature": "fn refuse_exchange (& mut self , channel : & mut Channel , original : & mut NativeAcquisition)"
+          "signature": "pub (super) fn serve (issuer : & mut IssuerOwner , state : & mut IssuerState , channel : & mut Channel , acquisition : & mut NativeAcquisition , costs : & Costs , attempt : & mut IssuerConnectionAttempt) -> Result < () >"
         },
         {
           "owner": "IssuerConnectionAttempt",
           "signature": "fn require_binding (& mut self , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
+          "signature": "pub (super) fn admit_issuer_prefix (& mut self , issuer : & IssuerOwner , acquisition : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
         },
         {
           "owner": "IssuerConnectionAttempt",
@@ -23284,6 +23336,30 @@
         },
         {
           "owner": "IssuerConnectionAttempt",
+          "signature": "pub (super) fn post_anchors (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
+          "signature": "pub (super) fn post_namespace (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
+          "signature": "pub (super) fn post_original (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
+          "signature": "pub (super) fn post_peer (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
+          "signature": "pub (super) fn post_process (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
+          "signature": "pub (super) fn refuse_exchange (& mut self , channel : Option < & mut Channel > , original : & mut NativeAcquisition)"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
           "signature": "pub (super) fn retain_backup (& mut self , received : rustix :: net :: ReceivedPidfdRightsPacket)"
         },
         {
@@ -23299,9 +23375,26 @@
       "type_name": "IssuerState",
       "kind": "private_material",
       "owning_children": [],
-      "methods": [],
-      "factories": [],
-      "material_uses": [],
+      "methods": [
+        "fn capture (issuer : & IssuerOwner) -> Self",
+        "pub (super) fn require_issuer (& mut self , issuer : & IssuerOwner) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "IssuerState",
+          "signature": "fn capture (issuer : & IssuerOwner) -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": null,
+          "signature": "pub (super) fn serve (issuer : & mut IssuerOwner , state : & mut IssuerState , channel : & mut Channel , acquisition : & mut NativeAcquisition , costs : & Costs , attempt : & mut IssuerConnectionAttempt) -> Result < () >"
+        },
+        {
+          "owner": "IssuerState",
+          "signature": "pub (super) fn require_issuer (& mut self , issuer : & IssuerOwner) -> Result < () >"
+        }
+      ],
       "proof_uses": [],
       "consuming_methods": []
     },
