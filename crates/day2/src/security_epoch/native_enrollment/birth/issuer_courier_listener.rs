@@ -191,12 +191,15 @@ impl IssuerCourierListener {
     }
 }
 
-// Completion of a request grants no resource-cleanup authority. This destructor
-// only removes the exact created filesystem node, never an existing/replacement
-// pathname. No native check, new acquisition, accepting work or retry follows.
+// DATA cleanup under the existing trusted-UID0 directory-mutator serialization
+// contract. Check the parent profile and saved created node; never repair an
+// unknown node. stat then unlink is not atomic against concurrent UID0 mutation.
+// No native check, new acquisition, accepting work or retry follows.
 impl Drop for IssuerCourierListener {
     fn drop(&mut self) {
         if let (Some(root), Some(node)) = (&self.root, self.node)
+            && let Ok(parent) = held_node(root)
+            && require_root(&parent).is_ok()
             && let Ok(actual) = named_node(root)
             && identity(&actual).ok() == Some(node)
         {
@@ -272,7 +275,10 @@ mod tests {
 
     fn root() -> Result<(tempfile::TempDir, std::path::PathBuf)> {
         ensure!(
-            rustix::process::getuid().is_root() && rustix::process::getgid().is_root(),
+            rustix::process::getuid().is_root()
+                && rustix::process::getgid().is_root()
+                && rustix::process::geteuid().is_root()
+                && rustix::process::getegid().is_root(),
             "backup_issuer_fixture_requires_linux_uid_gid_zero"
         );
         let outer = tempfile::tempdir()?;
@@ -283,6 +289,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "isolated Linux UID/GID0 with CHOWN and SO_PASSPIDFD; mandatory F resource qualification"]
     fn actual_fixed_socket_keeps_filesystem_and_descriptor_facts_separate_and_cleans_its_node()
     -> Result<()> {
         let (_outer, parent) = root()?;
@@ -317,6 +324,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "isolated Linux UID/GID0 with CHOWN and SO_PASSPIDFD; mandatory F resource qualification"]
     fn actual_existing_file_symlink_and_socket_refuse_without_replacement_or_early_resource_loss()
     -> Result<()> {
         for kind in ["file", "symlink", "socket"] {
@@ -372,6 +380,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "isolated Linux UID/GID0 with CHOWN and SO_PASSPIDFD; mandatory F resource qualification"]
     fn actual_root_and_socket_mutations_permanently_refuse_even_after_restoration() -> Result<()> {
         for kind in [
             "root_mode",
@@ -444,7 +453,8 @@ mod tests {
     }
 
     #[test]
-    fn actual_replaced_socket_and_parent_refuse_and_cleanup_never_removes_the_replacement()
+    #[ignore = "isolated Linux UID/GID0 with CHOWN and SO_PASSPIDFD; mandatory F resource qualification"]
+    fn actual_replaced_socket_and_parent_refuse_and_preserve_the_preexisting_replacement()
     -> Result<()> {
         for change_parent in [false, true] {
             let (outer, parent) = root()?;
@@ -475,6 +485,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "isolated Linux UID/GID0 with CHOWN and SO_PASSPIDFD; mandatory F resource qualification"]
     fn actual_bad_parent_and_original_refuse_without_a_reset_or_an_existing_node_cleanup()
     -> Result<()> {
         let (_outer, parent) = root()?;
@@ -505,6 +516,16 @@ mod tests {
         ensure!(
             listener.root.is_none() && listener.socket.is_none(),
             "fixture_work_after_refusal"
+        );
+        let mut listener = IssuerCourierListener::empty();
+        let mut original = NativeAcquisition::begin(5)?;
+        listener.prepare_at(&parent, &mut original)?;
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777))?;
+        ensure!(listener.check(&mut original).is_err(), "fixture_mutable_parent_accepted");
+        drop(listener);
+        ensure!(
+            parent.join(CHILD).exists(),
+            "fixture_cleanup_under_untrusted_parent"
         );
         Ok(())
     }

@@ -10655,7 +10655,15 @@
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/birth.rs",
       "type_name": "PolicyFileOwner",
-      "owning_children": [],
+      "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/birth/issuer_courier_listener.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/birth.rs",
+            "module": "issuer_courier_listener"
+          }
+        }
+      ],
       "methods": [
         "pub (super) fn check (& mut self , acquisition : & mut NativeAcquisition) -> Result < () >",
         "fn check_file (& mut self , path : & 'static str , acquisition : & mut NativeAcquisition) -> Result < () >"
@@ -10684,6 +10692,18 @@
       "kind": "private_material",
       "destructor": null,
       "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/birth/issuer_courier_listener.rs",
+      "type_name": "IssuerCourierListener",
+      "kind": "private_material",
+      "owning_children": [],
+      "methods": [],
+      "factories": [],
+      "material_uses": [],
+      "proof_uses": [],
+      "consuming_methods": [],
+      "destructor": null
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/channel.rs",

@@ -49,3 +49,42 @@ their exact policy still require their own qualification before activation.
 
 Use an instance-owned backend and reviewed values. Keep this root separate from
 the root-key and AppArmor loader state; those remain owned by their infra worker.
+
+## Scheduled courier endpoint qualification
+
+The fixed pending listener at
+`/run/day2-native-enrollment/backup-issuer.sock` is resource custody only. When
+scheduled policy is present, the issuer retains every partial descriptor before
+setup and keeps it through the unchanged five-second birth checks. It does not
+yet select, accept or authenticate a courier, supply CREATE/recipient authority,
+or complete ACK/Known. The unchanged AppArmor profile does not admit the new
+path: an exact profile and deployment/mount change requires later F approval.
+
+The filesystem socket is UID0/GID10001/mode0660 beneath the existing
+UID0/GID0/mode0755 root. Existing App/Controller/Shell parent views are not hidden
+from it; Controller GID10001 has physical eligibility. Neither a read-only mount
+nor socket access authenticates the Job. The proposed Job mount exposes only
+the single socket, and still needs genuine profile/peer/stale-bind qualification.
+
+Five real filesystem/socket cases are explicitly isolated from ordinary non-root
+tests. In an approved isolated Linux UID/GID0 environment with functional CHOWN
+and SO_PASSPIDFD, execute the existing source-bound test recipe:
+
+```text
+bazel run //crates/xtask:xtask -- test-rust //crates/day2:unit_lib security_epoch::native_enrollment::birth::issuer_courier_listener::tests:: --ignored --test-threads=1
+```
+
+Require all five selected cases passed, zero failed and zero ignored, retaining
+the exact source, toolchain, dependency, selected executable and case output.
+Ordinary ignored listings and cross-target compilation are not qualification.
+Tests fail on missing actual privileges/kernel support; there is no successful
+setup-refusal path or fabricated native owner. They cover actual file/symlink/
+socket collisions, retained partial setup, permission/socket-option mutation,
+replacement, permanent refusal, original refusal and cleanup boundaries.
+Actual issuer/AppArmor/Kubernetes/Job admission remains a separate F gate.
+
+Cleanup checks the retained parent profile and created-node identity under the
+existing trusted UID0 directory-mutator serialization contract. Stat then unlink
+is not atomic against an arbitrary concurrent UID0 replacement. A changed parent
+profile refuses cleanup; missing/unproven/replacement nodes are not repaired.
+Failed cleanup leaves stale state closed; it never authorizes retry or adoption.
