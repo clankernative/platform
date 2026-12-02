@@ -62,6 +62,22 @@ pub(in crate::security_epoch) struct ScheduledBackupSourceGuards<
 }
 
 impl ScheduledBackupSourceGuards<'_, '_, '_, '_> {
+    pub(in crate::security_epoch) fn sign_controller_source_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        self.requester.sign_controller_source_fixed(stage, transfer)
+    }
+
+    pub(in crate::security_epoch) fn send_controller_response_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        transfer.send_controller_response_fixed(self.requester, stage)
+    }
+
     pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
@@ -326,6 +342,42 @@ impl PendingScheduledBackupCapture<'_, '_, '_, '_, '_, '_> {
 }
 
 impl ControllerBackupSourceLoan<'_, '_, '_, '_, '_> {
+    pub(in crate::security_epoch) fn sign_controller_source_fixed(
+        &mut self,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_closed_source()?;
+            self.physical
+                .sign_controller_source_fixed(&mut self.guards, transfer)
+        }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            transfer.refuse_data();
+        }
+        settle_source_result(requested, post)
+    }
+
+    pub(in crate::security_epoch) fn send_controller_response_fixed(
+        &mut self,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_closed_source()?;
+            self.physical
+                .send_controller_response_fixed(&mut self.guards, transfer)
+        }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            transfer.refuse_data();
+        }
+        settle_source_result(requested, post)
+    }
+
     pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
         &mut self,
         transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
@@ -1671,6 +1723,12 @@ mod source_parent_tests {
                 let source = &mut *self.source;
                 source.loan.receive_issuer_challenge_fixed(self.transfer)?;
                 self.check_source()?;
+                let source = &mut *self.source;
+                source.loan.sign_controller_source_fixed(self.transfer)?;
+                self.check_source()?;
+                let source = &mut *self.source;
+                source.loan.send_controller_response_fixed(self.transfer)?;
+                self.check_source()?;
                 self.transfer.prepare_publication_fixed()?;
                 self.check_source()?;
                 self.source.loan.capture_ack_attempt_fixed(self.transfer)
@@ -1693,6 +1751,8 @@ mod source_parent_tests {
             "source.loan.sign_pending(transfer)?;",
             "source.loan.send_capture_fixed(transfer)?;",
             "source.loan.send_page_fixed(self.transfer)?;",
+            "source.loan.sign_controller_source_fixed(self.transfer)?;",
+            "source.loan.send_controller_response_fixed(self.transfer)?;",
             "self.transfer.prepare_publication_fixed()?;",
             "source.loan.receive_issuer_challenge_fixed(self.transfer)?;",
         ] {

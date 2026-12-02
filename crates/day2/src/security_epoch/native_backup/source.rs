@@ -170,6 +170,7 @@ pub(in crate::security_epoch) struct PendingArchiveTransferState {
     page_sending_attempted: bool,
     capture_posts_complete: bool,
     capture_sending_attempted: bool,
+    response_signing_attempted: bool,
     publication_preparation_attempted: bool,
     refused: bool,
     pending: Option<crate::security_epoch::native_enrollment::ScheduledBackupPendingData>,
@@ -298,6 +299,69 @@ impl PendingPageBorrow<'_> {
 }
 
 impl PendingArchiveTransferState {
+    pub(in crate::security_epoch) fn send_controller_response_fixed(
+        &mut self,
+        requester: &mut crate::security_epoch::native_enrollment::ScheduledBackupRequesterLoan<'_>,
+        stage: &mut crate::security_epoch::native_enrollment::EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let requested = catch_unwind(AssertUnwindSafe(|| {
+            ensure!(
+                !self.refused
+                    && self.response_signing_attempted
+                    && self.capture_posts_complete
+                    && self.page_sending_attempted,
+                "backup_response_before_source_posts"
+            );
+            requester.send_controller_response_fixed(stage)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) {
+            self.refuse_data();
+            requester.refuse();
+            stage.refuse_serving();
+        }
+        match requested {
+            Err(panic) => resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch) fn response_pending_data(
+        &mut self,
+    ) -> Result<(
+        Vec<u8>,
+        crate::security_epoch::native_enrollment::ScheduledBackupPendingData,
+        [u8; day2_completion_page::FRAME_BYTES],
+    )> {
+        let requested = (|| {
+            ensure!(
+                !std::mem::replace(&mut self.response_signing_attempted, true)
+                    && !self.refused
+                    && self.capture_posts_complete
+                    && self.page_sending_attempted,
+                "backup_response_signing_spent"
+            );
+            let raw = self.image_attempt.captured_pending_wire_data()?.to_vec();
+            let value: serde_json::Value = crate::json::decode(&raw)?;
+            let actual: crate::security_epoch::native_enrollment::ScheduledBackupPendingData =
+                serde_json::from_value(value)?;
+            let pending = self
+                .pending
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_pending_missing"))?;
+            ensure!(&actual == pending, "backup_response_pending_changed");
+            Ok((
+                raw,
+                actual,
+                self.envelope
+                    .ok_or_else(|| anyhow::anyhow!("backup_pending_envelope_missing"))?,
+            ))
+        })();
+        if requested.is_err() {
+            self.refuse_data();
+        }
+        requested
+    }
+
     pub(in crate::security_epoch) fn receive_issuer_challenge_fixed(
         &mut self,
         requester: &mut crate::security_epoch::native_enrollment::ScheduledBackupRequesterLoan<'_>,
@@ -454,6 +518,7 @@ impl PendingArchiveTransferState {
             page_sending_attempted: false,
             capture_posts_complete: false,
             capture_sending_attempted: false,
+            response_signing_attempted: false,
             publication_preparation_attempted: false,
             refused: false,
             pending: None,
@@ -651,6 +716,12 @@ impl CapturedNativeBackupArchive<'_, '_, '_, '_, '_, '_, '_> {
             self.check_source()?;
             let source = &mut *self.source;
             source.loan.receive_issuer_challenge_fixed(self.transfer)?;
+            self.check_source()?;
+            let source = &mut *self.source;
+            source.loan.sign_controller_source_fixed(self.transfer)?;
+            self.check_source()?;
+            let source = &mut *self.source;
+            source.loan.send_controller_response_fixed(self.transfer)?;
             self.check_source()?;
             self.transfer.prepare_publication_fixed()?;
             self.check_source()?;
@@ -1300,7 +1371,8 @@ mod tests {
                 page_sending_attempted: false,
                 capture_posts_complete: false,
                 capture_sending_attempted: false,
-                publication_preparation_attempted: false,
+                response_signing_attempted: false,
+            publication_preparation_attempted: false,
                 refused: false,
                 pending: None,
                 envelope: None,

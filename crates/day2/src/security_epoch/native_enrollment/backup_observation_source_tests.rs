@@ -793,6 +793,11 @@ fn closed_admission_contract(source: &str) -> bool {
                 ),
                 ("issuer_receive_attempted", "bool"),
                 ("issuer_challenge_checked", "bool"),
+                ("response_signing_attempted", "bool"),
+                ("response_expected", "Option<super::super::protocol::backup_handoff::ControllerSourceDescriptorData>"),
+                ("response_signed", "Option<super::super::protocol::backup_handoff::SignedControllerSourceData>"),
+                ("response_wire", "Option<Vec<u8>>"),
+                ("response_sending_attempted", "bool"),
                 ("ack_attempted", "bool"),
                 ("ack", "Option<PendingScheduledBackupAck>"),
             ],
@@ -862,7 +867,7 @@ fn closed_admission_contract(source: &str) -> bool {
             "original.refuse();",
             "finish_checked(requested, checked)",
             "finish_checked(Ok(create), stage_checked)?",
-            "AdmittedScheduledBackupRequest { observation: self, create, refused: false, page_attempted: false, capture_completed: false, capture_attempted: false, issuer_receive: net::PidfdReceiveAttempt::new(), issuer_packet: None, issuer_wire: [0; super::super::protocol::backup_handoff::MAX_DATA_BYTES], issuer_challenge: None, issuer_receive_attempted: false, issuer_challenge_checked: false, ack_attempted: false, ack: None }",
+            "AdmittedScheduledBackupRequest { observation: self, create, refused: false, page_attempted: false, capture_completed: false, capture_attempted: false, issuer_receive: net::PidfdReceiveAttempt::new(), issuer_packet: None, issuer_wire: [0; super::super::protocol::backup_handoff::MAX_DATA_BYTES], issuer_challenge: None, issuer_receive_attempted: false, issuer_challenge_checked: false, response_signing_attempted: false, response_expected: None, response_signed: None, response_wire: None, response_sending_attempted: false, ack_attempted: false, ack: None }",
         ],
     ) && admission_post(
         source,
@@ -948,6 +953,11 @@ fn actual_request_admission_has_an_uninhabited_create_gate_and_same_whole_observ
             "issuer_challenge_checked: false",
             "issuer_challenge_checked: true",
         ),
+        ("response_signing_attempted: false", "response_signing_attempted: true"),
+        ("response_expected: None", "response_expected: Some(foreign())"),
+        ("response_signed: None", "response_signed: Some(foreign())"),
+        ("response_wire: None", "response_wire: Some(foreign())"),
+        ("response_sending_attempted: false", "response_sending_attempted: true"),
         ("ack_attempted: false", "ack_attempted: true"),
         ("ack: None", "ack: fabricated_ack()"),
     ] {
@@ -4085,10 +4095,15 @@ fn actual_outer_backup_action_drop_refuses_real_shared_inputs_and_exposes_no_fin
                 "capture_ack_attempt_fixed".to_owned(),
                 "check".to_owned(),
                 "frozen_intent_data".to_owned(),
+                "post_issuer_challenge_actor".to_owned(),
+                "prepare_controller_source_data".to_owned(),
                 "receive_issuer_challenge_fixed".to_owned(),
+                "retain_controller_source_data".to_owned(),
+                "send_controller_response_fixed".to_owned(),
                 "refuse".to_owned(),
                 "send_capture_fixed".to_owned(),
                 "send_page_fixed".to_owned(),
+                "sign_controller_source_fixed".to_owned(),
                 "sign_pending".to_owned(),
             ],
         ),
@@ -8114,6 +8129,12 @@ fn closed_source_challenge_entry_contract(source: &str) -> bool {
         "let source=&mut *self.source;",
         "source.loan.receive_issuer_challenge_fixed(self.transfer)?;",
         "self.check_source()?;",
+        "source.loan.sign_controller_source_fixed(self.transfer)?;",
+        "self.check_source()?;",
+        "source.loan.send_controller_response_fixed(self.transfer)?;",
+        "self.check_source()?;",
+        "self.transfer.prepare_publication_fixed()?;",
+        "self.check_source()?;",
         "self.source.loan.capture_ack_attempt_fixed(self.transfer)",
         "let source=catch_unwind",
         "let descriptor=catch_unwind",
@@ -8160,4 +8181,321 @@ fn actual_source_closes_and_posts_page_before_challenge_and_never_turns_comparis
         );
         assert!(!closed_source_challenge_entry_contract(&changed), "{from}");
     }
+}
+
+
+fn controller_source_signing_contract(channel: &str, owner: &str) -> bool {
+    let prepared = canonical(
+        outer_selected_method(
+            channel,
+            "AdmittedScheduledBackupRequest",
+            "prepare_controller_source_data",
+        )
+        .block
+        .to_token_stream(),
+    )
+    .to_string();
+    let retained = canonical(
+        outer_selected_method(
+            channel,
+            "AdmittedScheduledBackupRequest",
+            "retain_controller_source_data",
+        )
+        .block
+        .to_token_stream(),
+    )
+    .to_string();
+    let signer_method = outer_selected_function(owner, "sign_scheduled_backup_controller_source");
+    let Some(actor) = signer_method
+        .block
+        .stmts
+        .get(1)
+        .and_then(|stmt| outer_caught_expression(stmt, "actor_post"))
+    else {
+        return false;
+    };
+    if canonical(outer_post_expression(actor).to_token_stream()).to_string()
+        != fragment("requester.post_issuer_challenge_actor()")
+    {
+        return false;
+    }
+    let signer = canonical(signer_method.block.to_token_stream()).to_string();
+    let ordered = |body: &str, parts: &[&str]| {
+        let mut tail = body;
+        for part in parts {
+            let expected = fragment(part);
+            let Some(at) = tail.find(&expected) else {
+                return false;
+            };
+            tail = &tail[at + expected.len()..];
+        }
+        true
+    };
+    ordered(
+        &prepared,
+        &[
+            "replace(&mut self.response_signing_attempted,true)",
+            "self.check(stage,original)?;",
+            "self.check_issuer_challenge_actor(original)?;",
+            "stage.require_scheduled_backup_pending_data(pending,envelope)?;",
+            "challenge.verify_for_controller_data",
+            "issuer:identity.certificate.digest()?",
+            "policy:identity.policy.digest()?",
+            "action:crate::security_epoch::scheduled_backup::requester::source_action_data(intent,&self.observation.submit.offer)?",
+            "original:self.observation.submit.offer.original.clone()",
+            "courier_request:challenge.data.courier_request.clone()",
+            "receiver_challenge:challenge.data.receiver_challenge.clone()",
+            "issuer_challenge:challenge.data.issuer_challenge.clone()",
+            "intent_wire:day2_capabilities::Digest::new(intent)",
+            "pending_wire:day2_capabilities::Digest::new(pending_wire)",
+            "self.response_expected=Some(data.clone());",
+            "let actor_post=",
+            "let requester_post=",
+            "let native_post=",
+            "settle_scheduled_backup_posts([actor_post,requester_post,native_post])",
+            "finish_checked(requested,posts)",
+        ],
+    ) && ordered(
+        &retained,
+        &[
+            "self.response_signed=Some(signed);",
+            "self.response_signing_attempted && self.issuer_challenge_checked",
+            "self.response_expected.as_ref()==self.response_signed.as_ref().map(|signed| &signed.data)",
+            "self.check(stage,original)?;",
+            "self.check_issuer_challenge_actor(original)?;",
+            "super::super::protocol::verify(&self.observation.identity.public_key,super::super::protocol::backup_handoff::CONTROLLER_RESPONSE_PURPOSE,&signed.data,&signed.signature)?;",
+            "self.response_wire=Some",
+            "encode_controller_response_data(&self.observation.submit.intent,pending_wire,signed)",
+            "let actor_post=",
+            "let requester_post=",
+            "let native_post=",
+            "settle_scheduled_backup_posts([actor_post,requester_post,native_post])",
+            "finish_checked(requested,posts)",
+        ],
+    ) && ordered(
+        &signer,
+        &[
+            "stage.require_current_role()?;",
+            "stage.check_for(&scope,NativeRole::EpochController)?;",
+            "requester.check(stage)?;",
+            "transfer.response_pending_data()?;",
+            "requester.prepare_controller_source_data(stage,&pending,&raw,envelope)?;",
+            "data.issuer==stage.owner.certificate.digest()? && data.policy==stage.owner.policy.digest()?",
+            "stage.owner.key.sign(super::protocol::backup_handoff::CONTROLLER_RESPONSE_PURPOSE,&data)?;",
+            "requester.retain_controller_source_data(stage,super::protocol::backup_handoff::SignedControllerSourceData{data,signature},&raw)",
+            "let actor_post=",
+            "let requester_post=",
+            "let native_post=",
+            "settle_scheduled_backup_posts([actor_post,requester_post,native_post])",
+        ],
+    ) && [prepared, retained, signer].iter().all(|body| {
+        !body.contains("NativeAcquisition :: begin")
+            && !body.contains("finish_controller_known")
+            && !body.contains("key . public")
+    })
+}
+
+#[test]
+fn actual_controller_response_signer_binds_same_source_original_challenges_and_retains_before_posts()
+ {
+    let channel = include_str!("channel/scheduled_backup.rs");
+    let owner = include_str!("owner.rs");
+    assert!(controller_source_signing_contract(channel, owner));
+    for (method, from, to) in [
+        (
+            "prepare_controller_source_data",
+            "replace(&mut self.response_signing_attempted,true)",
+            "false",
+        ),
+        (
+            "prepare_controller_source_data",
+            "self.observation.submit.offer.original.clone()",
+            "foreign.clone()",
+        ),
+        (
+            "prepare_controller_source_data",
+            "challenge.data.receiver_challenge.clone()",
+            "challenge.data.issuer_challenge.clone()",
+        ),
+        (
+            "prepare_controller_source_data",
+            "challenge.data.courier_request.clone()",
+            "foreign.clone()",
+        ),
+        (
+            "prepare_controller_source_data",
+            "Digest::new(pending_wire)",
+            "Digest::new(&[])",
+        ),
+        (
+            "retain_controller_source_data",
+            "self.response_signed=Some(signed);",
+            "unrelated();",
+        ),
+        (
+            "retain_controller_source_data",
+            "self.response_expected.as_ref()==self.response_signed.as_ref().map(|signed| &signed.data)",
+            "true",
+        ),
+        (
+            "retain_controller_source_data",
+            "encode_controller_response_data(&self.observation.submit.intent,pending_wire,signed,)",
+            "encode_controller_response_data(foreign,pending_wire,signed,)",
+        ),
+        (
+            "retain_controller_source_data",
+            "[actor_post,requester_post,native_post,]",
+            "[actor_post,requester_post,requester_post,]",
+        ),
+    ] {
+        let changed =
+            outer_mutate_method(channel, "AdmittedScheduledBackupRequest", method, from, to);
+        assert!(
+            !controller_source_signing_contract(&changed, owner),
+            "{method}/{from}"
+        );
+    }
+    let changed = outer_mutate_function(
+        owner,
+        "sign_scheduled_backup_controller_source",
+        "CONTROLLER_RESPONSE_PURPOSE",
+        "PENDING_PURPOSE",
+    );
+    assert!(!controller_source_signing_contract(channel, &changed));
+    for (from, to) in [
+        ("requester.post_issuer_challenge_actor()", "unrelated()"),
+        (
+            "let actor_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{requester.post_issuer_challenge_actor()}));",
+            "let actor_post=if requested.is_ok(){std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{requester.post_issuer_challenge_actor()}))}else{Ok(Ok(()))};",
+        ),
+        (
+            "[actor_post,requester_post,native_post,]",
+            "[requester_post,requester_post,native_post,]",
+        ),
+    ] {
+        let changed =
+            outer_mutate_function(owner, "sign_scheduled_backup_controller_source", from, to);
+        assert!(
+            !controller_source_signing_contract(channel, &changed),
+            "outer post {from}"
+        );
+    }
+}
+
+fn controller_source_send_contract(source: &str) -> bool {
+    let method = outer_selected_method(
+        source,
+        "AdmittedScheduledBackupRequest",
+        "send_controller_response_fixed",
+    );
+    let Some(actor) = method
+        .block
+        .stmts
+        .get(1)
+        .and_then(|stmt| outer_caught_expression(stmt, "actor_post"))
+    else {
+        return false;
+    };
+    if canonical(outer_post_expression(actor).to_token_stream()).to_string()
+        != fragment("self.check_issuer_challenge_actor(original)")
+    {
+        return false;
+    }
+    let code = canonical(method.block.to_token_stream()).to_string();
+    let mut tail = code.as_str();
+    for part in [
+        "replace(&mut self.response_sending_attempted,true)",
+        "self.response_signing_attempted && self.issuer_challenge_checked && self.response_signed.is_some() && self.response_wire.is_some()",
+        "self.check(stage,original)?;",
+        "self.check_issuer_challenge_actor(original)?;",
+        "original.remaining()?;",
+        "let bytes=self.response_wire.as_ref()",
+        "bytes.len()<=super::super::protocol::backup_handoff::MAX_CONTROLLER_RESPONSE_BYTES",
+        "net::send(&*self.observation.submit.connection.socket,bytes,SendFlags::DONTWAIT|SendFlags::NOSIGNAL)?;",
+        "sent==bytes.len()",
+        "let actor_post=",
+        "let requester_post=",
+        "let native_post=",
+        "settle_scheduled_backup_posts([actor_post,requester_post,native_post])",
+        "self.refuse();",
+        "stage.refuse_serving();",
+        "original.refuse();",
+        "finish_checked(requested,posts)",
+    ] {
+        let expected = fragment(part);
+        let Some(at) = tail.find(&expected) else {
+            return false;
+        };
+        tail = &tail[at + expected.len()..];
+    }
+    code.matches(&fragment("net::send")).count() == 1
+        && ![
+            ". take (",
+            ". clone (",
+            "NativeAcquisition :: begin",
+            "finish_controller_known",
+            "loop {",
+        ]
+        .iter()
+        .any(|part| code.contains(part))
+}
+
+#[test]
+fn actual_controller_response_send_uses_same_retained_bytes_socket_original_and_independent_posts()
+{
+    let source = include_str!("channel/scheduled_backup.rs");
+    assert!(controller_source_send_contract(source));
+    for (from, to) in [
+        (
+            "replace(&mut self.response_sending_attempted,true)",
+            "false",
+        ),
+        ("self.check(stage,original)?;", "unrelated();"),
+        (
+            "self.check_issuer_challenge_actor(original)?;",
+            "unrelated();",
+        ),
+        ("original.remaining()?;", "unrelated();"),
+        ("self.response_wire.as_ref()", "foreign.as_ref()"),
+        ("&*self.observation.submit.connection.socket", "foreign"),
+        (
+            "SendFlags::DONTWAIT|SendFlags::NOSIGNAL",
+            "SendFlags::NOSIGNAL",
+        ),
+        ("sent==bytes.len()", "true"),
+        (
+            "[actor_post,requester_post,native_post,]",
+            "[requester_post,requester_post,native_post,]",
+        ),
+    ] {
+        let changed = outer_mutate_method(
+            source,
+            "AdmittedScheduledBackupRequest",
+            "send_controller_response_fixed",
+            from,
+            to,
+        );
+        assert!(!controller_source_send_contract(&changed), "{from}");
+    }
+}
+
+fn outer_mutate_function(source: &str, name: &str, from: &str, to: &str) -> String {
+    let mut file = syn::parse_file(source).unwrap();
+    let mut count = 0;
+    for item in &mut file.items {
+        if let syn::Item::Fn(function) = item
+            && function.sig.ident == name
+        {
+            let from: proc_macro2::TokenStream = from.parse().unwrap();
+            let to: proc_macro2::TokenStream = to.parse().unwrap();
+            let mut targets = 0;
+            let changed =
+                outer_replace_tokens(function.to_token_stream(), &from, &to, &mut targets);
+            assert_eq!(targets, 1, "actual free-function mutation {name}");
+            *function = syn::parse2(changed).unwrap();
+            count += 1;
+        }
+    }
+    assert_eq!(count, 1);
+    file.to_token_stream().to_string()
 }

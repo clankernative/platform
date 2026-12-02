@@ -114,6 +114,91 @@ pub(in crate::security_epoch) struct ScheduledBackupRequesterLoan<'request> {
 }
 
 impl ScheduledBackupRequesterLoan<'_> {
+    pub(in crate::security_epoch) fn send_controller_response_fixed(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester
+                .send_controller_response_fixed(stage, self.original)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn post_issuer_challenge_actor(
+        &mut self,
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester.check_issuer_challenge_actor(self.original)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.refuse();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
+    pub(in crate::security_epoch) fn sign_controller_source_fixed(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        super::owner::sign_scheduled_backup_controller_source(stage, self, transfer)
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn prepare_controller_source_data(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+        pending: &super::ScheduledBackupPendingData,
+        wire: &[u8],
+        envelope: [u8; day2_completion_page::FRAME_BYTES],
+    ) -> Result<super::protocol::backup_handoff::ControllerSourceDescriptorData> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester.prepare_controller_source_data(
+                stage,
+                self.original,
+                pending,
+                wire,
+                envelope,
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (pending, wire, envelope);
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn retain_controller_source_data(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+        signed: super::protocol::backup_handoff::SignedControllerSourceData,
+        pending_wire: &[u8],
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester
+                .retain_controller_source_data(stage, self.original, signed, pending_wire)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (signed, pending_wire);
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
     /// Fixed custody-only continuation on the SAME admitted request/original.
     /// Even a decoded authenticated actor packet is not recipient completion.
     pub(in crate::security_epoch) fn capture_ack_attempt_fixed(

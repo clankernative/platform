@@ -1891,6 +1891,33 @@ fn changed_capture_body(packet: &[u8], body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn capture_pending_projection_borrows_exact_wire_after_complete_strict_validation() -> Result<()> {
+    let f = fixture()?;
+    let packet = encode_capture_data(&f.pending, &image_frame_fixture_data())?;
+    let canonical = &packet[CAPTURE_PREFIX_BYTES..];
+    let mut body = vec![b'\n'];
+    body.extend_from_slice(canonical);
+    body.push(b' ');
+    let retained = changed_capture_body(&packet, &body);
+    let actual = capture_pending_wire_data(&retained)?;
+    assert_eq!(actual, body);
+    assert!(std::ptr::eq(
+        actual.as_ptr(),
+        retained[CAPTURE_PREFIX_BYTES..].as_ptr()
+    ));
+    assert_ne!(actual, serde_json::to_vec(&f.pending)?);
+    for cut in 0..retained.len() {
+        assert!(capture_pending_wire_data(&retained[..cut]).is_err());
+    }
+    let mut changed = retained.clone();
+    changed[16] ^= 1;
+    assert!(capture_pending_wire_data(&changed).is_err());
+    let unknown = changed_capture_body(&packet, br#"{"data":{},"extra":true}"#);
+    assert!(capture_pending_wire_data(&unknown).is_err());
+    Ok(())
+}
+
+#[test]
 fn capture_packet_codec_keeps_exact_pending_and_image_and_rejects_each_old_or_foreign_shape()
 -> Result<()> {
     let f = fixture()?;

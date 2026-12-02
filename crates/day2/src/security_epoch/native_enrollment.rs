@@ -49,6 +49,8 @@ pub(crate) use protected_restore::{
     ProtectedRestoreReply, ProtectedRestoreRequest, ProtectedRestoreShell,
 };
 pub(in crate::security_epoch) use protocol::backup_handoff::SignedPendingData as ScheduledBackupPendingData;
+#[cfg(target_os = "linux")]
+pub(in crate::security_epoch) use protocol::backup_handoff::capture_pending_wire_data;
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::security_epoch) use protocol::backup_handoff::decode_capture_data as decode_scheduled_backup_capture_data;
 #[cfg(target_os = "linux")]
