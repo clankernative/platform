@@ -521,7 +521,10 @@ mod tests {
         let mut original = NativeAcquisition::begin(5)?;
         listener.prepare_at(&parent, &mut original)?;
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777))?;
-        ensure!(listener.check(&mut original).is_err(), "fixture_mutable_parent_accepted");
+        ensure!(
+            listener.check(&mut original).is_err(),
+            "fixture_mutable_parent_accepted"
+        );
         drop(listener);
         ensure!(
             parent.join(CHILD).exists(),
