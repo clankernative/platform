@@ -1506,6 +1506,7 @@ const _: () = {
             let _ = <RestoredHostRouting as Ambiguous<_>>::check;
             let _ = <RestoredRoutingAttempt<'static, 'static> as Ambiguous<_>>::check;
             let _ = <CompletedResponse as Ambiguous<_>>::check;
+            let _ = <AppBackupSourceAttempt<'static, 'static> as Ambiguous<_>>::check;
         }};
     }
     assert_not_impl!(Clone);
@@ -2450,41 +2451,25 @@ pub(crate) fn await_controller_backup_source(
         // owner. Missing/dead bindings stay closed and are never repaired.
         check_backup_runtime_identity(&initial.backup_runtime, runtime)?;
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut role = initial.role.try_borrow_mut()?;
-            // Capture BEFORE any peer readiness wait; it never renews the
-            // independent Controller or scheduled requester's original.
-            let mut stage = role.begin_current_stage()?;
-            stage.check_for(&scope, NativeRole::AppHost)?;
             let AppStorage::Participant(storage) = &mut initial.storage else {
                 anyhow::bail!("native_backup_active_app_required");
             };
+            let mut role = initial.role.try_borrow_mut()?;
+            // Capture BEFORE any peer readiness wait; it never renews the
+            // independent Controller or scheduled requester's original.
+            let stage = role.begin_current_stage()?;
+            // Retain the actual stage BEFORE its first fallible check or hold
+            // birth. An early error/unwind cannot drop an unguarded original.
+            let mut source = AppBackupSourceAttempt {
+                storage,
+                stage,
+                scope: &scope,
+            };
+            source.stage.check_for(&scope, NativeRole::AppHost)?;
             let mut hold = owners.response_rights.borrow_backup_exclusion(&scope)?;
             // The installed denial precedes notification/wait and all cohort
             // observations. It has no disposal API; failures stay denied.
-            let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                storage.backup_source(&mut stage, &mut hold)
-            }));
-            let storage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                storage.check_backup_source_attempt(&mut stage, &mut hold)
-            }));
-            let hold_post =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.check_drained()));
-            let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                stage.check_for(&scope, NativeRole::AppHost)
-            }));
-            let post = backup_source_posts([storage_post, hold_post, native_post]);
-            storage.refuse_backup_source(&mut stage, &mut hold);
-            match source {
-                Err(panic) => std::panic::resume_unwind(panic),
-                Ok(Err(error)) => Err(error),
-                Ok(Ok(impossible)) => {
-                    match post {
-                        Err(panic) => std::panic::resume_unwind(panic),
-                        Ok(result) => result?,
-                    }
-                    match impossible {}
-                }
-            }
+            source.run(&mut hold)
         }));
         initial.storage.refuse();
         match requested {
@@ -2492,6 +2477,54 @@ pub(crate) fn await_controller_backup_source(
             Ok(result) => result,
         }
     })
+}
+
+/// Actual App stage/storage custody through the fixed source action and every
+/// independent outer post. No stage getter, callback or successful-disposal
+/// constructor exists. Infallible success remains closed in the real source.
+struct AppBackupSourceAttempt<'source, 'role> {
+    storage: &'source mut ServingParticipant,
+    stage: EnrolledRoleStage<'role>,
+    scope: &'source AuthorityScope,
+}
+
+impl AppBackupSourceAttempt<'_, '_> {
+    fn run(mut self, hold: &mut AppBackupExclusion<'_>) -> Result<std::convert::Infallible> {
+        let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.storage.backup_source(&mut self.stage, hold)
+        }));
+        let storage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.storage
+                .check_backup_source_attempt(&mut self.stage, hold)
+        }));
+        let hold_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.check_drained()));
+        let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.stage.check_for(self.scope, NativeRole::AppHost)
+        }));
+        let post = backup_source_posts([storage_post, hold_post, native_post]);
+        self.storage.refuse_backup_source(&mut self.stage, hold);
+        match source {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(impossible)) => {
+                match post {
+                    Err(panic) => std::panic::resume_unwind(panic),
+                    Ok(result) => result?,
+                }
+                match impossible {}
+            }
+        }
+    }
+}
+
+impl Drop for AppBackupSourceAttempt<'_, '_> {
+    fn drop(&mut self) {
+        // Negative memory transitions only; actual counter/transport and file
+        // owners remain retained. No live check, borrow, I/O or reconstruction.
+        self.stage.refuse();
+        self.storage.refuse();
+    }
 }
 
 // Every actual post has already executed before selection. This closed DATA
@@ -7348,7 +7381,268 @@ mod backup_runtime_identity_tests {
         );
         assert!(
             endpoint.find("borrow_backup_exclusion").unwrap()
-                < endpoint.find("storage . backup_source").unwrap()
+                < endpoint.find("source . run").unwrap()
         );
+        let root = endpoint.find("AppBackupSourceAttempt").unwrap();
+        assert!(endpoint.find("begin_current_stage").unwrap() < root);
+        assert!(root < endpoint.find("source . stage . check_for").unwrap());
+        assert!(root < endpoint.find("borrow_backup_exclusion").unwrap());
+    }
+}
+
+#[cfg(test)]
+mod backup_source_carrier_tests {
+    use quote::ToTokens;
+
+    fn normalized(value: &impl ToTokens) -> String {
+        fn trim(stream: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+            stream.into_iter().map(|token|match token {
+                proc_macro2::TokenTree::Group(group)=>{
+                    let mut inner=trim(group.stream()).into_iter().collect::<Vec<_>>();
+                    if group.delimiter()!=proc_macro2::Delimiter::Parenthesis
+                        && matches!(inner.last(),Some(proc_macro2::TokenTree::Punct(p)) if p.as_char()==',') {inner.pop();}
+                    proc_macro2::TokenTree::Group(proc_macro2::Group::new(group.delimiter(),inner.into_iter().collect()))
+                },other=>other,
+            }).collect()
+        }
+        trim(value.to_token_stream()).to_string()
+    }
+
+    fn method(source: &str, name: &str) -> syn::ImplItemFn {
+        let found=syn::parse_file(source).unwrap().items.into_iter().filter_map(|item|match item {
+            syn::Item::Impl(item) if matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="AppBackupSourceAttempt"))=>Some(item),_=>None,
+        }).flat_map(|item|item.items).filter_map(|item|match item {
+            syn::ImplItem::Fn(item) if item.sig.ident==name=>Some(item),_=>None,
+        }).collect::<Vec<_>>();
+        assert_eq!(found.len(), 1);
+        found.into_iter().next().unwrap()
+    }
+
+    fn run_guard(source: &str) -> bool {
+        let actual = method(source, "run");
+        let signature: syn::Signature = syn::parse_quote!(fn run(mut self,hold:&mut AppBackupExclusion<'_>)->Result<std::convert::Infallible>);
+        let expected: syn::Block = syn::parse_quote!({
+            let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.storage.backup_source(&mut self.stage, hold)
+            }));
+            let storage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.storage
+                    .check_backup_source_attempt(&mut self.stage, hold)
+            }));
+            let hold_post =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.check_drained()));
+            let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.stage.check_for(self.scope, NativeRole::AppHost)
+            }));
+            let post = backup_source_posts([storage_post, hold_post, native_post]);
+            self.storage.refuse_backup_source(&mut self.stage, hold);
+            match source {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(Err(error)) => Err(error),
+                Ok(Ok(impossible)) => {
+                    match post {
+                        Err(panic) => std::panic::resume_unwind(panic),
+                        Ok(result) => result?,
+                    }
+                    match impossible {}
+                }
+            }
+        });
+        normalized(&actual.sig) == normalized(&signature)
+            && normalized(&actual.block) == normalized(&expected)
+    }
+
+    fn rewrite(source: &str, name: &str, block: syn::Block) -> String {
+        let mut file = syn::parse_file(source).unwrap();
+        let mut changed = 0;
+        for item in &mut file.items {
+            if let syn::Item::Impl(item) = item
+                && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="AppBackupSourceAttempt"))
+            {
+                for part in &mut item.items {
+                    if let syn::ImplItem::Fn(part) = part
+                        && part.sig.ident == name
+                    {
+                        part.block = block.clone();
+                        changed += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(changed, 1);
+        file.to_token_stream().to_string()
+    }
+
+    fn entry_guard(source: &str) -> bool {
+        struct Requested(Vec<syn::Expr>);
+        impl<'ast> syn::visit::Visit<'ast> for Requested {
+            fn visit_local(&mut self, local: &'ast syn::Local) {
+                if matches!(&local.pat,syn::Pat::Ident(name) if name.ident=="requested")
+                    && let Some(initial) = &local.init
+                {
+                    self.0.push((*initial.expr).clone());
+                }
+                syn::visit::visit_local(self, local);
+            }
+        }
+        let function = syn::parse_file(source)
+            .unwrap()
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(item) if item.sig.ident == "await_controller_backup_source" => {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let mut found = Requested(Vec::new());
+        syn::visit::Visit::visit_block(&mut found, &function.block);
+        if found.0.len() != 1 {
+            return false;
+        }
+        let expected: syn::Expr = syn::parse_quote!(std::panic::catch_unwind(
+            std::panic::AssertUnwindSafe(|| {
+                let AppStorage::Participant(storage) = &mut initial.storage else {
+                    anyhow::bail!("native_backup_active_app_required");
+                };
+                let mut role = initial.role.try_borrow_mut()?;
+                let stage = role.begin_current_stage()?;
+                let mut source = AppBackupSourceAttempt {
+                    storage,
+                    stage,
+                    scope: &scope,
+                };
+                source.stage.check_for(&scope, NativeRole::AppHost)?;
+                let mut hold = owners.response_rights.borrow_backup_exclusion(&scope)?;
+                source.run(&mut hold)
+            })
+        ));
+        normalized(&found.0[0]) == normalized(&expected)
+    }
+
+    #[test]
+    fn actual_app_source_carrier_is_born_before_checks_hold_birth_or_unwind_can_drop_stage() {
+        let source = include_str!("native_management.rs");
+        assert!(entry_guard(source));
+        let file = syn::parse_file(source).unwrap();
+        let function = file
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(item) if item.sig.ident == "await_controller_backup_source" => {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let body = normalized(&function.block);
+        for (target, replacement) in [
+            (
+                "storage , stage , scope : & scope",
+                "storage : other , stage , scope : & scope",
+            ),
+            (
+                "storage , stage , scope : & scope",
+                "storage , stage : replacement , scope : & scope",
+            ),
+            (
+                "source . stage . check_for (& scope , NativeRole :: AppHost) ? ;",
+                "",
+            ),
+            ("source . run (& mut hold)", "Ok (impossible)"),
+            (
+                "let mut source = AppBackupSourceAttempt { storage , stage , scope : & scope } ;",
+                "",
+            ),
+        ] {
+            assert_eq!(body.matches(target).count(), 1, "{target}");
+            let replacement: syn::Block =
+                syn::parse_str(&body.replacen(target, replacement, 1)).unwrap();
+            let mut changed = file.clone();
+            for item in &mut changed.items {
+                if let syn::Item::Fn(item) = item
+                    && item.sig.ident == "await_controller_backup_source"
+                {
+                    *item.block = replacement.clone();
+                }
+            }
+            assert!(
+                !entry_guard(&changed.to_token_stream().to_string()),
+                "{target}"
+            );
+        }
+        let root =
+            "let mut source = AppBackupSourceAttempt { storage , stage , scope : & scope } ;";
+        let hold =
+            "let mut hold = owners . response_rights . borrow_backup_exclusion (& scope) ? ;";
+        let changed = body
+            .replacen(root, "", 1)
+            .replacen(hold, &format!("{hold} {root}"), 1);
+        let mut changed_file = file;
+        for item in &mut changed_file.items {
+            if let syn::Item::Fn(item) = item
+                && item.sig.ident == "await_controller_backup_source"
+            {
+                *item.block = syn::parse_str(&changed).unwrap();
+            }
+        }
+        assert!(!entry_guard(&changed_file.to_token_stream().to_string()));
+    }
+
+    #[test]
+    fn actual_app_source_carrier_owns_stage_and_runs_every_independent_post_before_primary_selection()
+     {
+        let source = include_str!("native_management.rs");
+        assert!(run_guard(source));
+        let actual = normalized(&method(source, "run").block);
+        for (target, replacement) in [
+            (
+                "self . storage . backup_source (& mut self . stage , hold)",
+                "unrelated ()",
+            ),
+            (
+                "self . storage . check_backup_source_attempt (& mut self . stage , hold)",
+                "Ok (())",
+            ),
+            ("hold . check_drained ()", "Ok (())"),
+            (
+                "self . stage . check_for (self . scope , NativeRole :: AppHost)",
+                "Ok (())",
+            ),
+            (
+                "[storage_post , hold_post , native_post]",
+                "[hold_post , native_post]",
+            ),
+            (
+                "self . storage . refuse_backup_source (& mut self . stage , hold) ;",
+                "",
+            ),
+            ("Ok (Err (error)) => Err (error)", "Ok (Err (_)) => post"),
+        ] {
+            assert_eq!(actual.matches(target).count(), 1, "{target}");
+            let block = syn::parse_str(&actual.replacen(target, replacement, 1)).unwrap();
+            assert!(!run_guard(&rewrite(source, "run", block)), "{target}");
+        }
+        let mut body = method(source, "run").block;
+        body.stmts.insert(1, syn::parse_quote!(let _=source?;));
+        assert!(!run_guard(&rewrite(source, "run", body)));
+    }
+
+    #[test]
+    fn actual_app_source_carrier_drop_is_only_actual_stage_and_storage_poison() {
+        let source = include_str!("native_management.rs");
+        let actual = method(source, "drop").block;
+        let expected: syn::Block = syn::parse_quote!({
+            self.stage.refuse();
+            self.storage.refuse();
+        });
+        assert_eq!(normalized(&actual), normalized(&expected));
+        let body = normalized(&actual);
+        for target in ["self . stage . refuse () ;", "self . storage . refuse () ;"] {
+            assert_eq!(body.matches(target).count(), 1);
+            let changed: syn::Block = syn::parse_str(&body.replacen(target, "", 1)).unwrap();
+            assert_ne!(normalized(&changed), normalized(&expected));
+        }
     }
 }

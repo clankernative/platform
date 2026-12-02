@@ -845,13 +845,13 @@ impl CounterConnectionSlot {
     ) -> Result<()> {
         // Close the slot before the first fallible stage operation, including
         // early refusal or unwind before an admission acquisition exists.
-        let was_vacant = matches!(&self.state, CounterConnectionState::Vacant);
-        self.state = CounterConnectionState::Refused;
-        let mut original = stage.narrow_io_acquisition(store.max_lease_seconds)?;
-        if !was_vacant {
-            original.refuse();
+        if !matches!(&self.state, CounterConnectionState::Vacant) {
+            self.refuse();
+            stage.refuse_serving();
             anyhow::bail!("epoch_counter_connection_admission_already_attempted");
         }
+        self.refuse();
+        let mut original = stage.narrow_io_acquisition(store.max_lease_seconds)?;
         let result = (|| {
             let connection = AuthenticatedReads::acquire(policy, store, purpose, stage)?
                 .into_counter_connection()?;
@@ -925,7 +925,16 @@ impl CounterConnectionSlot {
     }
 
     pub(in crate::security_epoch) fn refuse(&mut self) {
-        self.state = CounterConnectionState::Refused;
+        // Preserve the actual admitted transport/credential owner through its
+        // caller's final posts and cleanup. Refusal is not client disposal.
+        // The same invalid state already follows a failed CounterRequest;
+        // no entry can use enum membership alone as current permission.
+        match &mut self.state {
+            CounterConnectionState::Admitted(connection) => connection.valid.set(false),
+            CounterConnectionState::Vacant | CounterConnectionState::Refused => {
+                self.state = CounterConnectionState::Refused;
+            }
+        }
     }
 
     /// Final read-only post AFTER native peer return, without re-opening a
@@ -2820,54 +2829,24 @@ mod tests {
     }
 
     fn cold_counter_entry_shape(source: &str) -> bool {
-        fn path(value: &syn::Expr, name: &str) -> bool {
-            matches!(value,syn::Expr::Path(p) if p.path.is_ident(name))
+        let body = parsed_completed_body(source, "CounterConnectionSlot", "admit");
+        if body.stmts.len() < 3 {
+            return false;
         }
-        fn field(value: &syn::Expr, owner: &str, name: &str) -> bool {
-            matches!(value,syn::Expr::Field(f) if path(&f.base,owner)
-                && matches!(&f.member,syn::Member::Named(actual) if actual==name))
-        }
-        fn local<'a>(statement: &'a syn::Stmt, name: &str) -> Option<&'a syn::Expr> {
-            let syn::Stmt::Local(local) = statement else {
-                return None;
-            };
-            if !matches!(&local.pat,syn::Pat::Ident(p) if p.ident==name) {
-                return None;
+        let mut prefix = body.clone();
+        prefix.stmts.truncate(3);
+        same_completed_body(
+            &prefix,
+            r#"{
+            if !matches!(&self.state, CounterConnectionState::Vacant) {
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("epoch_counter_connection_admission_already_attempted");
             }
-            local.init.as_ref().map(|init| &*init.expr)
-        }
-        fn narrow(value: &syn::Expr) -> bool {
-            matches!(value,syn::Expr::MethodCall(call) if call.method=="narrow_io_acquisition"
-                && path(&call.receiver,"stage") && call.args.len()==1
-                && field(&call.args[0],"store","max_lease_seconds"))
-        }
-        let parsed = syn::parse_file(source).unwrap();
-        let name = "admit";
-        let Some(body) = parsed.items.iter().find_map(|item| {
-            let syn::Item::Impl(item) = item else { return None; };
-            if !matches!(&*item.self_ty,syn::Type::Path(p) if p.path.is_ident("CounterConnectionSlot")) { return None; }
-            item.items.iter().find_map(|item| match item {
-                syn::ImplItem::Fn(f) if f.sig.ident==name => Some(&f.block),
-                _ => None,
-            })
-        }) else { return false; };
-        body.stmts.len() >= 4
-            && matches!(local(&body.stmts[0],"was_vacant"),Some(syn::Expr::Macro(m))
-                if m.mac.path.is_ident("matches")
-                && m.mac.tokens.to_string().replace(' ',"")=="&self.state,CounterConnectionState::Vacant")
-            && matches!(&body.stmts[1],syn::Stmt::Expr(syn::Expr::Assign(a),Some(_))
-                if field(&a.left,"self","state") && matches!(&*a.right,syn::Expr::Path(p)
-                    if p.path.segments.iter().map(|s|s.ident.to_string()).collect::<Vec<_>>()==["CounterConnectionState","Refused"]))
-            && matches!(local(&body.stmts[2],"original"),Some(syn::Expr::Try(t)) if narrow(&t.expr))
-            && matches!(&body.stmts[3],syn::Stmt::Expr(syn::Expr::If(i),_)
-                if matches!(&*i.cond,syn::Expr::Unary(u) if matches!(u.op,syn::UnOp::Not(_)) && path(&u.expr,"was_vacant"))
-                && i.then_branch.stmts.len()==2
-                && matches!(&i.then_branch.stmts[0],syn::Stmt::Expr(syn::Expr::MethodCall(c),Some(_))
-                    if c.method=="refuse" && c.args.is_empty() && path(&c.receiver,"original"))
-                && matches!(&i.then_branch.stmts[1],syn::Stmt::Macro(m)
-                    if m.semi_token.is_some()
-                    && m.mac.path.segments.iter().map(|s|s.ident.to_string()).collect::<Vec<_>>()==["anyhow","bail"]
-                    && syn::parse2::<syn::LitStr>(m.mac.tokens.clone()).is_ok_and(|s|s.value()=="epoch_counter_connection_admission_already_attempted")))
+            self.refuse();
+            let mut original = stage.narrow_io_acquisition(store.max_lease_seconds)?;
+        }"#,
+        )
     }
 
     #[test]
@@ -2885,15 +2864,12 @@ mod tests {
             .split_once("pub(in crate::security_epoch) fn admit(")
             .unwrap();
         for (before, after) in [
+            ("self.refuse();", "if false { self.refuse(); }"),
             (
-                "self.state = CounterConnectionState::Refused;",
-                "if false { self.state = CounterConnectionState::Refused; }",
+                "if !matches!(&self.state, CounterConnectionState::Vacant)",
+                "if false",
             ),
-            (
-                "let was_vacant = matches!(&self.state, CounterConnectionState::Vacant);",
-                "let was_vacant = true;",
-            ),
-            ("original.refuse();", ""),
+            ("stage.refuse_serving();", ""),
             (
                 "anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\");",
                 "let _ = anyhow::anyhow!(\"epoch_counter_connection_admission_already_attempted\");",
@@ -2903,7 +2879,7 @@ mod tests {
                 "if false { anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\"); }",
             ),
             (
-                "original.refuse();\n            anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\");",
+                "stage.refuse_serving();\n            anyhow::bail!(\"epoch_counter_connection_admission_already_attempted\");",
                 "",
             ),
         ] {
@@ -2911,17 +2887,76 @@ mod tests {
             assert_ne!(body, changed);
             assert!(!cold_counter_entry_shape(&format!(
                 "{prefix}pub(in crate::security_epoch) fn admit({changed}"
-            ),));
+            )));
         }
-        let closed = "self.state = CounterConnectionState::Refused;";
-        let narrow = "let mut original = stage.narrow_io_acquisition(store.max_lease_seconds)?;";
-        let reordered =
-            body.replacen(closed, "", 1)
-                .replacen(narrow, &format!("{narrow} {closed}"), 1);
-        assert_ne!(body, reordered);
-        assert!(!cold_counter_entry_shape(&format!(
-            "{prefix}pub(in crate::security_epoch) fn admit({reordered}"
-        ),));
+        let actual = parsed_completed_body(source, "CounterConnectionSlot", "admit");
+        // Reject both moving the nonvacant guard after narrowing and delaying
+        // the cold seal past that FIRST fallible stage; every old ordering cut remains.
+        for (a, b) in [(0, 2), (1, 2)] {
+            let mut changed = actual.clone();
+            changed.stmts.swap(a, b);
+            use quote::ToTokens as _;
+            let mut file = syn::parse_file(source).unwrap();
+            for item in &mut file.items {
+                if let syn::Item::Impl(item) = item
+                    && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.is_ident("CounterConnectionSlot"))
+                {
+                    for part in &mut item.items {
+                        if let syn::ImplItem::Fn(part) = part
+                            && part.sig.ident == "admit"
+                        {
+                            part.block = changed.clone();
+                        }
+                    }
+                }
+            }
+            assert!(!cold_counter_entry_shape(
+                &file.to_token_stream().to_string()
+            ));
+        }
+    }
+
+    fn retained_refusal_shape(source: &str) -> bool {
+        let body = parsed_completed_body(source, "CounterConnectionSlot", "refuse");
+        same_completed_body(
+            &body,
+            r#"{
+            match &mut self.state {
+                CounterConnectionState::Admitted(connection) => connection.valid.set(false),
+                CounterConnectionState::Vacant | CounterConnectionState::Refused => {self.state=CounterConnectionState::Refused;}
+            }
+        }"#,
+        )
+    }
+
+    #[test]
+    fn actual_counter_refusal_retains_admitted_transport_and_credential_owners() {
+        let source = include_str!("connection.rs");
+        assert!(retained_refusal_shape(source));
+        let body = completed_body("CounterConnectionSlot", "refuse");
+        let expected = r#"{
+            match &mut self.state {
+                CounterConnectionState::Admitted(connection) => connection.valid.set(false),
+                CounterConnectionState::Vacant | CounterConnectionState::Refused => {self.state=CounterConnectionState::Refused;}
+            }
+        }"#;
+        use quote::ToTokens as _;
+        let rendered = body.to_token_stream().to_string();
+        for (old, new) in [
+            ("connection . valid . set (false)", "drop (connection)"),
+            (
+                "connection . valid . set (false)",
+                "connection . valid . set (true)",
+            ),
+            (
+                "connection . valid . set (false)",
+                "self . state = CounterConnectionState :: Refused",
+            ),
+        ] {
+            assert_eq!(rendered.matches(old).count(), 1);
+            let changed: syn::Block = syn::parse_str(&rendered.replacen(old, new, 1)).unwrap();
+            assert!(!same_completed_body(&changed, expected));
+        }
     }
 
     fn current_read_cap_shape(source: &str, request: bool) -> bool {
@@ -3601,11 +3636,8 @@ mod tests {
             && admission.iter().any(|call| call == "admit_counter")
             && admission.iter().any(|call| call == "check_selection")
             && cold.iter().any(|call| call == "gate:Vacant")
-            && cold.iter().any(|call| call == "gate:Refused")
-            && cold.iter().position(|call| call == "gate:Refused")
-                < cold
-                    .iter()
-                    .position(|call| call == "AuthenticatedReads::acquire")
+            && cold_counter_entry_shape(source)
+            && retained_refusal_shape(source)
     }
 
     #[test]
@@ -3622,8 +3654,8 @@ mod tests {
             source.replacen("self.stage.capture_same_owner()?", "unavailable_owner()", 1),
             source.replacen(".admit_counter(", ".unqualified_counter(", 1),
             source.replacen(
-                "let was_vacant = matches!(&self.state, CounterConnectionState::Vacant);",
-                "let was_vacant = true;",
+                "if !matches!(&self.state, CounterConnectionState::Vacant)",
+                "if false",
                 1,
             ),
             source.replacen(
