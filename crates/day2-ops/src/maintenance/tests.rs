@@ -3347,6 +3347,49 @@ fn reconciliation(harness: &Harness) -> Result<Value> {
 }
 
 #[test]
+fn a_ledger_other_than_the_reservations_or_a_wal_beside_the_copy_is_refused_before_asking()
+-> Result<()> {
+    for case in ["ledger", "wal"] {
+        let harness = Harness::new();
+        let path = harness.request(Operation::ReconcileUsage);
+        if case == "ledger" {
+            let mut request: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            request["reconcile"]["ledger_id"] = format!("sha256:{}", "c".repeat(64)).into();
+            fs::write(&path, request.to_string())?;
+        }
+        let mut session = Session::open(
+            "reconcile-usage",
+            &path,
+            harness.tools(|cluster| cluster.store = unknown_share_store(), true),
+        )?;
+        prepare(&mut session)?;
+        session.workflow("backup")?;
+        let copied = session.copy_backup()?;
+        if case == "wal" {
+            // An immutable read would ignore it, so the quote is not read.
+            let backup = PathBuf::from(copied["backup"].as_str().context("backup")?);
+            fs::write(backup.join("app.sqlite-wal"), b"")?;
+        }
+        let error = format!("{:#}", session.confirm().unwrap_err());
+        let expected = if case == "ledger" {
+            format!(
+                "budget_ledger_mismatch: reservation fx_share_attempt_1 is on ledger sha256:{}, not the request's sha256:{}; nothing was changed",
+                "b".repeat(64),
+                "c".repeat(64)
+            )
+        } else {
+            "the verified backup holds an app.sqlite-wal, which an immutable read would ignore"
+                .to_owned()
+        };
+        assert!(error.contains(&expected), "{error}");
+        assert_eq!(*harness.asked.borrow(), 0);
+        drop(session);
+        assert!(harness.scaled_up() && harness.deleted_pod());
+        assert!(reconcile_calls(&harness).is_empty());
+    }
+    Ok(())
+}
+#[test]
 fn reconcile_usage_needs_a_backup_and_a_confirmation_and_restores_the_app() -> Result<()> {
     let harness = Harness::new();
     let mut session = harness.open(Operation::ReconcileUsage, |_| {}, true)?;

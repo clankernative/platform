@@ -504,12 +504,15 @@ that cannot read the create's answer lists again before it answers.
   - `reservation`: the share's attempt, `<effect>_attempt_<n>`, held unknown;
     `ledger_id`: the ledger that holds it. Both are in the app's store only.
     On GKE, read them from a `day2 platform maintain backup` copy (or the
-    latest offsite backup) opened read-only: the reservation is an `id` in
+    latest offsite backup) opened immutable, for example
+    `sqlite3 "file:/path/to/app.sqlite?immutable=1"`. A WAL-mode copy
+    opened only read-only fails to open, and a plain open leaves WAL and
+    shared-memory files in the backup. The reservation is an `id` in
     `day2_budget_unknown` with no row in `day2_budget_settlements`, and its
     row in `day2_budget_reservations` carries its `ledger_id`, which must be
     `day2_budget_meta`'s, and its quote (`request`). A reservation that is not
     an unsettled unknown one there is refused and nothing changes. The
-    session's own backup is read the same way before it asks for `reconcile`:
+    session reads its own backup immutable too before it asks for `reconcile`:
     the confirmation shows the reservation's quote beside the `actual` it
     settles.
   - `actual`: `concurrency` 0, since the attempt returned and nothing is in

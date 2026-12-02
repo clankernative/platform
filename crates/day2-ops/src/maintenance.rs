@@ -1373,8 +1373,13 @@ fn private(path: &Path) -> Result<()> {
 /// its quote and bounded provider correlation. The copy is of the stopped
 /// store that `day2 reconcile-usage` then changes. It is opened immutable,
 /// since nothing writes it: a store copied in WAL mode needs no WAL or
-/// shared-memory file to read, and the read leaves none in the backup.
+/// shared-memory file to read, and the read leaves none in the backup. An
+/// immutable read would ignore a WAL file beside the copy, so one is refused.
 fn held_unknown(backup: &Path, reservation: &str) -> Result<Option<day2::budget::UnknownUsage>> {
+    ensure!(
+        fs::symlink_metadata(backup.join("app.sqlite-wal")).is_err(),
+        "the verified backup holds an app.sqlite-wal, which an immutable read would ignore"
+    );
     let store = backup.join("app.sqlite");
     let mut uri = String::from("file:");
     for byte in store.to_str().context("non UTF-8 backup path")?.bytes() {
@@ -4783,8 +4788,15 @@ impl Session {
                 };
                 let quote = match &held {
                     Some(held) => {
-                        // `day2 reconcile-usage` would refuse it against the
-                        // same store; nothing has changed yet.
+                        // `day2 reconcile-usage` would refuse either against
+                        // the same store; nothing has changed yet.
+                        ensure!(
+                            held.reservation.ledger_id == reconcile.ledger_id,
+                            "budget_ledger_mismatch: reservation {} is on ledger {}, not the request's {}; nothing was changed",
+                            reconcile.reservation,
+                            held.reservation.ledger_id,
+                            reconcile.ledger_id
+                        );
                         ensure!(
                             reconcile.within(&held.quote),
                             "budget_usage_reconciliation_exceeds_quote: {} is above reservation {}'s quote of {}; nothing was changed",

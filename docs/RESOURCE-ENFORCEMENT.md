@@ -353,13 +353,15 @@ In-flight attempts without an unknown marker and restored copies of old ledgers
 fail closed; this control cannot infer that a crash or timeout made a request free.
 
 **Who may reconcile.** This command and the GKE maintenance command below decide
-by one rule, checked in the transaction that settles
-(`budget_usage_reconciliation_operator_required`): an installation administrator,
+by one rule (`budget_usage_reconciliation_operator_required`): an installation administrator,
 as for every resource operation. An instance that names none, such as a GKE
 serving instance without OAuth metadata, leaves no one to ask, so there an
 administrator in the app's active policy may reconcile instead. Where the
 instance names installation administrators, the app's policy confers nothing
-here.
+here. The instance's administrators are checked before the store opens; the
+policy fallback is read in the transaction that settles. `recovery-abandon`
+keeps its own rule, so a policy administrator may abandon blocked work on an
+instance where only its administrators may reconcile usage.
 
 A GKE app's store is reconciled with the app stopped, through `day2 platform
 maintain reconcile-usage REQUEST_JSON_FILE` (see [deploy/gke](../deploy/gke/README.md),
@@ -368,7 +370,8 @@ maintain reconcile-usage REQUEST_JSON_FILE` (see [deploy/gke](../deploy/gke/READ
 stops. The session takes a verified backup and reads the reservation from that
 copy of the stopped store. The typed `reconcile` confirmation names the
 reservation, its ledger, its quote and the usage being settled; usage above the
-quote is refused there, before anything changes, and a reservation the copy
+quote, or a ledger other than the reservation's, is refused there, before
+anything changes, and a reservation the copy
 holds no unsettled unknown record for is named as such. The journal keeps what
 was shown (`reconcile-quote`), and the session prints it even when the request's
 `"yes": true` skips the prompt. Then it runs, in the maintenance pod:

@@ -978,8 +978,9 @@ impl<'a> UsageReconciler<'a> {
 }
 
 /// `day2 platform resources reconcile-usage`, and the resource console's
-/// action: settle an unknown reservation at reviewed usage in a store this
-/// process owns. [`UsageReconciler`] decides who may. It upgrades the ledger
+/// reconcile API: settle an unknown reservation at reviewed usage in a store
+/// this process owns. [`UsageReconciler`] decides who may; the console's page
+/// offers the action only to installation administrators. It upgrades the ledger
 /// first, and a settlement above the reservation's quote is recorded as an
 /// overrun, which freezes the ledger until `resources resolve-overruns`.
 pub fn reconcile_usage(
