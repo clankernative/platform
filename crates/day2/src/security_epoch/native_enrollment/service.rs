@@ -448,46 +448,19 @@ const _: () = {
     assert_not_impl!(IssuerState, serde::Serialize);
     assert_not_impl!(IssuerState, serde::Deserialize<'static>);
     assert_not_impl!(IssuerState, std::ops::Deref);
-    assert_not_impl!(
-        super::channel::IssuerRequestRoot<'static>,
-        Clone
-    );
-    assert_not_impl!(
-        super::channel::IssuerRequestRoot<'static>,
-        Copy
-    );
-    assert_not_impl!(
-        super::channel::IssuerRequestRoot<'static>,
-        Default
-    );
-    assert_not_impl!(
-        super::channel::IssuerRequestRoot<'static>,
-        Send
-    );
-    assert_not_impl!(
-        super::channel::IssuerRequestRoot<'static>,
-        Sync
-    );
-    assert_not_impl!(
-        super::channel::IssuerRequestRoot<'static>,
-        std::fmt::Debug
-    );
-    assert_not_impl!(
-        super::channel::IssuerRequestRoot<'static>,
-        serde::Serialize
-    );
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, Clone);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, Copy);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, Default);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, Send);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, Sync);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, std::fmt::Debug);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, serde::Serialize);
     assert_not_impl!(
         super::channel::IssuerRequestRoot<'static>,
         serde::Deserialize<'static>
     );
-    assert_not_impl!(
-        super::channel::IssuerRequestRoot<'static>,
-        std::ops::Deref
-    );
-    assert_not_impl!(
-        super::channel::IssuerRequestRoot<'static>,
-        rustix::fd::AsFd
-    );
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, std::ops::Deref);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, rustix::fd::AsFd);
     assert_not_impl!(
         super::channel::IssuerRequestRoot<'static>,
         std::os::fd::AsRawFd
