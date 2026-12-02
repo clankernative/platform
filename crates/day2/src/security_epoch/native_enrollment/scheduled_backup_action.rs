@@ -882,6 +882,45 @@ mod requester_loan_source_tests {
         assert!(!actual_factory(&extra));
     }
 
+    // Normalize only optional outer call-argument trailing separators. Tuple
+    // arguments, operands, order, attributes and every other token remain exact.
+    fn forwarding_body_tokens(block: &syn::Block) -> String {
+        fn calls(block: &mut syn::Block) {
+            for statement in &mut block.stmts {
+                let syn::Stmt::Expr(expression, _) = statement else {continue;};
+                match expression {
+                    syn::Expr::Block(value) => calls(&mut value.block),
+                    syn::Expr::Call(value) => {
+                        value.args=std::mem::take(&mut value.args).into_iter().collect();
+                    }
+                    syn::Expr::MethodCall(value) => {
+                        value.args=std::mem::take(&mut value.args).into_iter().collect();
+                    }
+                    _ => (),
+                }
+            }
+        }
+        let mut block=block.clone();
+        calls(&mut block);
+        block.to_token_stream().to_string()
+    }
+
+    #[test]
+    fn forwarding_call_layout_never_erases_tuple_arguments_operands_or_order() {
+        let expected:syn::Block=syn::parse_quote!({self.f((a,),b);});
+        let layout:syn::Block=syn::parse_quote!({self.f((a,),b,);});
+        assert_eq!(forwarding_body_tokens(&expected),forwarding_body_tokens(&layout));
+        for changed in [
+            syn::parse_quote!({self.f((a),b);}),
+            syn::parse_quote!({self.f(b,(a,));}),
+            syn::parse_quote!({self.g((a,),b);}),
+            syn::parse_quote!({self.f((a,),b,c);}),
+            syn::parse_quote!({#[cfg(target_os="linux")] {self.f((a,),b);}}),
+        ] {
+            assert_ne!(forwarding_body_tokens(&expected),forwarding_body_tokens(&changed));
+        }
+    }
+
     fn forwarded_bodies(source: &str) -> bool {
         let file = syn::parse_file(source).unwrap();
         let methods = file
@@ -1048,8 +1087,7 @@ mod requester_loan_source_tests {
                 .iter()
                 .find(|method| method.sig.ident == name)
                 .is_some_and(|actual| {
-                    actual.block.to_token_stream().to_string()
-                        == expected.to_token_stream().to_string()
+                    forwarding_body_tokens(&actual.block) == forwarding_body_tokens(&expected)
                 })
         })
     }
