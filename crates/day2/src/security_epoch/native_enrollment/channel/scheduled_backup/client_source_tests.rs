@@ -422,7 +422,10 @@ fn retained_factory(source: &str) -> bool {
     };
     let e = events(&function);
     let producers = [
-        ("requested", "{client.capture_reviewed_self()?;client.connect_and_send_hello()}"),
+        (
+            "requested",
+            "{client.capture_reviewed_self()?;client.connect_and_send_hello()}",
+        ),
         ("socket_post", "client.check_socket()"),
         ("self_post", "client.check_self_root()"),
         ("connection_post", "client.check_connection_root()"),
@@ -439,7 +442,12 @@ fn retained_factory(source: &str) -> bool {
         previous = Some(at);
     }
     function.sig.inputs.is_empty()
-        && function.block.to_token_stream().to_string().contains(&syn::parse_str::<syn::Stmt>("let native_post=client.post_reviewed_self();").unwrap().to_token_stream().to_string())
+        && function.block.to_token_stream().to_string().contains(
+            &syn::parse_str::<syn::Stmt>("let native_post=client.post_reviewed_self();")
+                .unwrap()
+                .to_token_stream()
+                .to_string(),
+        )
         && e.tries == 3
         && e.returns == 0
         && e.assignments.is_empty()
@@ -618,7 +626,12 @@ fn retained_offer_posts(source: &str) -> bool {
         clock_post
     ));
     function.sig.inputs.len() == 1
-        && function.block.to_token_stream().to_string().contains(&syn::parse_str::<syn::Stmt>("let native_post=self.post_reviewed_self();").unwrap().to_token_stream().to_string())
+        && function.block.to_token_stream().to_string().contains(
+            &syn::parse_str::<syn::Stmt>("let native_post=self.post_reviewed_self();")
+                .unwrap()
+                .to_token_stream()
+                .to_string(),
+        )
         && function.block.stmts.len() == 9
         && matches!(&function.block.stmts[7], syn::Stmt::Expr(actual, None) if actual.to_token_stream().to_string() == refusal.to_token_stream().to_string())
         && matches!((&function.block.stmts[8], &terminal),
@@ -961,9 +974,16 @@ fn actual_public_offer_keeps_packet_and_socket_through_every_error_or_unwind_pos
         &actual.replacen(old, "", 1)
     )));
     let mut removed = method(SOURCE, "receive_offer_data").unwrap();
-    let refusals=removed.block.stmts.iter().enumerate().filter_map(|(at,stmt)|
-        matches!(stmt,syn::Stmt::Expr(syn::Expr::If(_),None)).then_some(at)).collect::<Vec<_>>();
-    assert_eq!(refusals.len(),1,"actual unique refusal statement");
+    let refusals = removed
+        .block
+        .stmts
+        .iter()
+        .enumerate()
+        .filter_map(|(at, stmt)| {
+            matches!(stmt, syn::Stmt::Expr(syn::Expr::If(_), None)).then_some(at)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(refusals.len(), 1, "actual unique refusal statement");
     removed.block.stmts.remove(refusals[0]);
     assert!(!retained_offer_posts(&replace_body(
         SOURCE,
@@ -1023,9 +1043,18 @@ fn same_local_original(source: &str) -> bool {
                 && self.thread == std::thread::current().id(),
             "backup_client_owner_changed_or_refused"
         );
-        ensure!(self.self_attempted && self.policy.is_some(),"backup_client_self_unentered");
-        self.policy_file.as_mut().ok_or_else(||anyhow::anyhow!("backup_client_policy_owner_missing"))?.check(&mut self.original)?;
-        self.self_current.as_mut().ok_or_else(||anyhow::anyhow!("backup_client_snapshot_missing"))?.check(&mut self.original)?;
+        ensure!(
+            self.self_attempted && self.policy.is_some(),
+            "backup_client_self_unentered"
+        );
+        self.policy_file
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_client_policy_owner_missing"))?
+            .check(&mut self.original)?;
+        self.self_current
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_client_snapshot_missing"))?
+            .check(&mut self.original)?;
         self.original.remaining().map(|_| ())
     });
     let Some(refuse) = method(source, "refuse") else {
@@ -1438,7 +1467,11 @@ fn independent_root_post(source: &str, selected: &str) -> bool {
     let Some(actual) = method(source, &format!("check_{selected}_root")) else {
         return false;
     };
-    let entry = if selected == "self" { "!self.self_attempted &&" } else { "" };
+    let entry = if selected == "self" {
+        "!self.self_attempted &&"
+    } else {
+        ""
+    };
     let body = format!(
         r#"{{
         if let Some(root) = &self.{selected}_root {{
@@ -1573,15 +1606,33 @@ fn actual_each_partial_root_is_observed_before_its_saved_data_and_posts_independ
 fn actual_new_roots_come_only_from_current_process_and_actual_connected_socket() {
     assert!(fixed_hello(SOURCE));
     assert!(reviewed_self_capture(SOURCE));
-    for (name,from,to) in [
-        ("capture_reviewed_self","rustix::process::getpid()","rustix::process::getppid()"),
-        ("connect_and_send_hello","nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"),nix::sys::socket::sockopt::PeerPidfd,)?","rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty())?"),
+    for (name, from, to) in [
+        (
+            "capture_reviewed_self",
+            "rustix::process::getpid()",
+            "rustix::process::getppid()",
+        ),
+        (
+            "connect_and_send_hello",
+            "nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"),nix::sys::socket::sockopt::PeerPidfd,)?",
+            "rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty())?",
+        ),
     ] {
-        let actual=method(SOURCE,name).unwrap().block.to_token_stream().to_string();
-        let from:syn::Expr=syn::parse_str(from).unwrap();let to:syn::Expr=syn::parse_str(to).unwrap();
-        let from=from.to_token_stream().to_string();assert_eq!(actual.matches(&from).count(),1);
-        let changed=replace_body(SOURCE,name,&actual.replacen(&from,&to.to_token_stream().to_string(),1));
-        assert!(!(fixed_hello(&changed)&&reviewed_self_capture(&changed)));
+        let actual = method(SOURCE, name)
+            .unwrap()
+            .block
+            .to_token_stream()
+            .to_string();
+        let from: syn::Expr = syn::parse_str(from).unwrap();
+        let to: syn::Expr = syn::parse_str(to).unwrap();
+        let from = from.to_token_stream().to_string();
+        assert_eq!(actual.matches(&from).count(), 1);
+        let changed = replace_body(
+            SOURCE,
+            name,
+            &actual.replacen(&from, &to.to_token_stream().to_string(), 1),
+        );
+        assert!(!(fixed_hello(&changed) && reviewed_self_capture(&changed)));
     }
 }
 
@@ -1627,9 +1678,11 @@ fn reorder_actual_call(
     )
 }
 
-fn reviewed_self_capture(source:&str)->bool {
-    let Some(actual)=method(source,"capture_reviewed_self")else{return false};
-    let e=events(&actual);
+fn reviewed_self_capture(source: &str) -> bool {
+    let Some(actual) = method(source, "capture_reviewed_self") else {
+        return false;
+    };
+    let e = events(&actual);
     let assignments=[
         "self.policy_file=Some(file)","self.policy=Some(policy)",
         "self.self_root=Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty(),)?))",
@@ -1652,79 +1705,175 @@ fn reviewed_self_capture(source:&str)->bool {
         && actual.block.to_token_stream().to_string().contains(&expr("self.policy.as_ref().expect(\"installed actual policy\").scheduled_backup.as_ref().ok_or_else(||anyhow::anyhow!(\"backup_client_policy_disabled\"))?.executable.clone()"))
 }
 
-fn reviewed_self_posts(source:&str)->bool {
-    let Some(actual)=method(source,"post_reviewed_self")else{return false};
-    let bodies=[
-        ("policy","match &mut self.policy_file {Some(file)=>file.check(&mut self.original),None=>Ok(()),}"),
-        ("process","if let Some(snapshot)=&mut self.self_current {snapshot.process.check(&mut self.original)}else if let Some(process)=&mut self.self_process {process.check(&mut self.original)}else {Ok(())}"),
-        ("namespace","if let Some(snapshot)=&mut self.self_current {snapshot.namespace.check(&mut self.original)}else if let Some(namespace)=&mut self.self_namespace {namespace.check(&mut self.original)}else {Ok(())}"),
-        ("original","self.original.remaining().map(|_|())"),
+fn reviewed_self_posts(source: &str) -> bool {
+    let Some(actual) = method(source, "post_reviewed_self") else {
+        return false;
+    };
+    let bodies = [
+        (
+            "policy",
+            "match &mut self.policy_file {Some(file)=>file.check(&mut self.original),None=>Ok(()),}",
+        ),
+        (
+            "process",
+            "if let Some(snapshot)=&mut self.self_current {snapshot.process.check(&mut self.original)}else if let Some(process)=&mut self.self_process {process.check(&mut self.original)}else {Ok(())}",
+        ),
+        (
+            "namespace",
+            "if let Some(snapshot)=&mut self.self_current {snapshot.namespace.check(&mut self.original)}else if let Some(namespace)=&mut self.self_namespace {namespace.check(&mut self.original)}else {Ok(())}",
+        ),
+        ("original", "self.original.remaining().map(|_|())"),
     ];
-    let e=events(&actual);let mut previous=None;
-    for (name,body) in bodies {
-        let Some(at)=caught_producer(&actual,name,body)else{return false};
-        if previous.is_some_and(|p|p>=at){return false;}previous=Some(at);
+    let e = events(&actual);
+    let mut previous = None;
+    for (name, body) in bodies {
+        let Some(at) = caught_producer(&actual, name, body) else {
+            return false;
+        };
+        if previous.is_some_and(|p| p >= at) {
+            return false;
+        }
+        previous = Some(at);
     }
-    let expected:syn::Block=syn::parse_quote!({
-        let policy=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||match &mut self.policy_file {Some(file)=>file.check(&mut self.original),None=>Ok(()),}));
-        let process=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(snapshot)=&mut self.self_current {snapshot.process.check(&mut self.original)}
-            else if let Some(process)=&mut self.self_process {process.check(&mut self.original)}else {Ok(())}
+    let expected: syn::Block = syn::parse_quote!({
+        let policy = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match &mut self.policy_file {
+                Some(file) => file.check(&mut self.original),
+                None => Ok(()),
+            }
         }));
-        let namespace=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(snapshot)=&mut self.self_current {snapshot.namespace.check(&mut self.original)}
-            else if let Some(namespace)=&mut self.self_namespace {namespace.check(&mut self.original)}else {Ok(())}
+        let process = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(snapshot) = &mut self.self_current {
+                snapshot.process.check(&mut self.original)
+            } else if let Some(process) = &mut self.self_process {
+                process.check(&mut self.original)
+            } else {
+                Ok(())
+            }
         }));
-        let original=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.original.remaining().map(|_|())));
-        if [&policy,&process,&namespace,&original].iter().any(|r|!matches!(r,Ok(Ok(())))){self.refuse();}
-        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([policy,process,namespace,original])
+        let namespace = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(snapshot) = &mut self.self_current {
+                snapshot.namespace.check(&mut self.original)
+            } else if let Some(namespace) = &mut self.self_namespace {
+                namespace.check(&mut self.original)
+            } else {
+                Ok(())
+            }
+        }));
+        let original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.original.remaining().map(|_| ())
+        }));
+        if [&policy, &process, &namespace, &original]
+            .iter()
+            .any(|r| !matches!(r, Ok(Ok(()))))
+        {
+            self.refuse();
+        }
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            policy, process, namespace, original,
+        ])
     });
-    actual.sig.inputs.len()==1 && actual.attrs.is_empty() && matches!(actual.vis,syn::Visibility::Inherited)
-        && e.assignments.is_empty() && e.returns==0 && !e.bad_macro
-        && actual.block.to_token_stream().to_string()==expected.to_token_stream().to_string()
+    actual.sig.inputs.len() == 1
+        && actual.attrs.is_empty()
+        && matches!(actual.vis, syn::Visibility::Inherited)
+        && e.assignments.is_empty()
+        && e.returns == 0
+        && !e.bad_macro
+        && actual.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
 }
 
 #[test]
 fn actual_job_self_uses_only_its_retained_reviewed_policy_before_socket_and_entropy() {
-    assert!(reviewed_self_capture(SOURCE));assert!(retained_factory(SOURCE));assert!(same_local_original(SOURCE));
-    let actual=method(SOURCE,"capture_reviewed_self").unwrap().block.to_token_stream().to_string();
-    for (from,to) in [
-        ("birth::admit_policy(&mut self.original)","birth::load_policy(&mut self.original)"),
-        ("self.policy_file=Some(file)","let file=Some(file)"),
-        ("SelfSnapshot::acquire_into","unrelated"),
-        ("&code","&foreign_code"),
-        ("&mut self.self_process","&mut foreign"),
-        ("rustix::process::getpid()","rustix::process::getppid()"),
-        ("self.check_window()","Ok(())"),
+    assert!(reviewed_self_capture(SOURCE));
+    assert!(retained_factory(SOURCE));
+    assert!(same_local_original(SOURCE));
+    let actual = method(SOURCE, "capture_reviewed_self")
+        .unwrap()
+        .block
+        .to_token_stream()
+        .to_string();
+    for (from, to) in [
+        (
+            "birth::admit_policy(&mut self.original)",
+            "birth::load_policy(&mut self.original)",
+        ),
+        ("self.policy_file=Some(file)", "let file=Some(file)"),
+        ("SelfSnapshot::acquire_into", "unrelated"),
+        ("&code", "&foreign_code"),
+        ("&mut self.self_process", "&mut foreign"),
+        ("rustix::process::getpid()", "rustix::process::getppid()"),
+        ("self.check_window()", "Ok(())"),
     ] {
-        let from:proc_macro2::TokenStream=from.parse().unwrap();let to:proc_macro2::TokenStream=to.parse().unwrap();
-        let from=from.to_string();assert_eq!(actual.matches(&from).count(),1,"{from}");
-        let changed=replace_body(SOURCE,"capture_reviewed_self",&actual.replacen(&from,&to.to_string(),1));
-        assert!(!reviewed_self_capture(&changed),"{from}");
+        let from: proc_macro2::TokenStream = from.parse().unwrap();
+        let to: proc_macro2::TokenStream = to.parse().unwrap();
+        let from = from.to_string();
+        assert_eq!(actual.matches(&from).count(), 1, "{from}");
+        let changed = replace_body(
+            SOURCE,
+            "capture_reviewed_self",
+            &actual.replacen(&from, &to.to_string(), 1),
+        );
+        assert!(!reviewed_self_capture(&changed), "{from}");
     }
-    let capture=SOURCE.replacen("client.capture_reviewed_self()?;","",1);
-    assert_ne!(capture,SOURCE);assert!(!retained_factory(&capture));
+    let capture = SOURCE.replacen("client.capture_reviewed_self()?;", "", 1);
+    assert_ne!(capture, SOURCE);
+    assert!(!retained_factory(&capture));
 }
 
 #[test]
 fn actual_job_self_posts_partial_native_owners_independently_and_keeps_first_primary() {
     assert!(reviewed_self_posts(SOURCE));
-    let actual=method(SOURCE,"post_reviewed_self").unwrap().block.to_token_stream().to_string();
-    for from in ["file.check(&mut self.original)","snapshot.process.check(&mut self.original)","snapshot.namespace.check(&mut self.original)","self.original.remaining().map(|_|())"] {
-        let from:syn::Expr=syn::parse_str(from).unwrap();let from=from.to_token_stream().to_string();
-        assert_eq!(actual.matches(&from).count(),1,"{from}");
-        assert!(!reviewed_self_posts(&replace_body(SOURCE,"post_reviewed_self",&actual.replacen(&from,"Ok(())",1))));
+    let actual = method(SOURCE, "post_reviewed_self")
+        .unwrap()
+        .block
+        .to_token_stream()
+        .to_string();
+    for from in [
+        "file.check(&mut self.original)",
+        "snapshot.process.check(&mut self.original)",
+        "snapshot.namespace.check(&mut self.original)",
+        "self.original.remaining().map(|_|())",
+    ] {
+        let from: syn::Expr = syn::parse_str(from).unwrap();
+        let from = from.to_token_stream().to_string();
+        assert_eq!(actual.matches(&from).count(), 1, "{from}");
+        assert!(!reviewed_self_posts(&replace_body(
+            SOURCE,
+            "post_reviewed_self",
+            &actual.replacen(&from, "Ok(())", 1)
+        )));
     }
-    for kind in ["process","namespace"] {
-        let from=expr(&format!("if let Some({kind})=&mut self.self_{kind} {{{kind}.check(&mut self.original)}} else {{Ok(())}}"));
-        let to=expr(&format!("if let Some({kind})=&mut self.self_{kind} {{Ok(())}} else {{Ok(())}}"));
-        assert_eq!(actual.matches(&from).count(),1,"actual partial {kind} branch");
-        assert!(!reviewed_self_posts(&replace_body(SOURCE,"post_reviewed_self",&actual.replacen(&from,&to,1))));
+    for kind in ["process", "namespace"] {
+        let from = expr(&format!(
+            "if let Some({kind})=&mut self.self_{kind} {{{kind}.check(&mut self.original)}} else {{Ok(())}}"
+        ));
+        let to = expr(&format!(
+            "if let Some({kind})=&mut self.self_{kind} {{Ok(())}} else {{Ok(())}}"
+        ));
+        assert_eq!(
+            actual.matches(&from).count(),
+            1,
+            "actual partial {kind} branch"
+        );
+        assert!(!reviewed_self_posts(&replace_body(
+            SOURCE,
+            "post_reviewed_self",
+            &actual.replacen(&from, &to, 1)
+        )));
     }
-    for (name,owner) in [("connect_hello","client"),("receive_offer_data","self")] {
-        let actual=method(SOURCE,name).unwrap().block.to_token_stream().to_string();
-        let from=expr(&format!("{owner}.post_reviewed_self()"));assert_eq!(actual.matches(&from).count(),1);
-        let changed=replace_body(SOURCE,name,&actual.replacen(&from,"Ok(Ok(()))",1));
-        assert!(!if name=="connect_hello"{retained_factory(&changed)}else{retained_offer_posts(&changed)});
+    for (name, owner) in [("connect_hello", "client"), ("receive_offer_data", "self")] {
+        let actual = method(SOURCE, name)
+            .unwrap()
+            .block
+            .to_token_stream()
+            .to_string();
+        let from = expr(&format!("{owner}.post_reviewed_self()"));
+        assert_eq!(actual.matches(&from).count(), 1);
+        let changed = replace_body(SOURCE, name, &actual.replacen(&from, "Ok(Ok(()))", 1));
+        assert!(!if name == "connect_hello" {
+            retained_factory(&changed)
+        } else {
+            retained_offer_posts(&changed)
+        });
     }
 }
