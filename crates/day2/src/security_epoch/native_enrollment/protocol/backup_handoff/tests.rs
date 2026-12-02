@@ -2216,11 +2216,15 @@ fn courier_ready_fixture() -> Result<(Fixture, SignedCourierReadyData, Vec<u8>)>
         process.boot = "01234567-89ab-cdef-0123-456789abcdef".into();
     }
     f.certificate.signature = f.root.sign("issuer-birth", &f.certificate.data)?;
+    let mut job_original = courier_original();
+    // Leave room for a strictly wider but still shape-valid signed deadline.
+    // Request binding must reject it independently of the five-second cap.
+    job_original.deadline_ns -= 1_000_000_000;
     let request = CourierRequestData {
         intent: Digest::new(b"synthetic ready intent"),
         pending: Digest::new(b"synthetic ready pending"),
         receiver_challenge: Digest::new(b"synthetic ready receiver"),
-        original: courier_original(),
+        original: job_original,
     };
     let wire = request.encode_data()?;
     let issuer = courier_actor_data(&f.certificate.data.process);
@@ -2326,7 +2330,9 @@ fn courier_ready_requires_the_complete_decoded_request_not_just_its_hash() -> Re
         "pending",
         "receiver_challenge",
         "courier_request",
-        "job_original",
+        "job_origin",
+        "job_sample",
+        "job_deadline",
     ] {
         let mut changed = signed.clone();
         match field {
@@ -2336,7 +2342,9 @@ fn courier_ready_requires_the_complete_decoded_request_not_just_its_hash() -> Re
                 changed.data.receiver_challenge = Digest::new(b"other receiver")
             }
             "courier_request" => changed.data.courier_request = Digest::new(b"other wire"),
-            "job_original" => changed.data.job_original.sample_ns += 1,
+            "job_origin" => changed.data.job_original.origin_ns -= 1,
+            "job_sample" => changed.data.job_original.sample_ns += 1,
+            "job_deadline" => changed.data.job_original.deadline_ns += 1,
             _ => unreachable!(),
         }
         changed.signature = f.issuer.sign(COURIER_READY_PURPOSE, &changed.data)?;
@@ -2849,7 +2857,7 @@ fn courier_ready_full_width_profile_fits_without_truncation() -> Result<()> {
 }
 
 #[test]
-fn courier_ready_generated_shape_histories_replay_twice_against_independent_expectations()
+fn courier_ready_generated_shape_cases_replay_twice_against_independent_expectations()
 -> Result<()> {
     let (f, initial, request) = courier_ready_fixture()?;
     let generation = f.certificate.digest()?;
