@@ -45,7 +45,10 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
                 f.write_str("a scheduled backup evidence object")
             }
 
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
                 T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
             }
         }
@@ -543,34 +546,56 @@ mod tests {
         let original = uploaded()?;
         let selection = &original["selection"];
         let completion = &original["completion"];
-        let root_array = json!([
-            original["format"], original["kind"], selection, completion
-        ]);
+        let root_array = json!([original["format"], original["kind"], selection, completion]);
         assert!(day2::json::decode::<Summary>(root_array.to_string().as_bytes()).is_err());
         assert!(check(&root_array.to_string()).is_err());
         for (field, replacement) in [
-            ("selection", json!([
-                selection["manifest_commitment"], selection["app_commitment"],
-                selection["scope_commitment"], selection["artifact"], selection["database"],
-                selection["provider_database_count"], selection["companion_state_count"]
-            ])),
-            ("completion", json!([
-                "uploaded", completion["destination_commitment"], completion["run_stamp"],
-                completion["objects"], completion["bytes"]
-            ])),
+            (
+                "selection",
+                json!([
+                    selection["manifest_commitment"],
+                    selection["app_commitment"],
+                    selection["scope_commitment"],
+                    selection["artifact"],
+                    selection["database"],
+                    selection["provider_database_count"],
+                    selection["companion_state_count"]
+                ]),
+            ),
+            (
+                "completion",
+                json!([
+                    "uploaded",
+                    completion["destination_commitment"],
+                    completion["run_stamp"],
+                    completion["objects"],
+                    completion["bytes"]
+                ]),
+            ),
             ("kind", json!({"scheduled_backup_evidence":null})),
             ("kind", json!("other_evidence")),
         ] {
             let mut changed = original.clone();
             changed[field] = replacement;
-            assert!(day2::json::decode::<Summary>(changed.to_string().as_bytes()).is_err(), "{field}");
+            assert!(
+                day2::json::decode::<Summary>(changed.to_string().as_bytes()).is_err(),
+                "{field}"
+            );
             assert!(check(&changed.to_string()).is_err(), "{field}");
         }
         let reply = reply();
         let sequence = json!([
-            reply["bucket"], reply["prefix"], reply["complete"], reply["objects"], reply["bytes"]
+            reply["bucket"],
+            reply["prefix"],
+            reply["complete"],
+            reply["objects"],
+            reply["bytes"]
         ]);
-        assert!(Summary::verified(&manifest()?)?.uploaded(BUCKET, &prefix(), STAMP, sequence).is_err());
+        assert!(
+            Summary::verified(&manifest()?)?
+                .uploaded(BUCKET, &prefix(), STAMP, sequence)
+                .is_err()
+        );
         Ok(())
     }
 

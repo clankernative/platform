@@ -3584,11 +3584,21 @@ fn rolling_backup_template_changes_and_missing_completion_fail_before_preparatio
 #[test]
 fn rolling_backup_rejects_otherwise_valid_foreign_or_incomplete_evidence() -> Result<()> {
     for (pointer, value) in [
-        ("/selection/app_commitment", json!(day2_capabilities::Digest::of(&(
-            "day2-scheduled-backup-app-v1", "other_app"
-        ))?)),
-        ("/selection/artifact", json!(day2::digest(b"different artifact"))),
-        ("/completion/destination_commitment", json!(day2::digest(b"different destination"))),
+        (
+            "/selection/app_commitment",
+            json!(day2_capabilities::Digest::of(&(
+                "day2-scheduled-backup-app-v1",
+                "other_app"
+            ))?),
+        ),
+        (
+            "/selection/artifact",
+            json!(day2::digest(b"different artifact")),
+        ),
+        (
+            "/completion/destination_commitment",
+            json!(day2::digest(b"different destination")),
+        ),
         ("/completion", json!({"phase":"verified"})),
         ("/completion/objects", json!(2)),
         ("/completion/bytes", json!(0)),
@@ -3604,9 +3614,13 @@ fn rolling_backup_rejects_otherwise_valid_foreign_or_incomplete_evidence() -> Re
         assert!(session.state.offsite_backup.is_none(), "{pointer}");
         assert!(!session.state.operation_claimed, "{pointer}");
         session.close()?;
-        assert!(!harness.calls.borrow().iter().any(|call| {
-            call.iter().any(|arg| matches!(arg.as_str(), "scale" | "rollout-prepare"))
-        }), "{pointer}");
+        assert!(
+            !harness.calls.borrow().iter().any(|call| {
+                call.iter()
+                    .any(|arg| matches!(arg.as_str(), "scale" | "rollout-prepare"))
+            }),
+            "{pointer}"
+        );
     }
     Ok(())
 }
