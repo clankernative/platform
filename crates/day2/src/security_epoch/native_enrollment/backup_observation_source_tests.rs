@@ -6630,6 +6630,7 @@ fn issuer_connection_sources() -> std::collections::BTreeMap<&'static str, Strin
     }
     for name in [
         "empty",
+        "admit_issuer_prefix",
         "begin_hello",
         "retain_hello",
         "admit_received_hello",
@@ -6703,12 +6704,18 @@ fn issuer_custody_contract(methods: &std::collections::BTreeMap<&str, String>) -
         "if health_failed || exported.is_err() { return preserve_error(result, exported); }",
     ]) && methods["run"].matches(&fragment("NativeAcquisition::begin(5)?")).count() == 1
     && !methods["run"][methods["run"].find(&fragment("let checked =")).unwrap_or(0)..].contains(&fragment("channel.send"))
-    && ordered("serve", &[
-        "SelfSnapshot::acquire_into(&issuer.policy.issuer_code, acquisition, &costs.hashes(Subject::Issuer), &mut attempt.process, &mut attempt.namespace, &mut attempt.current)",
+    && ordered("admit_issuer_prefix", &[
+        "super::birth::load_policy(acquisition)? == issuer.policy",
+        "SelfSnapshot::acquire_into(&issuer.policy.issuer_code, acquisition, &costs.hashes(Subject::Issuer), &mut self.process, &mut self.namespace, &mut self.current)",
         "current.require_node_init(acquisition)?;",
+        "current.data == issuer.certificate.data.process",
+    ])
+    && ordered("serve", &[
+        "attempt.admit_issuer_prefix(issuer, acquisition, costs)?;",
         "channel.receive_role_into(&issuer.policy, attempt, acquisition, &costs.hashes(Subject::Requester))",
         "let packet = attempt.hello_packet.take().context(\"native_issuer_hello_packet_missing\")?;",
     ])
+    && methods["serve"].matches(&fragment("attempt.admit_issuer_prefix(issuer, acquisition, costs)")).count() == 1
     && ordered("acquire", &[
         "let mut process = None;", "let mut namespace = None;", "let mut snapshot = None;",
         "let requested = std::panic::catch_unwind",
@@ -6821,6 +6828,11 @@ fn actual_issuer_attempt_keeps_partial_owners_through_posts_and_separate_fatal_h
             "[checked, posts, served]",
         ),
         ("run", "drop(attempt);", ""),
+        ("serve", "attempt.admit_issuer_prefix(issuer, acquisition, costs)?;", "Ok::<(),anyhow::Error>(())?;"),
+        ("serve", "attempt.admit_issuer_prefix(issuer, acquisition, costs)?;", "attempt.admit_issuer_prefix(issuer, acquisition, costs)?; attempt.admit_issuer_prefix(issuer, acquisition, costs)?;"),
+        ("admit_issuer_prefix", "super::birth::load_policy(acquisition)? == issuer.policy", "true"),
+        ("admit_issuer_prefix", "current.require_node_init(acquisition)?;", ""),
+        ("admit_issuer_prefix", "current.data == issuer.certificate.data.process", "true"),
         ("acquire", "snapshot.process.check(acquisition)?;", ""),
         ("acquire", "snapshot.namespace.check(acquisition)?;", ""),
         (
@@ -6830,8 +6842,8 @@ fn actual_issuer_attempt_keeps_partial_owners_through_posts_and_separate_fatal_h
         ),
         ("acquire", "[requested, posts]", "[requested]"),
         (
-            "serve",
-            "&mut attempt.process, &mut attempt.namespace, &mut attempt.current",
+            "admit_issuer_prefix",
+            "&mut self.process, &mut self.namespace, &mut self.current",
             "&mut None, &mut None, &mut None",
         ),
         (
@@ -9111,4 +9123,71 @@ fn actual_courier_capture_borrows_only_real_four_rights_and_keeps_both_sender_ro
             "mutation escaped {method}/{from}"
         );
     }
+}
+
+fn fixed_issuer_prefix_contract(service: &str) -> bool {
+    let prefix=outer_selected_method(service,"IssuerConnectionAttempt","admit_issuer_prefix");
+    let signature:syn::Signature=syn::parse_quote!(
+        fn admit_issuer_prefix(&mut self, issuer: &IssuerOwner,
+            acquisition: &mut NativeAcquisition, costs: &Costs) -> Result<()>
+    );
+    let expected:syn::Block=syn::parse_quote!({
+        ensure!(super::birth::load_policy(acquisition)? == issuer.policy,
+            "native_enrollment_operator_selection_changed");
+        costs.measure(Operation::IssuerSnapshot, || {
+            SelfSnapshot::acquire_into(&issuer.policy.issuer_code, acquisition,
+                &costs.hashes(Subject::Issuer), &mut self.process,
+                &mut self.namespace, &mut self.current)
+        })?;
+        let current=self.current.as_mut().context("native_issuer_snapshot_missing")?;
+        current.require_node_init(acquisition)?;
+        ensure!(current.data == issuer.certificate.data.process,
+            "native_enrollment_issuer_identity_changed");
+        Ok(())
+    });
+    let file=syn::parse_file(service).unwrap();
+    let functions=file.items.iter().filter_map(|item|match item {
+        syn::Item::Fn(f) if f.sig.ident=="serve"=>Some(f),_=>None,
+    }).collect::<Vec<_>>();
+    if functions.len()!=1 {return false;}
+    let serve=functions[0];
+    let first:syn::Stmt=syn::parse_quote!(attempt.admit_issuer_prefix(issuer,acquisition,costs)?;);
+    matches!(prefix.vis,syn::Visibility::Inherited)
+        && canonical(prefix.sig.to_token_stream()).to_string()==canonical(signature.to_token_stream()).to_string()
+        && canonical(prefix.block.to_token_stream()).to_string()==canonical(expected.to_token_stream()).to_string()
+        && serve.block.stmts.first().map(|s|canonical(s.to_token_stream()).to_string())==Some(canonical(first.to_token_stream()).to_string())
+        && serve.block.to_token_stream().to_string().matches("admit_issuer_prefix").count()==1
+        && !serve.block.to_token_stream().to_string().contains(&fragment("NativeAcquisition::begin"))
+}
+
+#[test]
+fn actual_issuer_prefix_keeps_all_native_checks_in_one_held_attempt_before_role_receive() {
+    let service=include_str!("service.rs");
+    assert!(fixed_issuer_prefix_contract(service));
+    for (from,to) in [
+        ("super::birth::load_policy(acquisition)? == issuer.policy","true"),
+        ("&mut self.process","&mut None"),
+        ("&mut self.namespace","&mut None"),
+        ("&mut self.current","&mut None"),
+        ("current.require_node_init(acquisition)?;",""),
+        ("current.data == issuer.certificate.data.process","true"),
+        ("&issuer.policy.issuer_code","&foreign_code"),
+    ] {
+        let changed=outer_mutate_method(service,"IssuerConnectionAttempt","admit_issuer_prefix",from,to);
+        assert!(!fixed_issuer_prefix_contract(&changed),"prefix mutation escaped {from}");
+    }
+    let mut file=syn::parse_file(service).unwrap();
+    let function=file.items.iter_mut().find_map(|item|match item {
+        syn::Item::Fn(f) if f.sig.ident=="serve"=>Some(f),_=>None,
+    }).unwrap();
+    // Any work before the fixed first statement invalidates this exact seam.
+    function.block.stmts.insert(0,syn::parse_quote!(side_effect()?;));
+    assert!(!fixed_issuer_prefix_contract(&file.to_token_stream().to_string()));
+    let mut file=syn::parse_file(service).unwrap();
+    let function=file.items.iter_mut().find_map(|item|match item {
+        syn::Item::Fn(f) if f.sig.ident=="serve"=>Some(f),_=>None,
+    }).unwrap();
+    let first=function.block.stmts[0].clone();
+    function.block.stmts.insert(1,first);
+    assert!(!fixed_issuer_prefix_contract(&file.to_token_stream().to_string()));
 }

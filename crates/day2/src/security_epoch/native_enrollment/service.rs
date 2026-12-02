@@ -496,6 +496,40 @@ impl IssuerConnectionAttempt {
         }
     }
 
+    /// The one fixed issuer admission prefix; fields stay in this attempt.
+    /// No snapshot, role, signing loan or authority witness is returned.
+    fn admit_issuer_prefix(
+        &mut self,
+        issuer: &IssuerOwner,
+        acquisition: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        ensure!(
+            super::birth::load_policy(acquisition)? == issuer.policy,
+            "native_enrollment_operator_selection_changed"
+        );
+        costs.measure(Operation::IssuerSnapshot, || {
+            SelfSnapshot::acquire_into(
+                &issuer.policy.issuer_code,
+                acquisition,
+                &costs.hashes(Subject::Issuer),
+                &mut self.process,
+                &mut self.namespace,
+                &mut self.current,
+            )
+        })?;
+        let current = self
+            .current
+            .as_mut()
+            .context("native_issuer_snapshot_missing")?;
+        current.require_node_init(acquisition)?;
+        ensure!(
+            current.data == issuer.certificate.data.process,
+            "native_enrollment_issuer_identity_changed"
+        );
+        Ok(())
+    }
+
     pub(super) fn begin_hello(
         &mut self,
         socket: &std::rc::Rc<std::fs::File>,
@@ -813,29 +847,7 @@ fn serve(
     costs: &Costs,
     attempt: &mut IssuerConnectionAttempt,
 ) -> Result<()> {
-    ensure!(
-        super::birth::load_policy(acquisition)? == issuer.policy,
-        "native_enrollment_operator_selection_changed"
-    );
-    costs.measure(Operation::IssuerSnapshot, || {
-        SelfSnapshot::acquire_into(
-            &issuer.policy.issuer_code,
-            acquisition,
-            &costs.hashes(Subject::Issuer),
-            &mut attempt.process,
-            &mut attempt.namespace,
-            &mut attempt.current,
-        )
-    })?;
-    let current = attempt
-        .current
-        .as_mut()
-        .context("native_issuer_snapshot_missing")?;
-    current.require_node_init(acquisition)?;
-    ensure!(
-        current.data == issuer.certificate.data.process,
-        "native_enrollment_issuer_identity_changed"
-    );
+    attempt.admit_issuer_prefix(issuer, acquisition, costs)?;
     // The closed selector installs the actual packet/sender before later
     // remaining/transcript checks. No success-only tuple may escape first.
     costs.measure(Operation::Hello, || {
