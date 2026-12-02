@@ -2759,7 +2759,8 @@ mod tests {
             ensure!(error.to_string() == "proof policy entry budget");
         }
         for count in [
-            430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447,
+            430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446,
+            447,
         ] {
             let mut duplicate = proof_catalog(count);
             duplicate["proofs"][count - 1] = duplicate["proofs"][0].clone();
@@ -2789,7 +2790,8 @@ mod tests {
     #[test]
     fn expanded_catalog_enforces_actual_source_after_the_former_limit() -> Result<()> {
         for count in [
-            430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447,
+            430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446,
+            447,
         ] {
             let fixture = tempfile::tempdir()?;
             let root = fixture.path().canonicalize()?;
