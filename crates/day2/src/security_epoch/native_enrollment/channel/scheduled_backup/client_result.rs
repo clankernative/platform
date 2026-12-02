@@ -320,7 +320,10 @@ mod tests {
                                     held.push(Held(id, Rc::clone(&trace)));
                                 }
                             }
-                            assert_eq!(held.iter().map(|held| held.0).collect::<Vec<_>>(), expected);
+                            assert_eq!(
+                                held.iter().map(|held| held.0).collect::<Vec<_>>(),
+                                expected
+                            );
                             let value = BoundaryPrimary(replay * 100 + cut);
                             let error = anyhow::Error::new(value);
                             let error_pointer = std::ptr::from_ref(
