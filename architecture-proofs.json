@@ -10751,30 +10751,6 @@
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/channel/issuer_request.rs",
-      "type_name": "CourierAttempt",
-      "kind": "private_material",
-      "owning_children": [],
-      "methods": [
-        "fn empty () -> Self",
-        "fn refuse (& mut self)"
-      ],
-      "factories": [
-        {
-          "owner": "CourierAttempt",
-          "signature": "fn empty () -> Self"
-        }
-      ],
-      "material_uses": [
-        {
-          "owner": "CourierAttempt",
-          "signature": "fn refuse (& mut self)"
-        }
-      ],
-      "proof_uses": [],
-      "consuming_methods": []
-    },
-    {
-      "source": "crates/day2/src/security_epoch/native_enrollment/channel/issuer_request.rs",
       "type_name": "IssuerCourierListener",
       "kind": "private_material",
       "owning_children": [],
@@ -10822,8 +10798,8 @@
         "fn accept_next (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn capture (issuer : & 'issuer mut IssuerOwner) -> Self",
         "fn parent_before (& mut self , costs : & Costs) -> Result < () >",
-        "fn post_capture (& mut self) -> Result < CourierPost >",
-        "fn post_greeting (& mut self) -> Result < CourierPost >",
+        "fn post_capture (& mut self) -> Result < () >",
+        "fn post_greeting (& mut self) -> Result < () >",
         "fn post_resource (& mut self) -> Result < () >",
         "fn posts (& mut self , costs : & Costs) -> std :: thread :: Result < Result < () > >",
         "fn refuse (& mut self)",
@@ -10849,11 +10825,11 @@
         },
         {
           "owner": "IssuerRequestRoot < 'issuer >",
-          "signature": "fn post_capture (& mut self) -> Result < CourierPost >"
+          "signature": "fn post_capture (& mut self) -> Result < () >"
         },
         {
           "owner": "IssuerRequestRoot < 'issuer >",
-          "signature": "fn post_greeting (& mut self) -> Result < CourierPost >"
+          "signature": "fn post_greeting (& mut self) -> Result < () >"
         },
         {
           "owner": "IssuerRequestRoot < 'issuer >",
@@ -23222,6 +23198,60 @@
       ],
       "proof_uses": [],
       "owning_children": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/service.rs",
+      "type_name": "CourierAttempt",
+      "kind": "private_material",
+      "owning_children": [],
+      "methods": [
+        "pub (super) fn capture_socket (& mut self , socket : Rc < File >) -> Result < () >",
+        "pub (super) fn empty () -> Self",
+        "pub (super) fn post_capture (& mut self) -> Result < () >",
+        "pub (super) fn post_capture_sender (& mut self , original : & mut Option < NativeAcquisition >) -> Result < () >",
+        "pub (super) fn post_greeting (& mut self , original : & mut Option < NativeAcquisition >) -> Result < () >",
+        "pub (super) fn post_greeting_sender (& mut self , original : & mut Option < NativeAcquisition >) -> Result < () >",
+        "pub (super) fn refuse (& mut self)",
+        "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+      ],
+      "factories": [
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn empty () -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn capture_socket (& mut self , socket : Rc < File >) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn post_capture (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn post_capture_sender (& mut self , original : & mut Option < NativeAcquisition >) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn post_greeting (& mut self , original : & mut Option < NativeAcquisition >) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn post_greeting_sender (& mut self , original : & mut Option < NativeAcquisition >) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn refuse (& mut self)"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+        }
+      ],
+      "proof_uses": [],
+      "consuming_methods": []
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/service.rs",
