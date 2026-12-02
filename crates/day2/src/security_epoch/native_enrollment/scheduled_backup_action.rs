@@ -186,6 +186,26 @@ impl ScheduledBackupRequesterLoan<'_> {
         }
     }
 
+    pub(in crate::security_epoch) fn receive_issuer_challenge_fixed(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+        pending: &super::ScheduledBackupPendingData,
+        envelope: [u8; day2_completion_page::FRAME_BYTES],
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester
+                .receive_issuer_challenge_fixed(stage, self.original, pending, envelope)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (pending, envelope);
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
     pub(in crate::security_epoch) fn sign_pending(
         &mut self,
         stage: &mut super::EnrolledRoleStage<'_>,

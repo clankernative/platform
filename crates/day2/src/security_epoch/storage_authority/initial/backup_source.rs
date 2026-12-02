@@ -202,6 +202,31 @@ impl ControllerBackupPhysical<'_, '_, '_> {
         }
     }
 
+    pub(in crate::security_epoch) fn receive_issuer_challenge_fixed(
+        &mut self,
+        guards: &mut ScheduledBackupSourceGuards<'_, '_, '_, '_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(guards)?;
+            guards.receive_issuer_challenge_fixed(self.file.controller_stage_after_check()?, transfer)
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(guards)));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            guards.refuse();
+            transfer.refuse_data();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(())) => match post {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result,
+            },
+        }
+    }
+
     pub(in crate::security_epoch) fn sign_pending(
         &mut self,
         guards: &mut ScheduledBackupSourceGuards<'_, '_, '_, '_>,

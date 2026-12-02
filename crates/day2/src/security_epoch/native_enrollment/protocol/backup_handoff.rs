@@ -297,6 +297,16 @@ pub(in crate::security_epoch::native_enrollment) struct IssuerControllerChalleng
     pub issuer_challenge: Digest,
 }
 
+/// The existing scheduled-Controller commitment, shared by the live challenge
+/// participants. Each caller supplies its independently checked key and WHOLE
+/// actual ProcessData; this digest is comparison DATA, never a native owner.
+pub(in crate::security_epoch::native_enrollment) fn controller_process_commitment_data(
+    public_key: &str,
+    process: &super::ProcessData,
+) -> Result<Digest> {
+    Digest::of(&("day2-scheduled-backup-controller-v1", public_key, process))
+}
+
 /// Only the public bindings the Controller can derive independently from its
 /// actual saved native action BEFORE receiving the issuer's first challenge.
 /// This comparison value cannot construct or substitute for that action.

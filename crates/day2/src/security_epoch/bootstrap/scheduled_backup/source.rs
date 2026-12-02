@@ -105,6 +105,14 @@ impl ScheduledBackupSourceGuards<'_, '_, '_, '_> {
         transfer.send_page_fixed(self.requester, stage)
     }
 
+    pub(in crate::security_epoch) fn receive_issuer_challenge_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        transfer.receive_issuer_challenge_fixed(self.requester, stage)
+    }
+
     pub(in crate::security_epoch) fn sign_pending(
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
@@ -396,6 +404,23 @@ impl ControllerBackupSourceLoan<'_, '_, '_, '_, '_> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check_closed_source()?;
             self.physical.send_page_fixed(&mut self.guards, transfer)
+        }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            transfer.refuse_data();
+        }
+        settle_source_result(requested, post)
+    }
+
+    pub(in crate::security_epoch) fn receive_issuer_challenge_fixed(
+        &mut self,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_closed_source()?;
+            self.physical.receive_issuer_challenge_fixed(&mut self.guards, transfer)
         }));
         let post =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
