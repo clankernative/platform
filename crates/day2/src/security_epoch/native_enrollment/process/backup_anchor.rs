@@ -459,7 +459,10 @@ impl PendingJobSender {
                 "backup_courier_observation_spent"
             );
             self.require_checked()?;
-            let sender = self.sender.as_mut().context("backup_courier_checked_sender_missing")?;
+            let sender = self
+                .sender
+                .as_mut()
+                .context("backup_courier_checked_sender_missing")?;
             sender.check(original)?;
             ensure!(
                 pidfs_data(received.process.as_fd(), original)?
@@ -493,7 +496,10 @@ impl PendingJobSender {
             original.refuse();
         }
         match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            requested, retained_post, packet_post, original_post,
+            requested,
+            retained_post,
+            packet_post,
+            original_post,
         ]) {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(result) => result,
@@ -907,7 +913,10 @@ impl PendingJobSender {
     }
 
     fn move_checked(&mut self) -> ScheduledJobSender {
-        assert!(!self.observation_attempted && self.observation.is_none(), "observed courier cannot transfer a normal sender");
+        assert!(
+            !self.observation_attempted && self.observation.is_none(),
+            "observed courier cannot transfer a normal sender"
+        );
         self.progress = SenderProgress::Transferred;
         self.sender
             .take()
