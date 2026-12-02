@@ -9338,8 +9338,8 @@ fn actual_issuer_prefix_keeps_all_native_checks_in_one_held_attempt_before_role_
             "side_effect()?; state.require_issuer(self.issuer)?;",
         ),
         (
-            "self.native.capture_courier_self_root(self.original.as_mut().expect(\"same request original\"))?;",
-            "",
+            "self.native.capture_courier_self_root",
+            "self.native.unrelated",
         ),
     ] {
         let changed = outer_mutate_method(
