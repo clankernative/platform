@@ -773,7 +773,11 @@ mod tests {
         else {
             return false;
         };
-        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = body
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| line.chars().filter(|c| !c.is_whitespace()))
+            .collect();
         let post = "letpost=self.lease.check(&self.state,&self.app);";
         let Some((before, after)) = compact.split_once(post) else {
             return false;

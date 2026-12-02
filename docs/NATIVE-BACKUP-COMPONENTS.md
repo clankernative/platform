@@ -4,7 +4,7 @@
 image and canonical archive components. No production requester, enrolled owner,
 native authorization constructor, destination grant, signing/CLI/HTTP route or
 live supplier is installed. The scheduled requester policy was adopted on
-November 22, 2026; adoption alone supplies no native owners. Ordinary
+November 22, 2026; adoption alone does not supply its native owners. Ordinary
 native-backup refusal and schedule suspension remain in place.
 
 The scheduled success record is one closed format-1 JSON line, at most 2,048
