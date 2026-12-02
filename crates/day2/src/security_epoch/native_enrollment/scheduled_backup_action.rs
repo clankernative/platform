@@ -917,8 +917,14 @@ mod requester_loan_source_tests {
         ] {
             let plain: syn::Block = syn::parse_str(plain).unwrap();
             let trailing: syn::Block = syn::parse_str(trailing).unwrap();
-            assert_ne!(plain.to_token_stream().to_string(), trailing.to_token_stream().to_string());
-            assert_eq!(forwarding_body_tokens(&plain), forwarding_body_tokens(&trailing));
+            assert_ne!(
+                plain.to_token_stream().to_string(),
+                trailing.to_token_stream().to_string()
+            );
+            assert_eq!(
+                forwarding_body_tokens(&plain),
+                forwarding_body_tokens(&trailing)
+            );
         }
         let expected: syn::Block = syn::parse_str("{self.f((a,),b);}").unwrap();
         for changed in [
@@ -929,7 +935,10 @@ mod requester_loan_source_tests {
             "{#[cfg(target_os=\"linux\")] {self.f((a,),b);}}",
         ] {
             let changed: syn::Block = syn::parse_str(changed).unwrap();
-            assert_ne!(forwarding_body_tokens(&expected), forwarding_body_tokens(&changed));
+            assert_ne!(
+                forwarding_body_tokens(&expected),
+                forwarding_body_tokens(&changed)
+            );
         }
     }
 
