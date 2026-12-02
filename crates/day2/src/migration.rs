@@ -438,6 +438,38 @@ fn runnable_pending(connection: &Connection) -> Result<i64> {
     Ok(connection.query_row(&query, [], |row| row.get(0))?)
 }
 
+/// The runnable work in a snapshot of an exclusive (non-rolling) store that a
+/// migration requires drained, counted read-only before it abandons anything:
+/// every runnable pending invocation except a direct request of an operation
+/// that is not one of the artifact's `commands`, which the migration abandons
+/// as an orphaned request instead ([`crate::recovery`]). A maintenance session
+/// names this count when a migration refuses its rehearsal copy.
+pub fn undrained_invocations(connection: &Connection, commands: &[String]) -> Result<u64> {
+    let blocks: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='day2_authority_blocks')",
+        [],
+        |row| row.get(0),
+    )?;
+    let runnable = if blocks {
+        crate::authority_state::RUNNABLE_INVOCATION
+    } else {
+        "i.status='pending'"
+    };
+    let mut statement = connection.prepare(&format!(
+        "SELECT i.operation,i.trigger FROM day2_invocations i WHERE {runnable}"
+    ))?;
+    let mut rows = statement.query([])?;
+    let mut undrained = 0u64;
+    while let Some(row) = rows.next()? {
+        let operation: String = row.get(0)?;
+        let trigger: String = row.get(1)?;
+        if trigger != crate::audit::Trigger::Request.as_str() || commands.contains(&operation) {
+            undrained += 1;
+        }
+    }
+    Ok(undrained)
+}
+
 fn foreign_keys_valid(connection: &Connection) -> Result<()> {
     let mut check = connection.prepare("PRAGMA foreign_key_check")?;
     ensure!(
@@ -563,6 +595,33 @@ mod tests {
     /// These stores hold no runtime, so nothing is orphaned.
     fn none(_: &Connection) -> Result<Vec<crate::recovery::Receipt>> {
         Ok(Vec::new())
+    }
+
+    #[test]
+    fn undrained_work_excludes_finished_blocked_and_orphanable_requests() -> Result<()> {
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch(
+            "CREATE TABLE day2_invocations(id TEXT PRIMARY KEY, operation TEXT NOT NULL,
+               status TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT 'request');
+             INSERT INTO day2_invocations VALUES
+               ('tick','sweep','pending','schedule'),
+               ('child','check','pending','command_request'),
+               ('done','check','success','schedule'),
+               ('asked','share','pending','request'),
+               ('read','page','pending','request');",
+        )?;
+        let commands = ["share".to_owned(), "sweep".to_owned(), "check".to_owned()];
+        // A direct read is orphaned once its request ends; a direct command drains.
+        assert_eq!(undrained_invocations(&connection, &commands)?, 3);
+        assert_eq!(runnable_pending(&connection)?, 4);
+        connection.execute_batch(
+            "CREATE TABLE day2_authority_blocks(invocation TEXT PRIMARY KEY);
+             INSERT INTO day2_authority_blocks VALUES('child');",
+        )?;
+        // Blocked work waits for an operator; draining never finishes it.
+        assert_eq!(undrained_invocations(&connection, &commands)?, 2);
+        assert_eq!(undrained_invocations(&connection, &[])?, 1);
+        Ok(())
     }
 
     #[test]

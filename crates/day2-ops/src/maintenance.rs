@@ -6,6 +6,11 @@
 //! - the maintenance pod is removed on every exit;
 //! - activation prepares its helper and rehearses an online SQLite snapshot
 //!   while the incumbent serves, under native backup/release exclusion;
+//! - activation stops the source only at a quiet moment: it retakes that
+//!   snapshot until the source has drained its runnable work and no bound
+//!   schedule occurrence falls before the stop, and a stopped store that
+//!   still holds runnable work restores the source on its image, before the
+//!   fence, for a bounded number of new attempts (`quiet`);
 //! - after stopping, activation rechecks the original placement and scratch
 //!   bound before taking its fresh final recovery backup;
 //! - before the migration fence, any failure restores the app on its image;
@@ -32,9 +37,11 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 pub(crate) mod activation;
+mod quiet;
 mod runtime_rollout;
 pub use activation::Recovery;
 use activation::{Intent as ActivationIntent, Phase as ActivationPhase};
+pub use quiet::ACTIVATION_ATTEMPTS;
 pub use runtime_rollout::{BackendRead, RuntimePairRequest};
 use std::{
     collections::BTreeMap,
@@ -656,10 +663,20 @@ pub trait Prompt {
     fn confirm(&mut self, question: &str, word: &str) -> Result<bool>;
 }
 
+/// The wall clock activation reads its schedule grid against, and the pauses
+/// between its online snapshots.
+pub trait Clock {
+    /// Milliseconds since the Unix epoch (UTC), as an app's schedules count.
+    fn now_ms(&mut self) -> Result<i64>;
+    /// Wait; an interrupt ends the wait, failing the step.
+    fn pause(&mut self, duration: Duration) -> Result<()>;
+}
+
 pub struct Tools {
     pub cluster: Box<dyn Cluster>,
     pub registry: Box<dyn Registry>,
     pub prompt: Box<dyn Prompt>,
+    pub clock: Box<dyn Clock>,
 }
 
 impl Tools {
@@ -676,8 +693,37 @@ impl Tools {
                 token: None,
                 interrupted: interrupted.clone(),
             }),
-            prompt: Box::new(Terminal { interrupted }),
+            prompt: Box::new(Terminal {
+                interrupted: interrupted.clone(),
+            }),
+            clock: Box::new(SystemClock { interrupted }),
         })
+    }
+}
+
+struct SystemClock {
+    interrupted: Arc<AtomicBool>,
+}
+
+impl Clock for SystemClock {
+    fn now_ms(&mut self) -> Result<i64> {
+        let since = SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        Ok(i64::try_from(since.as_millis())?)
+    }
+
+    fn pause(&mut self, duration: Duration) -> Result<()> {
+        let started = Instant::now();
+        loop {
+            ensure!(
+                !self.interrupted.load(Ordering::SeqCst),
+                "interrupted while waiting"
+            );
+            let left = duration.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(Duration::from_millis(500)));
+        }
     }
 }
 
@@ -1369,6 +1415,8 @@ struct State {
     marked: bool,
     result: Option<Value>,
     finished: bool,
+    /// Activation's drain observations and its restart permission.
+    quiet: quiet::Quiet,
 }
 
 pub struct Session {
@@ -1393,6 +1441,8 @@ pub struct Session {
     /// The exact serving pod whose node hosts activation's preparation.
     incumbent: Option<Value>,
     activation: Option<ActivationIntent>,
+    /// Which of `ACTIVATION_ATTEMPTS` sessions of one maintain run this is.
+    attempt: u32,
     state: State,
 }
 
@@ -1863,6 +1913,7 @@ impl Session {
             pvc_uid,
             incumbent,
             activation,
+            attempt: 1,
             state: State {
                 fenced: recovering_fence,
                 runtime: runtime_rollout::Progress::with_stale(runtime_helpers),
@@ -2656,6 +2707,13 @@ impl Session {
         );
         self.record("online-prepared", json!({"backup":self.state.backup,"plan":self.state.plan,"admission":self.state.admission}))?;
         self.state.preflight_done = true;
+        self.reset_checkpoint();
+        Ok(json!({"online_prepared":true}))
+    }
+
+    /// Forget the session's checkpoint: the next backup, copy, plan and
+    /// admission must all be taken again.
+    fn reset_checkpoint(&mut self) {
         self.state.pod_backup = false;
         self.state.backup = None;
         self.state.plan = None;
@@ -2664,7 +2722,6 @@ impl Session {
         self.state.admission = None;
         self.state.providers.clear();
         self.state.artifact_store = false;
-        Ok(json!({"online_prepared":true}))
     }
 
     fn render_pod(&self, pod: &str, scratch: u64) -> Result<String> {
@@ -3118,6 +3175,9 @@ impl Session {
                     "one backup per session, not for inspect or mark-activated"
                 );
                 eprintln!("== backup (current instance)");
+                if self.preparing_online() {
+                    self.online_snapshot_started()?;
+                }
                 let output = format!("{ROOT}/backup-{}", self.backup_name());
                 let receipt = self.host_workflow(&["backup", CURRENT, &app, &output])?;
                 self.state.pod_backup = true;
@@ -3476,6 +3536,9 @@ impl Session {
     /// as the real steps will be.
     /// Nothing outside the copy changes. A refusal fails the session before
     /// the confirmation and the fence, so the app is restored on its image.
+    /// For activation it answers `admitted: false` when only runnable work,
+    /// or a schedule occurrence before the stop, kept this checkpoint from
+    /// being the last (see `quiet`); the copy is discarded, never confirmed.
     pub fn admission(&mut self) -> Result<Value> {
         ensure!(
             matches!(self.operation, Operation::Activate | Operation::Rollout)
@@ -3496,13 +3559,23 @@ impl Session {
         )?;
         match self.rehearse(&target) {
             Ok(admitted) => {
-                self.state.admission = Some(admitted.clone());
                 self.record("target-admitted", admitted.clone())?;
+                // An online checkpoint a schedule occurrence would overtake
+                // before the stop is retaken after it.
+                if let Some(again) = self.quiet_after_admission()? {
+                    return Ok(again);
+                }
+                self.state.admission = Some(admitted.clone());
                 Ok(admitted)
             }
             Err(error) => {
                 let cause = format!("{error:#}");
                 self.record("target-admission-refused", json!({"error": cause}))?;
+                // Runnable work in the copy: wait for the serving source to
+                // finish it, or restart a stopped one to finish it.
+                if let Some(again) = self.not_drained(&cause)? {
+                    return Ok(again);
+                }
                 bail!(
                     "target_store_admission_refused: artifact {} would not open the isolated store of {}; no live migration or activation was attempted for {}: {cause}",
                     target.artifact_id,

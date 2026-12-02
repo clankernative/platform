@@ -506,7 +506,7 @@ does every native action with `kubectl` and the registry API. Operations:
 | `authority-apply` | Backup, then applies the policy in the current ConfigMap, after a typed `apply` | restored |
 | `recovery-abandon` | Backup, then `day2 recovery-abandon` for every pending invocation blocked by an authority change that the request lists, all or nothing, after a typed `abandon` naming each invocation (see [operator recovery](../../docs/OPERATOR-RECOVERY.md)). An orphaned request is not listed: `activate`'s migration abandons it. A refused list changes nothing; rerun the same request file | restored |
 | `reconcile-usage` | Backup, then `day2 reconcile-usage` for the one unknown budget reservation the request's `reconcile` names, after a typed `reconcile` naming the reservation, ledger and amounts (see [resource enforcement](../../docs/RESOURCE-ENFORCEMENT.md)). Settled usage may not exceed the reservation's quote. A refusal changes nothing; rerun the same request file | restored |
-| `activate` | Backup, migration plan, the target's store admission on a rehearsed copy (journaling the requests its migration abandons as `rehearsal-abandoned`), typed `activate`, migration under the request's operator (which abandons any request a stop cut off, once nothing else is runnable; see [operator recovery](../../docs/OPERATOR-RECOVERY.md)), fresh activation of the target artifact, then the `day2.dev/activated-image` stamp naming the target image. The target may keep the running artifact (a new platform build of the same app build); its migration plan is then empty | stopped: release the target image next (release-managed), otherwise apply day2-app for the new image |
+| `activate` | While the source serves: the helper, then online backups rehearsed until one holds no runnable work and no bound schedule occurrence falls before the stop (see below). Then the stop, a final backup, migration plan, the target's store admission on a rehearsed copy (journaling the requests its migration abandons as `rehearsal-abandoned`), typed `activate`, migration under the request's operator (which abandons any request a stop cut off, once nothing else is runnable; see [operator recovery](../../docs/OPERATOR-RECOVERY.md)), fresh activation of the target artifact, then the `day2.dev/activated-image` stamp naming the target image. Work the final backup still holds restores the source before the fence and prepares again, at most three sessions. The target may keep the running artifact (a new platform build of the same app build); its migration plan is then empty | stopped: release the target image next (release-managed), otherwise apply day2-app for the new image |
 | `mark-activated` | Recovery when `activate`'s stamp step failed for a target with a new artifact: reads the database's active artifact and, only if it is the target's, stamps the stopped StatefulSet with the target image. A target that keeps the running artifact is refused (the database proves nothing about it); rerun `activate` instead | stopped, as `activate` leaves it |
 
 The request file names the target exactly:
@@ -594,6 +594,26 @@ What the session guarantees, whatever the recipe does:
   cause, records `target-admission-refused` in the journal, and restores the
   app on its image. Host checks (kernel, sandbox, security runtime evidence)
   still run only when the new pod starts.
+- `activate` stops a serving source only at a quiet moment. While it serves, a
+  rehearsal the migration refuses with `migration_requires_drained_invocations`
+  is retaken 15 seconds later, journalled `online-not-drained` with its count of
+  runnable invocations (orphaned requests, which the migration abandons, are
+  not counted). An admitted snapshot is the last before the stop only if no
+  occurrence of a schedule the instance binds falls between it and the stop,
+  allowing 15 seconds for the source's schedule tick and clock skew and 45 for
+  the stop; otherwise the session waits past the occurrence and retakes it
+  (`online-schedule-ahead`). Occurrences come from the source artifact's
+  schedule grid, so this holds for every runtime already deployed. A count
+  that does not fall over three snapshots in a row with no occurrence between
+  them, or that outlasts 10 minutes of snapshots, fails with
+  `activation_source_not_drained`, naming it, before anything stops. Work the
+  final rehearsal finds in the stopped store (`final-not-drained`; for example
+  a command requested in between, or a schedule more frequent than twice the
+  time from snapshot to stop) restores the source on its image before the
+  confirmation and the fence (`restart`), and the run prepares again in a new
+  session and journal; the third session fails with
+  `activation_source_not_drained_at_stop` instead. Each restart repeats the
+  stop's downtime. See [operator recovery](../../docs/OPERATOR-RECOVERY.md#gke-activation-waits-for-work-in-flight).
 - The fence needs a verified local backup, a migration plan, the target's store
   admission and a confirmation from the same session, and `migration apply`
   refuses to run without it.

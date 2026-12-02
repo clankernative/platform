@@ -1,7 +1,11 @@
 //! The session against a scripted kubectl (a fake pod filesystem on disk), an
 //! in-memory registry serving a real gzip layer, and a scripted prompt.
 use super::*;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
 
 const NAMESPACE: &str = "app-example";
 const STATEFULSET: &str = "day2-example";
@@ -14,7 +18,19 @@ struct Image {
 
 /// An app image whose single layer holds `srv/day2/artifacts/<id>/`.
 fn image(worker: &[u8], extra: Option<(&str, tar::EntryType)>) -> Image {
-    let manifest = json!({"format": 1, "worker_digest": day2::digest(worker)});
+    image_declaring(worker, extra, json!({}))
+}
+
+/// `image`, its artifact also declaring `declarations` (operations, schedules).
+fn image_declaring(
+    worker: &[u8],
+    extra: Option<(&str, tar::EntryType)>,
+    declarations: Value,
+) -> Image {
+    let mut manifest = json!({"format": 1, "worker_digest": day2::digest(worker)});
+    for (key, value) in declarations.as_object().unwrap() {
+        manifest[key] = value.clone();
+    }
     let artifact_json = serde_json::to_vec(&manifest).unwrap();
     let artifact_id = day2::digest(&artifact_json)
         .trim_start_matches("sha256:")
@@ -123,6 +139,26 @@ impl Prompt for FakePrompt {
     }
 }
 
+/// A wall clock that only pauses and the fake backups advance.
+struct FakeClock(Rc<Cell<i64>>);
+
+impl Clock for FakeClock {
+    fn now_ms(&mut self) -> Result<i64> {
+        Ok(self.0.get())
+    }
+
+    fn pause(&mut self, duration: Duration) -> Result<()> {
+        self.0
+            .set(self.0.get() + i64::try_from(duration.as_millis())?);
+        Ok(())
+    }
+}
+
+/// 2026-12-01T23:00:00Z, an instant on every schedule grid up to an hour.
+const TICK_MS: i64 = 1_796_166_000_000;
+/// How long a fake in-pod backup of a scripted store takes.
+const BACKUP_MS: i64 = 25_000;
+
 /// kubectl against a pod whose filesystem is a directory on disk.
 struct FakeCluster {
     calls: Rc<RefCell<Vec<Vec<String>>>>,
@@ -167,6 +203,11 @@ struct FakeCluster {
     lose_fence_reply: bool,
     hide_fenced_checkpoint: bool,
     lose_activation_reply: bool,
+    clock: Rc<Cell<i64>>,
+    /// The runnable invocations each in-pod backup finds, in order; the last
+    /// repeats. With it, each backup is a real SQLite store holding that
+    /// work, taking `BACKUP_MS`, and the rehearsal's migration refuses it.
+    snapshots: Option<Rc<RefCell<VecDeque<u64>>>>,
 }
 
 /// A store whose credential unit predates the target's schema.
@@ -335,10 +376,35 @@ impl FakeCluster {
             "backup" => {
                 let output = self.pod_path(&args[3]);
                 fs::create_dir_all(output.join("artifacts"))?;
-                fs::write(
-                    output.join("app.sqlite"),
-                    fs::read(self.pod_path("/srv/day2/.state/example_app.sqlite"))?,
-                )?;
+                if let Some(snapshots) = &self.snapshots {
+                    let pending = {
+                        let mut snapshots = snapshots.borrow_mut();
+                        if snapshots.len() > 1 {
+                            snapshots.pop_front().unwrap()
+                        } else {
+                            snapshots[0]
+                        }
+                    };
+                    let store = rusqlite::Connection::open(output.join("app.sqlite"))?;
+                    store.execute_batch(
+                        "CREATE TABLE day2_invocations(id TEXT PRIMARY KEY, operation TEXT NOT NULL,
+                           status TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT 'request');
+                         INSERT INTO day2_invocations VALUES('done','check_meeting','success','schedule');
+                         INSERT INTO day2_invocations VALUES('read','calendar','pending','request');",
+                    )?;
+                    for index in 0..pending {
+                        store.execute(
+                            "INSERT INTO day2_invocations VALUES(?1,'check_meeting','pending','command_request')",
+                            [format!("work-{index}")],
+                        )?;
+                    }
+                    self.clock.set(self.clock.get() + BACKUP_MS);
+                } else {
+                    fs::write(
+                        output.join("app.sqlite"),
+                        fs::read(self.pod_path("/srv/day2/.state/example_app.sqlite"))?,
+                    )?;
+                }
                 fs::write(output.join("backup.json"), b"{}")?;
                 fs::write(output.join("artifacts/marker"), b"artifact")?;
                 json!({"verified": true})
@@ -533,7 +599,10 @@ impl Cluster for FakeCluster {
             }
             ["exec", _, "--", "rm", "-rf", paths @ ..] => {
                 for path in paths {
-                    fs::remove_dir_all(self.pod_path(path))?;
+                    let path = self.pod_path(path);
+                    if path.exists() {
+                        fs::remove_dir_all(path)?;
+                    }
                 }
                 String::new()
             }
@@ -603,6 +672,18 @@ impl Cluster for FakeCluster {
                     abandoned.is_empty() || self.denied_operator.as_deref() != Some(*operator),
                     "Error: recovery_operator_required"
                 );
+                // Like `day2 migration-apply`: runnable work refuses the store.
+                if self.snapshots.is_some() && *instance == ADMISSION_INSTANCE {
+                    let store = rusqlite::Connection::open(
+                        self.pod_path(&format!("{ADMISSION}/.state/example_app.sqlite")),
+                    )?;
+                    let pending: i64 = store.query_row(
+                        "SELECT count(*) FROM day2_invocations WHERE status='pending' AND trigger<>'request'",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    ensure!(pending == 0, "Error: migration_requires_drained_invocations");
+                }
                 serde_json::to_string(&json!({"applied": true, "abandoned": abandoned}))?
             }
             ["exec", _, "--", DAY2, "operation-claim", ..] => r#"{"claimed":true}"#.into(),
@@ -664,6 +745,7 @@ struct Harness {
     asked: Rc<RefCell<usize>>,
     applied: Rc<RefCell<Vec<String>>>,
     release: Rc<RefCell<Value>>,
+    clock: Rc<Cell<i64>>,
     running: Image,
     target: Image,
 }
@@ -677,6 +759,7 @@ impl Harness {
             asked: Rc::default(),
             applied: Rc::default(),
             release: Rc::default(),
+            clock: Rc::new(Cell::new(TICK_MS)),
             running: image(b"old worker", None),
             target: image(b"new worker", None),
         }
@@ -778,6 +861,8 @@ impl Harness {
             lose_fence_reply: false,
             hide_fenced_checkpoint: false,
             lose_activation_reply: false,
+            clock: self.clock.clone(),
+            snapshots: None,
         };
         configure(&mut cluster);
         fs::create_dir_all(cluster.pod_path(STATE)).unwrap();
@@ -792,6 +877,7 @@ impl Harness {
                 answer,
                 asked: self.asked.clone(),
             }),
+            clock: Box::new(FakeClock(self.clock.clone())),
         }
     }
 
@@ -3848,5 +3934,458 @@ fn release_probe_only_publishes_then_observes_the_candidate_result() -> Result<(
         args.iter()
             .any(|arg| arg == "release-probe" || arg == "invoke")
     }));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The quiet stop: runnable work and schedule occurrences around the stop.
+
+/// Retake the online checkpoint until the session admits one, as
+/// Maintain.roc does, then keep it as the online preparation. Returns the
+/// snapshots taken.
+fn online_until_admitted(session: &mut Session) -> Result<usize> {
+    session.claim_operation()?;
+    let mut snapshots = 0;
+    loop {
+        snapshots += 1;
+        if checkpoint(session)? {
+            session.online_prepared()?;
+            return Ok(snapshots);
+        }
+    }
+}
+
+/// One checkpoint as Maintain.roc takes it: whether the session admitted it.
+fn checkpoint(session: &mut Session) -> Result<bool> {
+    session.workflow("backup")?;
+    session.copy_backup()?;
+    session.prepare_rehearsal()?;
+    session.migration("plan")?;
+    let admission = session.admission()?;
+    ensure!(admission["admitted"].is_boolean(), "{admission}");
+    Ok(admission["admitted"] == true)
+}
+
+fn prepare_activation(session: &mut Session) -> Result<()> {
+    session.artifacts()?;
+    session.begin_preparation()?;
+    session.measure()?;
+    session.start_pod()?;
+    Ok(())
+}
+
+fn activate_after_checkpoint(session: &mut Session) -> Result<Value> {
+    session.confirm()?;
+    session.fence()?;
+    session.migration("apply")?;
+    session.workflow("authority-inspect")?;
+    session.workflow("authority-activate")?;
+    session.store_admission()?;
+    session.mark_activated()?;
+    session.finish()
+}
+
+fn scripted(snapshots: &Rc<RefCell<VecDeque<u64>>>) -> impl FnOnce(&mut FakeCluster) + use<> {
+    let snapshots = snapshots.clone();
+    move |cluster| cluster.snapshots = Some(snapshots)
+}
+
+fn script(counts: &[u64]) -> Rc<RefCell<VecDeque<u64>>> {
+    Rc::new(RefCell::new(counts.iter().copied().collect()))
+}
+
+impl Harness {
+    fn stopped(&self) -> bool {
+        self.verbs().iter().any(|verb| verb == "scale --replicas=0")
+    }
+
+    /// Every session journal's steps, the first session's first.
+    fn journals(&self) -> Vec<Vec<String>> {
+        let mut journals: Vec<Vec<String>> = fs::read_dir(self.directory.path().join("backups"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".session.json")
+            })
+            .map(|entry| {
+                let journal: Value =
+                    serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap();
+                journal["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|event| event["step"].as_str().unwrap().to_owned())
+                    .collect()
+            })
+            .collect();
+        journals.sort_by_key(|steps| steps.contains(&"attempt".to_owned()));
+        journals
+    }
+
+    /// The helper's emptyDir scratch goes with its pod; the claim stays.
+    fn helper_volume_lost(&self) -> Result<()> {
+        let root = self.directory.path().join("pod/srv/day2");
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            if entry.file_name() != ".state" {
+                let path = entry.path();
+                if path.is_dir() {
+                    fs::remove_dir_all(path)?;
+                } else {
+                    fs::remove_file(path)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn online_work_that_drains_is_waited_for_while_the_source_serves() -> Result<()> {
+    let harness = Harness::new();
+    harness.clock.set(TICK_MS + 10_000);
+    let mut session = harness.open(Operation::Activate, scripted(&script(&[5, 2, 0])), true)?;
+    prepare_activation(&mut session)?;
+    assert_eq!(online_until_admitted(&mut session)?, 3);
+    assert!(!harness.stopped(), "nothing stops while the source drains");
+    // Two refused snapshots, each followed by one bounded pause.
+    assert_eq!(
+        harness.clock.get(),
+        TICK_MS + 10_000 + 3 * BACKUP_MS + 2 * 15_000
+    );
+    let refused = harness.journal_details("online-not-drained");
+    // A direct read in flight is the migration's to abandon, never counted.
+    assert_eq!(
+        refused
+            .iter()
+            .map(|detail| detail["pending"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [5, 2]
+    );
+    assert_eq!(harness.journal_details("online-quiet").len(), 1);
+    // Each refused copy was discarded, beside the operator and in the pod.
+    let preflights = fs::read_dir(harness.directory.path().join("backups"))?
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with("-preflight"))
+        .count();
+    assert_eq!(preflights, 1);
+    assert!(
+        !harness
+            .directory
+            .path()
+            .join("pod/srv/day2/admission")
+            .exists()
+    );
+    session.stop()?;
+    session.verify_preparation()?;
+    assert!(checkpoint(&mut session)?);
+    let receipt = activate_after_checkpoint(&mut session)?;
+    assert_eq!(receipt["replicas_restored"], false);
+    drop(session);
+    let steps = harness.journal();
+    let at = |step: &str| steps.iter().rposition(|each| each == step).unwrap();
+    assert!(at("online-not-drained") < at("online-prepared") && at("online-prepared") < at("stop"));
+    assert_eq!(*harness.asked.borrow(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_backlog_fails_within_its_bound_naming_the_count_and_never_stops_the_source() -> Result<()> {
+    // A count that does not fall fails after three such snapshots in a row;
+    // one that falls too slowly fails at the online deadline.
+    let slow: Vec<u64> = (0..40).map(|step| 400 - step).collect();
+    for (counts, snapshots, why) in [
+        (
+            vec![992],
+            4,
+            "the count did not fall in 3 snapshots in a row",
+        ),
+        (
+            vec![992, 990, 991, 991, 991],
+            5,
+            "did not fall in 3 snapshots",
+        ),
+        (slow, 16, "they did not drain within 600 s"),
+    ] {
+        let harness = Harness::new();
+        let mut session = harness.open(Operation::Activate, scripted(&script(&counts)), true)?;
+        prepare_activation(&mut session)?;
+        let error = format!("{:#}", online_until_admitted(&mut session).unwrap_err());
+        let last = counts[(snapshots - 1).min(counts.len() - 1)];
+        assert!(
+            error.starts_with("activation_source_not_drained:")
+                && error.contains(&format!("still held {last} runnable invocation(s)"))
+                && error.contains(&format!("after {snapshots} snapshot(s)"))
+                && error.contains(why)
+                && error.contains("migration_requires_drained_invocations"),
+            "{error}"
+        );
+        assert_eq!(
+            harness.clock.get() - TICK_MS,
+            i64::try_from(snapshots)? * BACKUP_MS + i64::try_from(snapshots - 1)? * 15_000
+        );
+        ensure!(
+            session.stop().is_err(),
+            "a source that did not drain is never stopped"
+        );
+        drop(session);
+        assert!(harness.deleted_pod() && !harness.stopped());
+        let steps = harness.journal();
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|step| *step == "online-not-drained")
+                .count(),
+            snapshots
+        );
+        assert!(
+            !steps
+                .iter()
+                .any(|step| step == "stop" || step == "confirmed")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_schedule_occurrence_before_the_stop_is_waited_out_while_the_source_serves() -> Result<()> {
+    let mut harness = Harness::new();
+    let schedule = |name: &str, interval_ms: u64| {
+        json!({"name":name,"operation":"sweep_meetings","input":"{}","interval_ms":interval_ms,
+            "anchor_hour":-1,"missed":"coalesce"})
+    };
+    harness.running = image_declaring(
+        b"old worker",
+        None,
+        json!({"schedules":[schedule("sweep_meetings", 300_000), schedule("paused", 240_000)]}),
+    );
+    let running = harness.running.artifact_id.clone();
+    // 50 s before the next five-minute occurrence: a stop after this snapshot
+    // would land on that occurrence's work. The disabled four-minute
+    // schedule's occurrence, 10 s earlier, is not the source's.
+    harness.clock.set(TICK_MS + 250_000);
+    let snapshots = script(&[0, 4, 0]);
+    let mut session = harness.open(
+        Operation::Activate,
+        |cluster| {
+            scripted(&snapshots)(cluster);
+            cluster.instance = json!({"apps":{"example_app":{"artifact":format!("artifacts/{running}"),
+                "schedules":{"sweep_meetings":{"actor":"svc"},"paused":{"actor":"svc","disabled":true}}}}})
+            .to_string();
+        },
+        true,
+    )?;
+    prepare_activation(&mut session)?;
+    assert_eq!(online_until_admitted(&mut session)?, 3);
+    let ahead = harness.journal_details("online-schedule-ahead");
+    assert_eq!(ahead.len(), 1, "{ahead:?}");
+    assert_eq!(ahead[0]["schedule"], "sweep_meetings");
+    assert_eq!(ahead[0]["occurrence"], "20261201T230500Z");
+    // Its work held the next snapshot; the one after it was quiet, with the
+    // next occurrence a whole interval away.
+    assert_eq!(
+        harness.journal_details("online-not-drained")[0]["pending"],
+        4
+    );
+    let quiet = harness.journal_details("online-quiet");
+    assert_eq!(quiet.len(), 1);
+    assert_eq!(quiet[0]["schedules"], json!(["sweep_meetings"]));
+    assert!(!harness.stopped());
+    // Resumed 15 s after the occurrence, one refused snapshot and its pause.
+    assert_eq!(
+        harness.clock.get(),
+        TICK_MS + 315_000 + 2 * BACKUP_MS + 15_000
+    );
+    session.stop()?;
+    session.verify_preparation()?;
+    assert!(checkpoint(&mut session)?);
+    activate_after_checkpoint(&mut session)?;
+    let steps = harness.journal();
+    let at = |step: &str| steps.iter().position(|each| each == step).unwrap();
+    assert!(
+        at("online-schedule-ahead") < at("online-not-drained")
+            && at("online-not-drained") < at("online-quiet")
+            && at("online-quiet") < at("stop")
+    );
+    Ok(())
+}
+
+#[test]
+fn work_that_reaches_the_stopped_store_restores_the_source_and_prepares_again() -> Result<()> {
+    let harness = Harness::new();
+    // The online snapshot had drained; work started before the stop.
+    let snapshots = script(&[0, 3]);
+    let mut session = harness
+        .open(Operation::Activate, scripted(&snapshots), true)?
+        .attempt(1)?;
+    ensure!(
+        session.restart().is_err(),
+        "nothing to restart before the stop"
+    );
+    prepare_activation(&mut session)?;
+    online_until_admitted(&mut session)?;
+    session.stop()?;
+    session.verify_preparation()?;
+    assert!(!checkpoint(&mut session)?);
+    ensure!(
+        session.confirm().is_err()
+            && session.fence().is_err()
+            && session.migration("apply").is_err(),
+        "a store holding runnable work is never confirmed, fenced or migrated"
+    );
+    let restarted = session.restart()?;
+    assert_eq!(restarted, json!({"restarted":true,"attempt":1,"pending":3}));
+    ensure!(session.restart().is_err(), "a session restarts once");
+    let digest = session.request_digest().to_owned();
+    drop(session);
+    // Restored on its image before any fence, exactly as a failure would.
+    assert!(harness.deleted_pod() && harness.scaled_up());
+    let intent: ActivationIntent =
+        serde_json::from_str(&harness.annotations.borrow()[activation::ANNOTATION])?;
+    assert_eq!(intent.phase, ActivationPhase::Restored);
+    assert_eq!(*harness.asked.borrow(), 0);
+    harness.helper_volume_lost()?;
+    // The second attempt waits for the source to finish that work.
+    *snapshots.borrow_mut() = VecDeque::from([2, 0]);
+    let mut session = harness
+        .open(Operation::Activate, scripted(&snapshots), true)?
+        .attempt(2)?;
+    assert_eq!(session.request_digest(), digest);
+    prepare_activation(&mut session)?;
+    assert_eq!(online_until_admitted(&mut session)?, 2);
+    session.stop()?;
+    session.verify_preparation()?;
+    assert!(checkpoint(&mut session)?);
+    activate_after_checkpoint(&mut session)?;
+    drop(session);
+    let journals = harness.journals();
+    assert_eq!(journals.len(), 2);
+    let first = &journals[0];
+    assert!(
+        first.contains(&"final-not-drained".to_owned())
+            && first.ends_with(&[
+                "restart".to_owned(),
+                "restore".to_owned(),
+                "restarted".to_owned()
+            ])
+            && !first
+                .iter()
+                .any(|step| step == "confirmed" || step == "fence"),
+        "{first:?}"
+    );
+    assert!(journals[1].contains(&"finish".to_owned()));
+    assert_eq!(*harness.asked.borrow(), 1);
+    Ok(())
+}
+
+#[test]
+fn the_last_attempt_fails_with_the_count_and_restores_the_source() -> Result<()> {
+    let harness = Harness::new();
+    ensure!(
+        harness
+            .open(Operation::Activate, |_| {}, true)?
+            .attempt(ACTIVATION_ATTEMPTS + 1)
+            .is_err()
+            && harness
+                .open(Operation::Backup, |_| {}, true)?
+                .attempt(2)
+                .is_err(),
+        "activation alone takes bounded further attempts"
+    );
+    let mut session = harness
+        .open(Operation::Activate, scripted(&script(&[0, 7])), true)?
+        .attempt(ACTIVATION_ATTEMPTS)?;
+    prepare_activation(&mut session)?;
+    online_until_admitted(&mut session)?;
+    session.stop()?;
+    session.verify_preparation()?;
+    let error = format!("{:#}", checkpoint(&mut session).unwrap_err());
+    assert!(
+        error.starts_with("activation_source_not_drained_at_stop:")
+            && error.contains("held 7 runnable invocation(s) on attempt 3 of 3")
+            && error.contains("migration_requires_drained_invocations"),
+        "{error}"
+    );
+    ensure!(
+        session.restart().is_err() && session.confirm().is_err(),
+        "no restart and no confirmation after the last attempt"
+    );
+    drop(session);
+    assert!(harness.deleted_pod() && harness.scaled_up());
+    Ok(())
+}
+
+#[test]
+fn runnable_work_in_a_store_no_source_was_serving_is_refused_as_before() -> Result<()> {
+    // An app already stopped has no source to finish its work: the target's
+    // refusal stands, with no wait, restart or restore.
+    let harness = Harness::new();
+    let mut session = harness.open(
+        Operation::Activate,
+        |cluster| {
+            scripted(&script(&[4]))(cluster);
+            cluster.replicas = 0;
+        },
+        true,
+    )?;
+    prepare(&mut session)?;
+    let error = format!("{:#}", checkpoint(&mut session).unwrap_err());
+    assert!(
+        error.starts_with("target_store_admission_refused")
+            && error.contains("migration_requires_drained_invocations"),
+        "{error}"
+    );
+    ensure!(session.restart().is_err(), "nothing to restart");
+    drop(session);
+    assert!(!harness.scaled_up());
+    assert_eq!(harness.clock.get(), TICK_MS + BACKUP_MS);
+    let steps = harness.journal();
+    assert!(
+        !steps.iter().any(|step| step.contains("not-drained")),
+        "{steps:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_stop_window_reads_each_schedule_grid_exactly() -> Result<()> {
+    let declared =
+        |name: &str, interval_ms: u64, anchor_hour: i64| -> Result<day2::schedules::Schedule> {
+            day2::schedules::from_declaration(
+                "example_app",
+                &serde_json::from_value(json!({"name":name,"operation":"sweep","input":"{}",
+                "interval_ms":interval_ms,"anchor_hour":anchor_hour,"missed":"coalesce"}))?,
+            )
+        };
+    let five = declared("five", 300_000, -1)?;
+    let daily = declared("daily", 86_400_000, 23)?;
+    let occurrence = |schedules: &[day2::schedules::Schedule], after: i64, until: i64| {
+        quiet::next_occurrence(schedules, TICK_MS + after, TICK_MS + until)
+            .map(|(name, at)| (name, at - TICK_MS))
+    };
+    // The window opens after its start and closes at its end, inclusive.
+    assert_eq!(occurrence(std::slice::from_ref(&five), 0, 299_999), None);
+    assert_eq!(
+        occurrence(std::slice::from_ref(&five), 0, 300_000),
+        Some(("five".into(), 300_000))
+    );
+    assert_eq!(
+        occurrence(std::slice::from_ref(&five), -1, 0),
+        Some(("five".into(), 0))
+    );
+    // TICK_MS is 23:00 UTC: the daily schedule anchored there fires at it.
+    assert_eq!(
+        occurrence(std::slice::from_ref(&daily), -15_000, 45_000),
+        Some(("daily".into(), 0))
+    );
+    assert_eq!(
+        occurrence(&[daily.clone(), five.clone()], 1, 400_000),
+        Some(("five".into(), 300_000))
+    );
+    assert_eq!(occurrence(&[daily], 1, 86_399_999), None);
+    assert_eq!(occurrence(&[], -1, 86_400_000), None);
     Ok(())
 }

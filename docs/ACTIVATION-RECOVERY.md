@@ -44,6 +44,24 @@ do not discard writes committed while the helper was starting.
 The online rehearsal is early refusal evidence, never permission over later
 writes or authority changes. Its verified backup remains beside the journal as
 `SESSION-preflight`; every final-checkpoint guard is reset before the stop.
+
+The online rehearsal also picks the moment to stop. A migration refuses a store
+with runnable work (`migration_requires_drained_invocations`), and an app's own
+schedules put work in flight on a grid the clock alone derives. While the
+source serves, that refusal is transient: the session discards the copy,
+journals `online-not-drained` with the count of runnable invocations, and
+retakes the snapshot 15 seconds later. An admitted snapshot is the last before
+the stop only if no occurrence of a schedule the source's instance binds falls
+between it and the stop; otherwise the session waits past the occurrence
+(`online-schedule-ahead`) and retakes it. A backlog fails before anything
+stops, with `activation_source_not_drained` naming the count: one that does not
+fall over three snapshots in a row with no occurrence between them, or that
+outlasts 10 minutes of snapshots. Work that still reaches the stopped store is
+found by the final rehearsal (`final-not-drained`); before the confirmation and
+the fence the session restores the source exactly as a failed activation does
+(`restart`), and the same `maintain activate` prepares again in a new session
+and journal, at most three in all. See
+[operator recovery](OPERATOR-RECOVERY.md#gke-activation-waits-for-work-in-flight).
 The operator still takes a fresh final consistent backup and repeats target
 migration/admission rehearsal against that checkpoint before confirmation and
 real mutation. Writes committed after preflight are included in the final

@@ -14,45 +14,24 @@ Maintain :: [].{
 			_ = Capability.call!("maintenance-recovery-cleanup", "{}", host!)?
 			return Capability.call!("maintenance-recovery-restore", "{}", host!)
 		}
+		if operation == "activate" {
+			return activate!(request, host!)
+		}
 		_ = Capability.call!("maintenance-open", Json.to_str({ operation, request }), host!)?
 		_ = Capability.call!("maintenance-artifacts", "{}", host!)?
 		if operation == "mark-activated" {
 			_ = Capability.call!("maintenance-begin-preparation", "{}", host!)?
 		}
-		if operation == "activate" {
-			raw = Capability.call!("maintenance-begin-preparation", "{}", host!)?
-			preparation : { source_serving : Bool }
-			preparation = Json.parse(raw).map_err(|_| "invalid activation preparation observation")?
-			# Pull, schedule, size and populate the helper while the source serves.
-			# These steps inspect file sizes, never open the live SQLite stores.
-			_ = Capability.call!("maintenance-measure", "{}", host!)?
-			_ = Capability.call!("maintenance-pod", "{}", host!)?
-			_ = Capability.call!("maintenance-operation-claim", "{}", host!)?
-			if preparation.source_serving {
-				_ = backup!(host!)?
-				_ = Capability.call!("maintenance-rehearsal-copy", "{}", host!)?
-				_ = Capability.call!("maintenance-migration", Json.to_str({ step: "plan" }), host!)?
-				_ = Capability.call!("maintenance-admission", "{}", host!)?
-				_ = Capability.call!("maintenance-online-prepared", "{}", host!)?
-			}
-		}
 		_ = Capability.call!("maintenance-stop", "{}", host!)?
-		if operation == "activate" {
-			# Preparation sizes are not a checkpoint: bound growth after the stop.
-			_ = Capability.call!("maintenance-verify-preparation", "{}", host!)?
-		} else {
-			_ = Capability.call!("maintenance-measure", "{}", host!)?
-			_ = Capability.call!("maintenance-pod", "{}", host!)?
-		}
+		_ = Capability.call!("maintenance-measure", "{}", host!)?
+		_ = Capability.call!("maintenance-pod", "{}", host!)?
 		if operation == "rollout" {
 			return rolling!(host!)
 		}
 		if operation == "runtime-rollout" {
 			return runtime_rolling!(host!)
 		}
-		if operation != "activate" {
-			_ = Capability.call!("maintenance-operation-claim", "{}", host!)?
-		}
+		_ = Capability.call!("maintenance-operation-claim", "{}", host!)?
 		_ = match operation {
 			"inspect" => workflow!("authority-inspect", host!)?
 			"backup" => backup!(host!)?
@@ -77,23 +56,6 @@ Maintain :: [].{
 				_ = Capability.call!("maintenance-confirm", "{}", host!)?
 				workflow!("reconcile-usage", host!)?
 			}
-			"activate" => {
-				_ = backup!(host!)?
-				_ = Capability.call!("maintenance-rehearsal-copy", "{}", host!)?
-				_ = Capability.call!("maintenance-migration", Json.to_str({ step: "plan" }), host!)?
-				# Rehearse the target's post-fence maintenance admission with this
-				# request's operator; a refusal stops here with the app restored.
-				_ = Capability.call!("maintenance-admission", "{}", host!)?
-				_ = Capability.call!("maintenance-confirm", "{}", host!)?
-				# Past the fence the old image never restarts on this volume.
-				_ = Capability.call!("maintenance-fence", "{}", host!)?
-				_ = Capability.call!("maintenance-migration", Json.to_str({ step: "apply" }), host!)?
-				_ = workflow!("authority-inspect", host!)?
-				_ = workflow!("authority-activate", host!)?
-				_ = Capability.call!("maintenance-store-admission", "{}", host!)?
-				# Only now may a release or an apply roll the app to the target image.
-				Capability.call!("maintenance-mark-activated", "{}", host!)?
-			}
 			"mark-activated" => {
 				# Recovery when activate's own mark failed for a new artifact: stamp
 				# the target image only if the database already activates its artifact.
@@ -105,6 +67,70 @@ Maintain :: [].{
 			)
 		}
 		Capability.call!("maintenance-finish", "{}", host!)
+	}
+
+	# Activation prepares while the source serves and stops it only at a quiet
+	# moment: the session does not admit, and discards, the checkpoint while
+	# the online snapshot still holds runnable work or a schedule occurrence
+	# would fall before the stop, pausing before each retake and failing a
+	# backlog it can name. Work that still reaches the stopped store
+	# restores the source on its image, before the confirmation and the fence,
+	# and activation prepares again in a new session; the session bounds both.
+	activate! : Str, (Str => Try(Str, Str)) => Try(Str, Str)
+	activate! = |request, host!| {
+		var $admitted = Bool.False
+		while !$admitted {
+			_ = Capability.call!("maintenance-open", Json.to_str({ operation: "activate", request }), host!)?
+			_ = Capability.call!("maintenance-artifacts", "{}", host!)?
+			raw = Capability.call!("maintenance-begin-preparation", "{}", host!)?
+			preparation : { source_serving : Bool }
+			preparation = Json.parse(raw).map_err(|_| "invalid activation preparation observation")?
+			# Pull, schedule, size and populate the helper while the source serves.
+			# These steps inspect file sizes, never open the live SQLite stores.
+			_ = Capability.call!("maintenance-measure", "{}", host!)?
+			_ = Capability.call!("maintenance-pod", "{}", host!)?
+			_ = Capability.call!("maintenance-operation-claim", "{}", host!)?
+			if preparation.source_serving {
+				var $drained = Bool.False
+				while !$drained {
+					$drained = checkpoint!(host!)?
+				}
+				_ = Capability.call!("maintenance-online-prepared", "{}", host!)?
+			}
+			_ = Capability.call!("maintenance-stop", "{}", host!)?
+			# Preparation sizes are not a checkpoint: bound growth after the stop.
+			_ = Capability.call!("maintenance-verify-preparation", "{}", host!)?
+			# The final checkpoint, rehearsed with the target's post-fence maintenance
+			# admission and this request's operator; any other refusal stops here
+			# with the app restored.
+			$admitted = checkpoint!(host!)?
+			if !$admitted {
+				_ = Capability.call!("maintenance-restart", "{}", host!)?
+			}
+		}
+		_ = Capability.call!("maintenance-confirm", "{}", host!)?
+		# Past the fence the old image never restarts on this volume.
+		_ = Capability.call!("maintenance-fence", "{}", host!)?
+		_ = Capability.call!("maintenance-migration", Json.to_str({ step: "apply" }), host!)?
+		_ = workflow!("authority-inspect", host!)?
+		_ = workflow!("authority-activate", host!)?
+		_ = Capability.call!("maintenance-store-admission", "{}", host!)?
+		# Only now may a release or an apply roll the app to the target image.
+		_ = Capability.call!("maintenance-mark-activated", "{}", host!)?
+		Capability.call!("maintenance-finish", "{}", host!)
+	}
+
+	# A verified checkpoint rehearsed on a disposable copy: whether the target
+	# admitted it with nothing left to drain before the stop.
+	checkpoint! : (Str => Try(Str, Str)) => Try(Bool, Str)
+	checkpoint! = |host!| {
+		_ = backup!(host!)?
+		_ = Capability.call!("maintenance-rehearsal-copy", "{}", host!)?
+		_ = Capability.call!("maintenance-migration", Json.to_str({ step: "plan" }), host!)?
+		raw = Capability.call!("maintenance-admission", "{}", host!)?
+		admission : { admitted : Bool }
+		admission = Json.parse(raw).map_err(|_| "invalid activation admission observation")?
+		Ok(admission.admitted)
 	}
 
 	rolling! : (Str => Try(Str, Str)) => Try(Str, Str)

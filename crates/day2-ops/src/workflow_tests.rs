@@ -2510,7 +2510,7 @@ fn maintain_activate_runs_every_guarded_step_in_order() -> Result<()> {
                 other => other.trim_start_matches("maintenance-").to_owned(),
             };
             effects.push(step);
-            Ok(json!({"source_serving":true}))
+            Ok(json!({"source_serving":true,"admitted":true}))
         },
     )?;
     assert_eq!(
@@ -2544,6 +2544,120 @@ fn maintain_activate_runs_every_guarded_step_in_order() -> Result<()> {
             "mark-activated",
             "finish",
         ]
+    );
+    Ok(())
+}
+
+#[test]
+fn maintain_activate_retakes_unadmitted_checkpoints_and_restarts_after_a_stop() -> Result<()> {
+    // The session declines the first online checkpoint (work still runnable)
+    // and the first final one (work reached the stopped store); the recipe
+    // retakes the one and restarts for the other, then completes.
+    let mut effects = Vec::new();
+    let mut admissions = 0;
+    automation::run(
+        &automation::runner()?,
+        &["platform", "maintain", "activate", "request.json"],
+        |request| {
+            let step = match request.action.as_str() {
+                "maintenance-workflow" => format!(
+                    "workflow:{}",
+                    request.decode::<Value>()?["workflow"]
+                        .as_str()
+                        .unwrap_or_default()
+                ),
+                "maintenance-migration" => format!(
+                    "migration:{}",
+                    request.decode::<Value>()?["step"]
+                        .as_str()
+                        .unwrap_or_default()
+                ),
+                "maintenance-open" => {
+                    assert_eq!(
+                        request.decode::<Value>()?,
+                        json!({"operation": "activate", "request": "request.json"})
+                    );
+                    "open".into()
+                }
+                other => other.trim_start_matches("maintenance-").to_owned(),
+            };
+            effects.push(step);
+            if request.action == "maintenance-admission" {
+                admissions += 1;
+                return Ok(json!({"admitted": !matches!(admissions, 1 | 3)}));
+            }
+            Ok(json!({"source_serving":true}))
+        },
+    )?;
+    let checkpoint = [
+        "workflow:backup",
+        "copy-backup",
+        "rehearsal-copy",
+        "migration:plan",
+        "admission",
+    ];
+    let preparation = [
+        "open",
+        "artifacts",
+        "begin-preparation",
+        "measure",
+        "pod",
+        "operation-claim",
+    ];
+    let mut expected: Vec<&str> = Vec::new();
+    expected.extend(preparation);
+    expected.extend(checkpoint);
+    expected.extend(checkpoint);
+    expected.extend(["online-prepared", "stop", "verify-preparation"]);
+    expected.extend(checkpoint);
+    expected.push("restart");
+    expected.extend(preparation);
+    expected.extend(checkpoint);
+    expected.extend(["online-prepared", "stop", "verify-preparation"]);
+    expected.extend(checkpoint);
+    expected.extend([
+        "confirm",
+        "fence",
+        "migration:apply",
+        "workflow:authority-inspect",
+        "workflow:authority-activate",
+        "store-admission",
+        "mark-activated",
+        "finish",
+    ]);
+    assert_eq!(effects, expected);
+    Ok(())
+}
+
+#[test]
+fn maintain_activate_ends_where_the_session_refuses_a_restart() -> Result<()> {
+    let mut effects = Vec::new();
+    let result = automation::run(
+        &automation::runner()?,
+        &["platform", "maintain", "activate", "request.json"],
+        |request| {
+            effects.push(request.action.clone());
+            match request.action.as_str() {
+                // Online admitted; the stopped store never drains.
+                "maintenance-admission" => Ok(json!({
+                    "admitted": effects.iter().filter(|step| *step == "maintenance-stop").count() == 0
+                })),
+                "maintenance-restart" => {
+                    bail!("activation_restart_requires_a_drain_refusal_after_the_stop")
+                }
+                _ => Ok(json!({"source_serving":true})),
+            }
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        effects.last().map(String::as_str),
+        Some("maintenance-restart")
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|step| step == "maintenance-confirm" || step == "maintenance-fence")
     );
     Ok(())
 }
@@ -2676,7 +2790,7 @@ fn activation_preparation_refusal_never_calls_stop() -> Result<()> {
                 if request.action == refused {
                     bail!("preparation refused");
                 }
-                Ok(json!({"source_serving":true}))
+                Ok(json!({"source_serving":true,"admitted":true}))
             },
         );
         assert!(result.is_err());
@@ -2730,7 +2844,7 @@ fn maintain_stops_at_a_refused_store_admission_before_the_confirmation() -> Resu
             if request.action == "maintenance-admission" {
                 bail!("target_store_admission_refused: unsupported credential schema version");
             }
-            Ok(json!({"source_serving":true}))
+            Ok(json!({"source_serving":true,"admitted":true}))
         },
     );
     assert!(
@@ -2767,7 +2881,7 @@ fn maintain_stops_at_a_refused_confirmation_before_the_fence() -> Result<()> {
             if request.action == "maintenance-confirm" {
                 bail!("not confirmed; nothing was changed");
             }
-            Ok(json!({"source_serving":true}))
+            Ok(json!({"source_serving":true,"admitted":true}))
         },
     );
     assert!(result.unwrap_err().to_string().contains("not confirmed"));
