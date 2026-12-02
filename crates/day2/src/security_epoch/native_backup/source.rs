@@ -310,8 +310,11 @@ impl PendingArchiveTransferState {
             );
             requester.receive_issuer_challenge_fixed(
                 stage,
-                self.pending.as_ref().ok_or_else(|| anyhow::anyhow!("backup_pending_missing"))?,
-                self.envelope.ok_or_else(|| anyhow::anyhow!("backup_pending_envelope_missing"))?,
+                self.pending
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("backup_pending_missing"))?,
+                self.envelope
+                    .ok_or_else(|| anyhow::anyhow!("backup_pending_envelope_missing"))?,
             )
         }));
         if !matches!(&requested, Ok(Ok(()))) {

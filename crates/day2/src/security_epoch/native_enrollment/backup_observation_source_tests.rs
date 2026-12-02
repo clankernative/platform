@@ -783,8 +783,14 @@ fn closed_admission_contract(source: &str) -> bool {
                 ("capture_attempted", "bool"),
                 ("issuer_receive", "net::PidfdReceiveAttempt"),
                 ("issuer_packet", "Option<net::ReceivedPidfdTransferPacket>"),
-                ("issuer_wire", "[u8; super::super::protocol::backup_handoff::MAX_DATA_BYTES]"),
-                ("issuer_challenge", "Option<super::super::protocol::backup_handoff::SignedIssuerControllerChallengeData>"),
+                (
+                    "issuer_wire",
+                    "[u8; super::super::protocol::backup_handoff::MAX_DATA_BYTES]",
+                ),
+                (
+                    "issuer_challenge",
+                    "Option<super::super::protocol::backup_handoff::SignedIssuerControllerChallengeData>",
+                ),
                 ("issuer_receive_attempted", "bool"),
                 ("issuer_challenge_checked", "bool"),
                 ("ack_attempted", "bool"),
@@ -922,11 +928,26 @@ fn actual_request_admission_has_an_uninhabited_create_gate_and_same_whole_observ
         ("page_attempted: false", "page_attempted: true"),
         ("capture_completed: false", "capture_completed: true"),
         ("capture_attempted: false", "capture_attempted: true"),
-        ("issuer_receive: net::PidfdReceiveAttempt::new()", "issuer_receive: fabricated_receiver()"),
-        ("issuer_packet: None", "issuer_packet: Some(fabricated_packet())"),
-        ("issuer_challenge: None", "issuer_challenge: Some(fabricated_challenge())"),
-        ("issuer_receive_attempted: false", "issuer_receive_attempted: true"),
-        ("issuer_challenge_checked: false", "issuer_challenge_checked: true"),
+        (
+            "issuer_receive: net::PidfdReceiveAttempt::new()",
+            "issuer_receive: fabricated_receiver()",
+        ),
+        (
+            "issuer_packet: None",
+            "issuer_packet: Some(fabricated_packet())",
+        ),
+        (
+            "issuer_challenge: None",
+            "issuer_challenge: Some(fabricated_challenge())",
+        ),
+        (
+            "issuer_receive_attempted: false",
+            "issuer_receive_attempted: true",
+        ),
+        (
+            "issuer_challenge_checked: false",
+            "issuer_challenge_checked: true",
+        ),
         ("ack_attempted: false", "ack_attempted: true"),
         ("ack: None", "ack: fabricated_ack()"),
     ] {
@@ -7843,9 +7864,12 @@ fn four_old_budget_time_domination_is_strict_sticky_and_twice_replayable() {
     assert!(earliest_cut.into_iter().all(|seen| seen));
 }
 
-
 fn fixed_issuer_challenge_receive_contract(source: &str) -> bool {
-    let receive = outer_selected_method(source, "AdmittedScheduledBackupRequest", "receive_issuer_challenge_fixed");
+    let receive = outer_selected_method(
+        source,
+        "AdmittedScheduledBackupRequest",
+        "receive_issuer_challenge_fixed",
+    );
     let code = canonical(receive.block.to_token_stream()).to_string();
     let fragments = [
         "std::mem::replace(&mut self.issuer_receive_attempted,true)",
@@ -7874,44 +7898,90 @@ fn fixed_issuer_challenge_receive_contract(source: &str) -> bool {
         "let result=finish_checked(requested,posts);",
         "if result.is_ok(){self.issuer_challenge_checked=true;}",
     ];
-    let mut suffix=code.as_str();
+    let mut suffix = code.as_str();
     for expected in fragments {
-        let expected=fragment(expected);
-        let Some(at)=suffix.find(&expected) else{return false;};
-        suffix=&suffix[at+expected.len()..];
+        let expected = fragment(expected);
+        let Some(at) = suffix.find(&expected) else {
+            return false;
+        };
+        suffix = &suffix[at + expected.len()..];
     }
-    code.matches(&fragment("self.check(stage,original)")).count()==4
-        && code.matches(&fragment("self.check_issuer_challenge_actor(original)")).count()==2
-        && !["IssuerReceipt::receive", "NativeAcquisition::begin", "Channel::", "recv_pidfd_packet", "loop", "while"]
-            .iter().any(|word|code.contains(&fragment(word)))
+    code.matches(&fragment("self.check(stage,original)"))
+        .count()
+        == 4
+        && code
+            .matches(&fragment("self.check_issuer_challenge_actor(original)"))
+            .count()
+            == 2
+        && ![
+            "IssuerReceipt::receive",
+            "NativeAcquisition::begin",
+            "Channel::",
+            "recv_pidfd_packet",
+            "loop",
+            "while",
+        ]
+        .iter()
+        .any(|word| code.contains(&fragment(word)))
 }
 
 #[test]
 fn actual_issuer_challenge_receive_roots_whole_packet_before_checks_and_never_renews_or_repairs() {
-    let source=include_str!("channel/scheduled_backup.rs");
+    let source = include_str!("channel/scheduled_backup.rs");
     assert!(fixed_issuer_challenge_receive_contract(source));
-    for (from,to) in [
-        ("std::mem::replace(&mut self.issuer_receive_attempted,true)","false"),
-        ("self.issuer_packet=self.issuer_receive.take_validated_data();","let unrelated=self.issuer_receive.take_validated_data();"),
-        ("self.issuer_challenge=Some(super::super::protocol::backup_handoff::decode_issuer_controller_challenge_data(&self.issuer_wire[..bytes],)?,);","let unrelated=Some(super::super::protocol::backup_handoff::decode_issuer_controller_challenge_data(&self.issuer_wire[..bytes],)?,);"),
-        ("controller_process:super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?","controller_process:foreign"),
-        ("intent:day2_capabilities::Digest::new(&self.observation.submit.intent)","intent:foreign"),
-        ("pending:pending.digest_data()?","pending:foreign"),
-        (".verify_for_controller_data(&identity.policy,&identity.certificate,&local)?;",".unrelated(&identity.policy,&identity.certificate,&local)?;"),
-        ("let actor_post=","let unrelated="),
-        ("let requester_post=","let unrelated="),
-        ("let native_post=","let unrelated="),
-        ("self.issuer_receive.refuse();","unrelated();"),
-        ("if result.is_ok(){self.issuer_challenge_checked=true;}","self.issuer_challenge_checked=true;"),
+    for (from, to) in [
+        (
+            "std::mem::replace(&mut self.issuer_receive_attempted,true)",
+            "false",
+        ),
+        (
+            "self.issuer_packet=self.issuer_receive.take_validated_data();",
+            "let unrelated=self.issuer_receive.take_validated_data();",
+        ),
+        (
+            "self.issuer_challenge=Some(super::super::protocol::backup_handoff::decode_issuer_controller_challenge_data(&self.issuer_wire[..bytes],)?,);",
+            "let unrelated=Some(super::super::protocol::backup_handoff::decode_issuer_controller_challenge_data(&self.issuer_wire[..bytes],)?,);",
+        ),
+        (
+            "controller_process:super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?",
+            "controller_process:foreign",
+        ),
+        (
+            "intent:day2_capabilities::Digest::new(&self.observation.submit.intent)",
+            "intent:foreign",
+        ),
+        ("pending:pending.digest_data()?", "pending:foreign"),
+        (
+            ".verify_for_controller_data(&identity.policy,&identity.certificate,&local)?;",
+            ".unrelated(&identity.policy,&identity.certificate,&local)?;",
+        ),
+        ("let actor_post=", "let unrelated="),
+        ("let requester_post=", "let unrelated="),
+        ("let native_post=", "let unrelated="),
+        ("self.issuer_receive.refuse();", "unrelated();"),
+        (
+            "if result.is_ok(){self.issuer_challenge_checked=true;}",
+            "self.issuer_challenge_checked=true;",
+        ),
     ] {
-        let changed=outer_mutate_method(source,"AdmittedScheduledBackupRequest","receive_issuer_challenge_fixed",from,to);
-        assert!(!fixed_issuer_challenge_receive_contract(&changed),"{from}");
+        let changed = outer_mutate_method(
+            source,
+            "AdmittedScheduledBackupRequest",
+            "receive_issuer_challenge_fixed",
+            from,
+            to,
+        );
+        assert!(!fixed_issuer_challenge_receive_contract(&changed), "{from}");
     }
 }
 
 fn both_old_challenge_actor_anchors_contract(source: &str) -> bool {
-    let method=outer_selected_method(source,"AdmittedScheduledBackupRequest","check_issuer_challenge_actor");
-    let code=canonical(method.block.to_token_stream()).to_string();
+    let method = outer_selected_method(
+        source,
+        "AdmittedScheduledBackupRequest",
+        "check_issuer_challenge_actor",
+    );
+    let code = canonical(method.block.to_token_stream()).to_string();
     [
         "Some(whole)=self.issuer_packet.as_ref()",
         "net::ReceivedPidfdTransferPacket::NoRights(packet)",
@@ -7925,25 +7995,50 @@ fn both_old_challenge_actor_anchors_contract(source: &str) -> bool {
 }
 
 #[test]
-fn actual_received_challenge_checks_both_original_issuer_anchors_independently_without_consuming_actor() {
-    let source=include_str!("channel/scheduled_backup.rs");
+fn actual_received_challenge_checks_both_original_issuer_anchors_independently_without_consuming_actor()
+ {
+    let source = include_str!("channel/scheduled_backup.rs");
     assert!(both_old_challenge_actor_anchors_contract(source));
-    for (from,to) in [
-        ("self.observation.nonce_peer.check_retained_packet","self.observation.nonce_peer.unrelated"),
-        ("self.observation.grant_peer.check_retained_packet","self.observation.grant_peer.unrelated"),
-        ("let identity=&self.observation.identity;","let identity=foreign;"),
-        ("settle_scheduled_backup_posts([nonce,grant])","settle_scheduled_backup_posts([nonce])"),
+    for (from, to) in [
+        (
+            "self.observation.nonce_peer.check_retained_packet",
+            "self.observation.nonce_peer.unrelated",
+        ),
+        (
+            "self.observation.grant_peer.check_retained_packet",
+            "self.observation.grant_peer.unrelated",
+        ),
+        (
+            "let identity=&self.observation.identity;",
+            "let identity=foreign;",
+        ),
+        (
+            "settle_scheduled_backup_posts([nonce,grant])",
+            "settle_scheduled_backup_posts([nonce])",
+        ),
     ] {
-        let changed=outer_mutate_method(source,"AdmittedScheduledBackupRequest","check_issuer_challenge_actor",from,to);
-        assert!(!both_old_challenge_actor_anchors_contract(&changed),"{from}");
+        let changed = outer_mutate_method(
+            source,
+            "AdmittedScheduledBackupRequest",
+            "check_issuer_challenge_actor",
+            from,
+            to,
+        );
+        assert!(
+            !both_old_challenge_actor_anchors_contract(&changed),
+            "{from}"
+        );
     }
 }
 
-
 fn closed_source_challenge_entry_contract(source: &str) -> bool {
-    let method=outer_selected_method(source,"CapturedNativeBackupArchive < '_ , '_ , '_ , '_ , '_ , '_ , '_ >","handoff_fixed");
-    let code=canonical(method.block.to_token_stream()).to_string();
-    let sequence=[
+    let method = outer_selected_method(
+        source,
+        "CapturedNativeBackupArchive < '_ , '_ , '_ , '_ , '_ , '_ , '_ >",
+        "handoff_fixed",
+    );
+    let code = canonical(method.block.to_token_stream()).to_string();
+    let sequence = [
         "source.loan.send_page_fixed(self.transfer)?;",
         "self.check_source()?;",
         "let source=&mut *self.source;",
@@ -7954,27 +8049,45 @@ fn closed_source_challenge_entry_contract(source: &str) -> bool {
         "let descriptor=catch_unwind",
         "let posts=settle_scheduled_backup_posts([source,descriptor]);",
     ];
-    let mut suffix=code.as_str();
+    let mut suffix = code.as_str();
     for part in sequence {
-        let expected=fragment(part);
-        let Some(at)=suffix.find(&expected) else{return false;};
-        suffix=&suffix[at+expected.len()..];
+        let expected = fragment(part);
+        let Some(at) = suffix.find(&expected) else {
+            return false;
+        };
+        suffix = &suffix[at + expected.len()..];
     }
-    code.matches("receive_issuer_challenge_fixed").count()==1
+    code.matches("receive_issuer_challenge_fixed").count() == 1
 }
 
 #[test]
-fn actual_source_closes_and_posts_page_before_challenge_and_never_turns_comparison_into_recipient() {
-    let source=include_str!("../native_backup/source.rs");
+fn actual_source_closes_and_posts_page_before_challenge_and_never_turns_comparison_into_recipient()
+{
+    let source = include_str!("../native_backup/source.rs");
     assert!(closed_source_challenge_entry_contract(source));
-    for (from,to) in [
-        ("source.loan.send_page_fixed(self.transfer)?;","unrelated();"),
-        ("source.loan.receive_issuer_challenge_fixed(self.transfer)?;","unrelated();"),
-        ("self.source.loan.capture_ack_attempt_fixed(self.transfer)","unrelated()"),
-        ("let source=catch_unwind","let unrelated=catch_unwind"),
-        ("let descriptor=catch_unwind","let unrelated=catch_unwind"),
+    for (from, to) in [
+        (
+            "source.loan.send_page_fixed(self.transfer)?;",
+            "unrelated();",
+        ),
+        (
+            "source.loan.receive_issuer_challenge_fixed(self.transfer)?;",
+            "unrelated();",
+        ),
+        (
+            "self.source.loan.capture_ack_attempt_fixed(self.transfer)",
+            "unrelated()",
+        ),
+        ("let source=catch_unwind", "let unrelated=catch_unwind"),
+        ("let descriptor=catch_unwind", "let unrelated=catch_unwind"),
     ] {
-        let changed=outer_mutate_method(source,"CapturedNativeBackupArchive < '_ , '_ , '_ , '_ , '_ , '_ , '_ >","handoff_fixed",from,to);
-        assert!(!closed_source_challenge_entry_contract(&changed),"{from}");
+        let changed = outer_mutate_method(
+            source,
+            "CapturedNativeBackupArchive < '_ , '_ , '_ , '_ , '_ , '_ , '_ >",
+            "handoff_fixed",
+            from,
+            to,
+        );
+        assert!(!closed_source_challenge_entry_contract(&changed), "{from}");
     }
 }
