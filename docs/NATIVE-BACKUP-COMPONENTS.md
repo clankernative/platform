@@ -7,6 +7,14 @@ live supplier is installed. The scheduled requester policy was adopted on
 November 22, 2026; adoption alone does not supply its native owners. Ordinary
 native-backup refusal and schedule suspension remain in place.
 
+The RAM copier exclusively borrows the real read-only SQLite transaction, pins
+its main snapshot, and copies at most sixteen pages per explicit step. The borrow
+prevents ROLLBACK/BEGIN substitution through that transaction. Size/progress,
+attached-database and unsupported runtime-generation checks remain strict.
+Busy/Locked, abandonment, unwind and misuse permanently refuse the target.
+
+## Scheduled success DATA
+
 The scheduled success record is one closed format-1 JSON line, at most 2,048
 bytes including its newline. It contains fixed kind/phase tags, semantic
 manifest/app/scope commitments, historical artifact/database digests,
@@ -40,12 +48,6 @@ tail only returns the already prepared DATA. An invalid record after an upload
 withholds success and never retries or asserts the remote write was absent.
 Child/library stderr and the final parent error line are separate work; this
 success codec does not qualify the complete log or a genuine native backup.
-
-The RAM copier exclusively borrows the real read-only SQLite transaction, pins
-its main snapshot, and copies at most sixteen pages per explicit step. The borrow
-prevents ROLLBACK/BEGIN substitution through that transaction. Size/progress,
-attached-database and unsupported runtime-generation checks remain strict.
-Busy/Locked, abandonment, unwind and misuse permanently refuse the target.
 
 ## Standalone WAL conversion
 
