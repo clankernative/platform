@@ -1697,7 +1697,13 @@ fn direct_courier_request_is_one_closed_map_and_binds_exact_frozen_wire_bytes() 
     assert!(decode_courier_request_data(&bytes)? == request);
     let commitment = courier_request_commitment_data(&bytes)?;
     assert!(bytes.len() < MAX_DATA_BYTES);
-    for field in ["kind", "intent", "pending", "receiver_challenge", "original"] {
+    for field in [
+        "kind",
+        "intent",
+        "pending",
+        "receiver_challenge",
+        "original",
+    ] {
         let mut changed = serde_json::to_value(&request)?;
         changed.as_object_mut().unwrap().remove(field);
         assert!(decode_courier_request_data(&serde_json::to_vec(&changed)?).is_err());
@@ -2057,39 +2063,70 @@ fn live_controller_commitment_uses_the_existing_domain_actual_key_and_whole_inca
     Ok(())
 }
 
-fn courier_original()->CourierOriginalData {CourierOriginalData {origin_ns:1_000_000,sample_ns:1_000_001,deadline_ns:5_001_000_000}}
+fn courier_original() -> CourierOriginalData {
+    CourierOriginalData {
+        origin_ns: 1_000_000,
+        sample_ns: 1_000_001,
+        deadline_ns: 5_001_000_000,
+    }
+}
 
 #[test]
 fn courier_original_is_a_strict_bounded_map_not_a_native_clock() -> Result<()> {
-    let data=courier_original();
-    let valid=serde_json::to_value(&data)?;
-    assert!(crate::json::decode::<CourierOriginalData>(&serde_json::to_vec(&valid)?)?==data);
-    for wrong in [json!([1,2,3]),json!(null),json!(1),json!("interval"),json!({}),
+    let data = courier_original();
+    let valid = serde_json::to_value(&data)?;
+    assert!(crate::json::decode::<CourierOriginalData>(&serde_json::to_vec(&valid)?)? == data);
+    for wrong in [
+        json!([1, 2, 3]),
+        json!(null),
+        json!(1),
+        json!("interval"),
+        json!({}),
         json!({"origin_ns":1,"sample_ns":1,"deadline_ns":1}),
         json!({"origin_ns":0,"sample_ns":0,"deadline_ns":0}),
         json!({"origin_ns":2,"sample_ns":1,"deadline_ns":3}),
         json!({"origin_ns":1,"sample_ns":3,"deadline_ns":2}),
-        json!({"origin_ns":1,"sample_ns":2,"deadline_ns":5_000_000_002u64})] {
+        json!({"origin_ns":1,"sample_ns":2,"deadline_ns":5_000_000_002u64}),
+    ] {
         assert!(crate::json::decode::<CourierOriginalData>(&serde_json::to_vec(&wrong)?).is_err());
     }
-    for field in ["origin_ns","sample_ns","deadline_ns"] {
-        let mut missing=valid.clone();missing.as_object_mut().unwrap().remove(field);
-        assert!(crate::json::decode::<CourierOriginalData>(&serde_json::to_vec(&missing)?).is_err());
-        for wrong in [json!(-1),json!(1.5),json!("1"),json!(null),json!([]),json!({})] {
-            let mut changed=valid.clone();changed[field]=wrong;
-            assert!(crate::json::decode::<CourierOriginalData>(&serde_json::to_vec(&changed)?).is_err());
+    for field in ["origin_ns", "sample_ns", "deadline_ns"] {
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(
+            crate::json::decode::<CourierOriginalData>(&serde_json::to_vec(&missing)?).is_err()
+        );
+        for wrong in [
+            json!(-1),
+            json!(1.5),
+            json!("1"),
+            json!(null),
+            json!([]),
+            json!({}),
+        ] {
+            let mut changed = valid.clone();
+            changed[field] = wrong;
+            assert!(
+                crate::json::decode::<CourierOriginalData>(&serde_json::to_vec(&changed)?).is_err()
+            );
         }
-        let wire=serde_json::to_string(&data)?;
-        let duplicate=wire.replacen("{",&format!("{{{field:?}:{},",valid[field]),1);
+        let wire = serde_json::to_string(&data)?;
+        let duplicate = wire.replacen("{", &format!("{{{field:?}:{},", valid[field]), 1);
         assert!(crate::json::decode::<CourierOriginalData>(duplicate.as_bytes()).is_err());
     }
-    for bytes in [b"{\"origin_ns\":1,\"sample_ns\":2,\"deadline_ns\":18446744073709551616}".as_slice(),
-        b"{\"origin_ns\":1,\"sample_ns\":2,\"deadline_ns\":3,\"unknown\":0}"] {
+    for bytes in [
+        b"{\"origin_ns\":1,\"sample_ns\":2,\"deadline_ns\":18446744073709551616}".as_slice(),
+        b"{\"origin_ns\":1,\"sample_ns\":2,\"deadline_ns\":3,\"unknown\":0}",
+    ] {
         assert!(crate::json::decode::<CourierOriginalData>(bytes).is_err());
     }
-    let edge=CourierOriginalData {origin_ns:u64::MAX-5_000_000_000,sample_ns:u64::MAX-1,deadline_ns:u64::MAX};
+    let edge = CourierOriginalData {
+        origin_ns: u64::MAX - 5_000_000_000,
+        sample_ns: u64::MAX - 1,
+        deadline_ns: u64::MAX,
+    };
     edge.validate_data()?;
-    assert!(crate::json::decode::<CourierOriginalData>(&serde_json::to_vec(&edge)?)?==edge);
+    assert!(crate::json::decode::<CourierOriginalData>(&serde_json::to_vec(&edge)?)? == edge);
     Ok(())
 }
 
@@ -2097,13 +2134,23 @@ fn courier_original_is_a_strict_bounded_map_not_a_native_clock() -> Result<()> {
 fn courier_original_shape_matches_an_independent_generated_interval_oracle() {
     // DATA shape only: no native clock, peer meet or refusal state is modeled.
     for replay in 0..2 {
-        for origin in [0,1,10,u64::MAX-5_000_000_000,u64::MAX-1,u64::MAX] {
-            for sample in [0,1,10,u64::MAX-1,u64::MAX] {
-                for deadline in [0,1,10,5_000_000_000,5_000_000_001,u64::MAX] {
-                    let expected=origin<=sample && sample<deadline && deadline>origin
-                        && u128::from(deadline)-u128::from(origin)<=5_000_000_000;
-                    let actual=CourierOriginalData {origin_ns:origin,sample_ns:sample,deadline_ns:deadline};
-                    assert_eq!(actual.validate_data().is_ok(),expected,"DATA replay {replay}");
+        for origin in [0, 1, 10, u64::MAX - 5_000_000_000, u64::MAX - 1, u64::MAX] {
+            for sample in [0, 1, 10, u64::MAX - 1, u64::MAX] {
+                for deadline in [0, 1, 10, 5_000_000_000, 5_000_000_001, u64::MAX] {
+                    let expected = origin <= sample
+                        && sample < deadline
+                        && deadline > origin
+                        && u128::from(deadline) - u128::from(origin) <= 5_000_000_000;
+                    let actual = CourierOriginalData {
+                        origin_ns: origin,
+                        sample_ns: sample,
+                        deadline_ns: deadline,
+                    };
+                    assert_eq!(
+                        actual.validate_data().is_ok(),
+                        expected,
+                        "DATA replay {replay}"
+                    );
                 }
             }
         }
@@ -2112,17 +2159,28 @@ fn courier_original_shape_matches_an_independent_generated_interval_oracle() {
 
 #[test]
 fn courier_request_keeps_its_existing_raw_bound_and_requires_the_original_interval() -> Result<()> {
-    let request=CourierRequestData {intent:Digest::new(b"interval intent DATA"),pending:Digest::new(b"interval pending DATA"),
-        receiver_challenge:Digest::new(b"interval challenge DATA"),original:courier_original()};
-    let wire=request.encode_data()?;
-    let mut exact=wire.clone();exact.resize(MAX_DATA_BYTES,b' ');
-    assert!(decode_courier_request_data(&exact)?==request);
-    exact.push(b' ');assert!(decode_courier_request_data(&exact).is_err());
-    let mut old=serde_json::to_value(&request)?;old.as_object_mut().unwrap().remove("original");
+    let request = CourierRequestData {
+        intent: Digest::new(b"interval intent DATA"),
+        pending: Digest::new(b"interval pending DATA"),
+        receiver_challenge: Digest::new(b"interval challenge DATA"),
+        original: courier_original(),
+    };
+    let wire = request.encode_data()?;
+    let mut exact = wire.clone();
+    exact.resize(MAX_DATA_BYTES, b' ');
+    assert!(decode_courier_request_data(&exact)? == request);
+    exact.push(b' ');
+    assert!(decode_courier_request_data(&exact).is_err());
+    let mut old = serde_json::to_value(&request)?;
+    old.as_object_mut().unwrap().remove("original");
     assert!(decode_courier_request_data(&serde_json::to_vec(&old)?).is_err());
-    let mut changed=request.clone();changed.original.sample_ns+=1;
-    assert_ne!(courier_request_commitment_data(&wire)?,courier_request_commitment_data(&changed.encode_data()?)?);
-    changed.original.deadline_ns=changed.original.sample_ns;
+    let mut changed = request.clone();
+    changed.original.sample_ns += 1;
+    assert_ne!(
+        courier_request_commitment_data(&wire)?,
+        courier_request_commitment_data(&changed.encode_data()?)?
+    );
+    changed.original.deadline_ns = changed.original.sample_ns;
     assert!(changed.encode_data().is_err());
     Ok(())
 }
