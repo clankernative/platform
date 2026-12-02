@@ -3400,6 +3400,61 @@ mod retained_narrow_tests {
         original.sample().unwrap();
     }
 
+    #[test]
+    fn actual_shorter_child_expiry_refuses_unchanged_parent_deadline_permanently() {
+        // Clock primitives only, never a native process/role or Ready owner.
+        let mut original = parent(b"courier-negative-child");
+        let mut pending = PendingNativeNarrow::empty();
+        let mut child = original.narrow_retained(5, Duration::from_secs(103), &mut pending).unwrap();
+        assert_eq!(original.deadline, Duration::from_secs(105));
+        assert_eq!(child.deadline, Duration::from_secs(103));
+        assert!(Rc::ptr_eq(&original.observation, &child.observation));
+        fixture_observe_at(&mut child, Duration::from_secs(103));
+        assert!(child.remaining().is_err());
+        // The stored parent ceiling is NOT rewritten by narrow. It refuses
+        // through the same retained lineage before its own five seconds pass.
+        assert_eq!(original.deadline, Duration::from_secs(105));
+        fixture_observe_at(&mut original, Duration::from_secs(104));
+        assert!(original.remaining().is_err());
+        for time in [102, 101] {
+            fixture_observe_at(&mut child, Duration::from_secs(time));
+            fixture_observe_at(&mut original, Duration::from_secs(time));
+            assert!(child.remaining().is_err());
+            assert!(original.remaining().is_err());
+        }
+    }
+
+    #[test]
+    fn actual_failed_child_sample_stays_in_pending_through_refused_parent_posts() {
+        // A deterministic clock-only cut AFTER construction and BEFORE take.
+        // This exercises a real child sample failure without a new getter,
+        // injected production callback or fabricated enrolled/native owner.
+        let mut original = parent(b"courier-pending-sample-failure");
+        let mut pending = PendingNativeNarrow::empty();
+        let mut acquired = None;
+        let result = (|| -> Result<()> {
+            let _failure = pending.enter(&mut original, None)?;
+            original.construct_pending_narrow(3, Duration::from_secs(103), &mut pending, None)?;
+            let child = pending.child.as_mut().expect("installed clock-only child");
+            acquired = Some(std::ptr::from_ref(child));
+            let deadline = child.deadline;
+            fixture_observe_at(child, deadline);
+            child.sample()?;
+            Ok(())
+        })();
+        assert!(result.is_err());
+        assert!(pending.state.get() == NativeNarrowState::Refused);
+        assert!(acquired.is_some());
+        for _ in 0..4 {
+            assert_eq!(pending.child.as_ref().map(std::ptr::from_ref), acquired);
+            assert!(original.remaining().is_err());
+        }
+        assert!(pending.take_sampled().is_err());
+        assert_eq!(pending.child.as_ref().map(std::ptr::from_ref), acquired);
+        assert!(pending.enter(&mut original, None).is_err());
+        assert_eq!(pending.child.as_ref().map(std::ptr::from_ref), acquired);
+    }
+
     #[derive(Debug)]
     struct Primary;
     impl std::fmt::Display for Primary {

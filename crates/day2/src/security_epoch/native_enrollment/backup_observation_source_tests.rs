@@ -6771,8 +6771,9 @@ fn issuer_custody_contract(methods: &std::collections::BTreeMap<&str, String>) -
         "let capture = std::panic::catch_unwind", "self.post_capture().map(|_| ())",
         "let greeting_sender = std::panic::catch_unwind", "self.courier.post_greeting_sender(&mut self.original)",
         "let capture_sender = std::panic::catch_unwind", "self.courier.post_capture_sender(&mut self.original)",
+        "let unsigned_original = std::panic::catch_unwind", "self.courier.post_unsigned_original",
         "let final_original = std::panic::catch_unwind", "remaining().map(|_| ())",
-        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process,namespace,peer,anchors,saved,self_root,original,resource,greeting,capture,greeting_sender,capture_sender,final_original])",
+        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process,namespace,peer,anchors,saved,self_root,original,resource,greeting,capture,greeting_sender,capture_sender,unsigned_original,final_original])",
     ])
     && methods["post_resource"].contains(&fragment("return channel.post_issuer_resource();"))
     && ordered("serve_selected", &[
@@ -10149,6 +10150,7 @@ fn issuer_courier_closed_contract(root: &str, source: &str) -> bool {
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
             .observe_before_source_borrowed(packet, &issuer.policy, original, costs)?;
+        self.prepare_unsigned_fixed(issuer, native, original)?;
         anyhow::bail!("native_backup_issuer_ready_unavailable")
     });
     let output: syn::ReturnType = syn::parse_quote!(-> Result<std::convert::Infallible>);
@@ -10492,7 +10494,7 @@ fn courier_self_native_contract(service: &str, root: &str, anchor: &str, process
                 "let self_root=std::panic::catch_unwind",
                 "self.native.post_courier_self_root(self.original.as_mut().context(\"native_issuer_request_not_entered\")?)",
                 "let original=std::panic::catch_unwind",
-                "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process,namespace,peer,anchors,saved,self_root,original,resource,greeting,capture,greeting_sender,capture_sender,final_original,])",
+                "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process,namespace,peer,anchors,saved,self_root,original,resource,greeting,capture,greeting_sender,capture_sender,unsigned_original,final_original,])",
             ],
         )
         && moved.contains(&fragment("!self.issuer_comparison_attempted"))
@@ -10649,7 +10651,10 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
         "post_capture",
         "post_capture_sender",
         "post_greeting",
+        "post_greeting_actual",
         "post_greeting_sender",
+        "post_unsigned_original",
+        "prepare_unsigned_fixed",
         "refuse",
         "serve_closed",
     ];
@@ -10670,6 +10675,13 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
             greeting: None,
             greeting_pidfs: None,
             greeting_sender: None,
+            preparation_attempted: false,
+            preparation_parent: None,
+            preparation_narrow: PendingNativeNarrow::empty(),
+            preparation_child: None,
+            preparation_child_guard: None,
+            preparation_nonce: None,
+            preparation_data: None,
             capture_attempted: false,
             capture_receive: net::PidfdReceiveAttempt::new(),
             capture_packet: None,
@@ -10692,6 +10704,7 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
                 && self.greeting_sender.is_none()
                 && self.capture_sender.is_none()
                 && !self.greeting_attempted
+                && !self.preparation_attempted
                 && !self.capture_attempted,
             "native_issuer_courier_socket_occupied"
         );
@@ -10727,6 +10740,9 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
         let original = original
             .as_mut()
             .context("native_issuer_request_not_entered")?;
+        self.post_greeting_actual(original)
+    });
+    let greeting_actual: syn::Block = syn::parse_quote!({
         let packet = match self.greeting_packet.as_ref() {
             Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
             _ => anyhow::bail!("native_issuer_courier_packet_unvalidated"),
@@ -10747,6 +10763,10 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
     let refuse: syn::Block = syn::parse_quote!({
         self.greeting_receive.refuse();
         self.capture_receive.refuse();
+        self.preparation_narrow.refuse();
+        if let Some(parent) = &self.preparation_parent { parent.refuse(); }
+        if let Some(child) = &mut self.preparation_child { child.refuse(); }
+        if let Some(guard) = &self.preparation_child_guard { guard.refuse(); }
         if let Some(sender) = &mut self.greeting_sender {
             sender.refuse();
         }
@@ -10756,6 +10776,7 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
     });
     for (name, expected) in [
         ("post_greeting", greeting),
+        ("post_greeting_actual", greeting_actual),
         ("post_capture", capture_post),
         ("refuse", refuse),
     ] {
@@ -10813,14 +10834,19 @@ fn actual_issuer_courier_holder_keeps_closed_resources_and_all_independent_posts
             "",
         ),
         (
-            "post_greeting",
+            "post_greeting_actual",
             "let actual=pidfs_data(packet.process.as_fd(),original)?;",
             "let actual=unrelated()?;",
         ),
         (
-            "post_greeting",
+            "post_greeting_actual",
             "Some(&actual)==self.greeting_pidfs.as_ref()",
             "true",
+        ),
+        (
+            "post_greeting",
+            "self.post_greeting_actual(original)",
+            "Ok(())",
         ),
         (
             "post_capture",
@@ -10866,4 +10892,153 @@ fn actual_issuer_courier_holder_keeps_closed_resources_and_all_independent_posts
         "{service}\nimpl CourierAttempt {{ fn socket(&self)->&Rc<File> {{ self.socket.as_ref().unwrap() }} }}"
     );
     assert!(!courier_holder_contract(root, &getter));
+}
+
+fn courier_unsigned_bound_contract(service: &str, root: &str) -> bool {
+    let prepare = outer_selected_method(service, "CourierAttempt", "prepare_unsigned_fixed");
+    let signature: syn::Signature = syn::parse_quote!(
+        fn prepare_unsigned_fixed(&mut self, issuer: &mut IssuerOwner,
+            native: &mut IssuerConnectionAttempt, original: &mut NativeAcquisition) -> Result<()>
+    );
+    if !matches!(prepare.vis, syn::Visibility::Inherited)
+        || canonical(prepare.sig.to_token_stream()).to_string()
+            != canonical(signature.to_token_stream()).to_string()
+    {
+        return false;
+    }
+    let body = canonical(prepare.block.to_token_stream()).to_string();
+    let post = canonical(outer_selected_method(service, "CourierAttempt", "post_unsigned_original")
+        .block.to_token_stream()).to_string();
+    let posts = canonical(outer_selected_method(root, "IssuerRequestRoot < 'issuer >", "posts")
+        .block.to_token_stream()).to_string();
+    let ordered = |source: &str, required: &[&str]| {
+        let mut tail = source;
+        for required in required {
+            let required = fragment(required);
+            let Some(at) = tail.find(&required) else { return false; };
+            tail = &tail[at + required.len()..];
+        }
+        true
+    };
+    ordered(&body, &[
+        "let requested=std::panic::catch_unwind",
+        "!std::mem::replace(&mut self.preparation_attempted,true)",
+        "self.preparation_parent.is_none()",
+        "self.preparation_child.is_none()",
+        "self.preparation_child_guard.is_none()",
+        "self.preparation_nonce.is_none()",
+        "self.preparation_data.is_none()",
+        "self.preparation_parent=Some(super::owner::BackupSubmitOriginal::capture(original)?);",
+        "native.post_process(original)?;",
+        "native.post_namespace(original)?;",
+        "native.post_courier_self_root(original)?;",
+        "self.post_greeting_actual(original)?;",
+        "self.greeting_sender.as_mut().context(\"native_issuer_courier_sender_missing\")?.post_retained(original)?;",
+        "let comparison=native.courier_comparison.as_ref().context(\"native_issuer_courier_comparison_missing\")?;",
+        "compare_courier_clock_data(&comparison.issuer,&comparison.courier)?;",
+        "let greeting=self.greeting.as_ref().context(\"native_issuer_courier_greeting_missing\")?;",
+        "let sample=original.sample()?;",
+        "std::time::Duration::from_nanos(greeting.original.sample_ns)<=sample.elapsed",
+        "self.preparation_child=Some(original.narrow_retained(5,std::time::Duration::from_nanos(greeting.original.deadline_ns),&mut self.preparation_narrow)?);",
+        "let child=self.preparation_child.as_mut().expect(\"installed actual negative child\");",
+        "self.preparation_child_guard=Some(super::owner::BackupSubmitOriginal::capture(child)?);",
+        "self.preparation_parent.as_mut().expect(\"retained actual parent guard\").check(original)?;",
+        "self.preparation_nonce=Some(protocol::nonce(\"scheduled-backup-courier-ready-challenge\")?);",
+        "original.remaining()?;",
+        "let child_sample=child.sample()?;",
+        "let (_,origin,deadline,_)=child.historical_interval_observation();",
+        "origin_ns:u64::try_from(origin.as_nanos())",
+        "sample_ns:u64::try_from(child_sample.elapsed.as_nanos())",
+        "deadline_ns:u64::try_from(deadline.as_nanos())",
+        "let packet=match self.greeting_packet.as_ref()",
+        "Some(net::ReceivedPidfdTransferPacket::NoRights(packet))=>packet",
+        "packet.bytes>0&&packet.bytes<=self.greeting_wire.len()",
+        "self.preparation_data=Some",
+        "backup_handoff::CourierReadyData",
+        "policy:issuer.policy.digest()?",
+        "issuer_generation:issuer.certificate.digest()?",
+        "courier_request:backup_handoff::courier_request_commitment_data(&self.greeting_wire[..packet.bytes])?",
+        "intent:greeting.intent.clone()",
+        "pending:greeting.pending.clone()",
+        "receiver_challenge:greeting.receiver_challenge.clone()",
+        "issuer_challenge:self.preparation_nonce.as_ref().expect(\"retained actual nonce\").clone()",
+        "issuer_self:comparison.issuer_self_root.clone()",
+        "issuer:actor(&comparison.issuer)?",
+        "job_message:comparison.courier_root.clone()",
+        "job_connection:comparison.courier_root.clone()",
+        "job:actor(&comparison.courier)?",
+        "job_original:greeting.original.clone()",
+        "issuer_original:interval",
+        "self.preparation_data.as_ref().expect(\"retained unsigned DATA\").validate_data()?;",
+        "let bound=std::panic::catch_unwind",
+        "self.post_unsigned_original(original)",
+        "self.refuse();native.refuse_exchange(None,original);",
+        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,bound])",
+    ])
+        && body.matches(&fragment("original.narrow_retained")).count() == 1
+        && body.matches(&fragment("protocol::nonce")).count() == 1
+        && !["NativeAcquisition::begin", "NativeAcquisition::fixture", "issuer.key", "SignedCourierReadyData", "FourRights", ".sign", ".send"]
+            .iter().any(|forbidden| body.contains(&fragment(forbidden)))
+        && ordered(&post, &[
+            "if !self.preparation_attempted {return Ok(());}",
+            "let parent=std::panic::catch_unwind",
+            "self.preparation_parent.as_mut().context(\"native_issuer_courier_parent_missing\")?.check(original)",
+            "let child_guard=std::panic::catch_unwind",
+            "match (&mut self.preparation_child,&mut self.preparation_child_guard)",
+            "(Some(child),Some(guard))=>guard.check(child)",
+            "(Some(child),None)",
+            "let clock=std::panic::catch_unwind",
+            "child.remaining().map(|_|())",
+            "Ok(Err(anyhow::anyhow!(\"native_issuer_courier_child_guard_missing\")))",
+            "(None,_)",
+            "self.preparation_narrow.refuse();original.refuse();",
+            "anyhow::bail!(\"native_issuer_courier_child_partial_or_missing\")",
+            "let parent_clock=std::panic::catch_unwind",
+            "original.remaining().map(|_|())",
+            "self.refuse();original.refuse();",
+            "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([parent,child_guard,parent_clock])",
+        ])
+        && ordered(&posts, &[
+            "let capture_sender=std::panic::catch_unwind",
+            "let unsigned_original=std::panic::catch_unwind",
+            "self.courier.post_unsigned_original(self.original.as_mut().context(\"native_issuer_request_not_entered\")?)",
+            "let final_original=std::panic::catch_unwind",
+            "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process,namespace,peer,anchors,saved,self_root,original,resource,greeting,capture,greeting_sender,capture_sender,unsigned_original,final_original])",
+        ])
+        && issuer_courier_closed_contract(root, service)
+        && courier_holder_contract(root, service)
+}
+
+#[test]
+fn actual_unsigned_courier_preparation_uses_only_held_native_data_and_retains_both_bounds() {
+    let service = include_str!("service.rs");
+    let root = include_str!("channel/issuer_request.rs");
+    assert!(courier_unsigned_bound_contract(service, root));
+    for (method, from, to) in [
+        ("prepare_unsigned_fixed", "!std::mem::replace(&mut self.preparation_attempted,true)", "true"),
+        ("prepare_unsigned_fixed", "capture(original)", "capture(other)"),
+        ("prepare_unsigned_fixed", "native.post_namespace(original)?;", ""),
+        ("prepare_unsigned_fixed", "self.post_greeting_actual(original)?;", ""),
+        ("prepare_unsigned_fixed", "compare_courier_clock_data(&comparison.issuer,&comparison.courier)?;", ""),
+        ("prepare_unsigned_fixed", "original.narrow_retained", "other.narrow_retained"),
+        ("prepare_unsigned_fixed", "&mut self.preparation_narrow", "&mut temporary"),
+        ("prepare_unsigned_fixed", "capture(child)", "capture(original)"),
+        ("prepare_unsigned_fixed", "\"scheduled-backup-courier-ready-challenge\"", "\"another_nonce\""),
+        ("prepare_unsigned_fixed", "child.historical_interval_observation()", "original.historical_interval_observation()"),
+        ("prepare_unsigned_fixed", "let child_sample=child.sample()?;", "let child_sample=original.sample()?;"),
+        ("prepare_unsigned_fixed", "child_sample.elapsed.as_nanos()", "sample.elapsed.as_nanos()"),
+        ("prepare_unsigned_fixed", "&self.greeting_wire[..packet.bytes]", "b\"other bytes\""),
+        ("prepare_unsigned_fixed", "job_original:greeting.original.clone()", "job_original:interval.clone()"),
+        ("prepare_unsigned_fixed", "self.post_unsigned_original(original)", "Ok(())"),
+        ("post_unsigned_original", "guard.check(child)", "Ok(())"),
+        ("post_unsigned_original", "self.preparation_narrow.refuse();", ""),
+        ("post_unsigned_original", "anyhow::bail!(\"native_issuer_courier_child_partial_or_missing\")", "return Ok(())"),
+        ("post_unsigned_original", "[parent,child_guard,parent_clock,]", "[parent,parent_clock]"),
+    ] {
+        let changed = outer_mutate_method(service, "CourierAttempt", method, from, to);
+        assert!(!courier_unsigned_bound_contract(&changed, root), "unsigned mutation escaped {method}: {from}");
+    }
+    let changed = outer_mutate_method(root, "IssuerRequestRoot < 'issuer >", "posts",
+        "self.courier.post_unsigned_original", "other.post_unsigned_original");
+    assert!(!courier_unsigned_bound_contract(service, &changed));
 }
