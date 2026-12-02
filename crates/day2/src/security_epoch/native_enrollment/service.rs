@@ -11,7 +11,7 @@ use crate::security_epoch::native_enrollment::{
 };
 use crate::security_epoch::scheduled_backup::requester;
 use anyhow::{Context, Result, ensure};
-use std::{collections::BTreeMap,os::fd::AsFd};
+use std::{collections::BTreeMap, os::fd::AsFd};
 
 struct Enrollment {
     public_key: String,
@@ -561,13 +561,25 @@ struct CourierSelfComparisonData {
 
 /// Pure comparison of bounded historical projections only. The sole native
 /// caller checks the actual owners first; success grants no clock or role.
-fn compare_courier_clock_data(issuer:&protocol::ProcessData, job:&protocol::ProcessData)->Result<()> {
-    const NAMES:[&str;6]=["cgroup","mnt","pid","time","time_for_children","user"];
-    ensure!(issuer.namespaces.keys().map(String::as_str).eq(NAMES)
-        && job.namespaces.keys().map(String::as_str).eq(NAMES),"native_issuer_courier_namespace_catalog");
-    ensure!(issuer.boot==job.boot,"native_issuer_courier_boot_changed");
-    for name in ["time","time_for_children","user"] {
-        ensure!(issuer.namespaces[name]==job.namespaces[name],"native_issuer_courier_time_namespace_changed");
+fn compare_courier_clock_data(
+    issuer: &protocol::ProcessData,
+    job: &protocol::ProcessData,
+) -> Result<()> {
+    const NAMES: [&str; 6] = ["cgroup", "mnt", "pid", "time", "time_for_children", "user"];
+    ensure!(
+        issuer.namespaces.keys().map(String::as_str).eq(NAMES)
+            && job.namespaces.keys().map(String::as_str).eq(NAMES),
+        "native_issuer_courier_namespace_catalog"
+    );
+    ensure!(
+        issuer.boot == job.boot,
+        "native_issuer_courier_boot_changed"
+    );
+    for name in ["time", "time_for_children", "user"] {
+        ensure!(
+            issuer.namespaces[name] == job.namespaces[name],
+            "native_issuer_courier_time_namespace_changed"
+        );
     }
     Ok(())
 }
@@ -635,103 +647,222 @@ impl IssuerConnectionAttempt {
     /// Fixed current-self resource only. This borrows the actual snapshot
     /// from this request's prefix, not certificate/birth or caller DATA.
     /// Neither a native clock-domain proof nor any ready/role is returned.
-    pub(super) fn capture_courier_self_root(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(super) fn capture_courier_self_root(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ensure!(!std::mem::replace(&mut self.courier_self_attempted, true)
-                && !self.refused && self.courier_self_root.is_none() && self.courier_self_data.is_none()
-                && self.courier_self_original.is_none() && !self.courier_comparison_attempted
-                && self.courier_comparison.is_none(),
-                "native_issuer_courier_self_spent");
-            self.courier_self_original=Some(super::owner::BackupSubmitOriginal::capture(original)?);
-            self.current.as_mut().context("native_issuer_snapshot_missing")?.check(original)?;
-            self.courier_self_root=Some(std::fs::File::from(rustix::process::pidfd_open(
-                rustix::process::getpid(), rustix::process::PidfdFlags::empty(),
+            ensure!(
+                !std::mem::replace(&mut self.courier_self_attempted, true)
+                    && !self.refused
+                    && self.courier_self_root.is_none()
+                    && self.courier_self_data.is_none()
+                    && self.courier_self_original.is_none()
+                    && !self.courier_comparison_attempted
+                    && self.courier_comparison.is_none(),
+                "native_issuer_courier_self_spent"
+            );
+            self.courier_self_original =
+                Some(super::owner::BackupSubmitOriginal::capture(original)?);
+            self.current
+                .as_mut()
+                .context("native_issuer_snapshot_missing")?
+                .check(original)?;
+            self.courier_self_root = Some(std::fs::File::from(rustix::process::pidfd_open(
+                rustix::process::getpid(),
+                rustix::process::PidfdFlags::empty(),
             )?));
-            self.courier_self_data=Some(super::process::pidfs_data(
-                self.courier_self_root.as_ref().expect("installed actual issuer self root").as_fd(),original,
+            self.courier_self_data = Some(super::process::pidfs_data(
+                self.courier_self_root
+                    .as_ref()
+                    .expect("installed actual issuer self root")
+                    .as_fd(),
+                original,
             )?);
-            self.current.as_mut().expect("same actual request snapshot").check(original)?;
-            original.remaining().map(|_|())
+            self.current
+                .as_mut()
+                .expect("same actual request snapshot")
+                .check(original)?;
+            original.remaining().map(|_| ())
         }));
-        let resource=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_courier_self_root(original)));
-        let original_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||original.remaining().map(|_|())));
-        if !matches!(&requested,Ok(Ok(()))) || !matches!(&resource,Ok(Ok(()))) || !matches!(&original_post,Ok(Ok(()))) {
-            self.refused=true; original.refuse();
+        let resource = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_courier_self_root(original)
+        }));
+        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            original.remaining().map(|_| ())
+        }));
+        if !matches!(&requested, Ok(Ok(())))
+            || !matches!(&resource, Ok(Ok(())))
+            || !matches!(&original_post, Ok(Ok(())))
+        {
+            self.refused = true;
+            original.refuse();
         }
-        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,resource,original_post]) {
-            Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            requested,
+            resource,
+            original_post,
+        ]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
         }
     }
 
-    pub(super) fn post_courier_self_root(&mut self, original:&mut NativeAcquisition)->Result<()> {
-        if !self.courier_self_attempted && self.courier_self_root.is_none()
-            && self.courier_self_data.is_none() && self.courier_self_original.is_none()
-            && !self.courier_comparison_attempted && self.courier_comparison.is_none() {
-            return original.remaining().map(|_|());
+    pub(super) fn post_courier_self_root(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        if !self.courier_self_attempted
+            && self.courier_self_root.is_none()
+            && self.courier_self_data.is_none()
+            && self.courier_self_original.is_none()
+            && !self.courier_comparison_attempted
+            && self.courier_comparison.is_none()
+        {
+            return original.remaining().map(|_| ());
         }
-        let binding=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ensure!(self.courier_self_attempted,"native_issuer_courier_self_unentered");
-            self.courier_self_original.as_mut().context("native_issuer_courier_self_original_missing")?.check(original)
+        let binding = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.courier_self_attempted,
+                "native_issuer_courier_self_unentered"
+            );
+            self.courier_self_original
+                .as_mut()
+                .context("native_issuer_courier_self_original_missing")?
+                .check(original)
         }));
-        let resource=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let root=self.courier_self_root.as_ref().context("native_issuer_courier_self_root_missing")?;
-            let actual=super::process::pidfs_data(root.as_fd(),original)?;
-            let expected=self.courier_self_data.as_ref().context("native_issuer_courier_self_baseline_missing")?;
-            ensure!(&actual==expected,"native_issuer_courier_self_changed");
-            if let Some(data)=&self.courier_comparison {
-                ensure!(data.issuer_self_root==actual && data.issuer.boot==actual.boot
-                    && self.current.as_ref().context("native_issuer_snapshot_missing")?.data==data.issuer
-                    && data.courier_root.boot==actual.boot && data.courier.boot==actual.boot,
-                    "native_issuer_courier_comparison_changed");
+        let resource = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let root = self
+                .courier_self_root
+                .as_ref()
+                .context("native_issuer_courier_self_root_missing")?;
+            let actual = super::process::pidfs_data(root.as_fd(), original)?;
+            let expected = self
+                .courier_self_data
+                .as_ref()
+                .context("native_issuer_courier_self_baseline_missing")?;
+            ensure!(&actual == expected, "native_issuer_courier_self_changed");
+            if let Some(data) = &self.courier_comparison {
+                ensure!(
+                    data.issuer_self_root == actual
+                        && data.issuer.boot == actual.boot
+                        && self
+                            .current
+                            .as_ref()
+                            .context("native_issuer_snapshot_missing")?
+                            .data
+                            == data.issuer
+                        && data.courier_root.boot == actual.boot
+                        && data.courier.boot == actual.boot,
+                    "native_issuer_courier_comparison_changed"
+                );
             }
-            original.remaining().map(|_|())
+            original.remaining().map(|_| ())
         }));
-        if !matches!(&binding,Ok(Ok(()))) || !matches!(&resource,Ok(Ok(()))) {self.refused=true;original.refuse();}
-        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([binding,resource]) {
-            Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,
+        if !matches!(&binding, Ok(Ok(()))) || !matches!(&resource, Ok(Ok(()))) {
+            self.refused = true;
+            original.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([binding, resource]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
         }
     }
 
     /// Sole fixed caller is the checked PendingJobSender comparison. Borrow
     /// actual actors, never claimed projections or an independently lent self.
     pub(super) fn compare_courier_self_fixed(
-        &mut self, message:&mut MessageProcess, connector:&mut MessageProcess,
-        received:&rustix::net::ReceivedPidfdPacket, original:&mut NativeAcquisition,
-    )->Result<()> {
-        let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ensure!(!std::mem::replace(&mut self.courier_comparison_attempted,true)
-                && self.courier_comparison.is_none() && !self.refused,"native_issuer_courier_comparison_spent");
+        &mut self,
+        message: &mut MessageProcess,
+        connector: &mut MessageProcess,
+        received: &rustix::net::ReceivedPidfdPacket,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.courier_comparison_attempted, true)
+                    && self.courier_comparison.is_none()
+                    && !self.refused,
+                "native_issuer_courier_comparison_spent"
+            );
             self.post_courier_self_root(original)?;
-            self.current.as_mut().context("native_issuer_snapshot_missing")?.check(original)?;
-            MessageProcess::check_same_actor(&mut [&mut *message,&mut *connector],original,&super::issuer_costs::HashCosts::disabled())?;
-            message.require_courier_packet_root(received,original)?;
-            connector.require_courier_packet_root(received,original)?;
-            let current=self.current.as_ref().expect("same actual request snapshot");
-            let peer=message.data();
-            compare_courier_clock_data(&current.data,peer)?;
+            self.current
+                .as_mut()
+                .context("native_issuer_snapshot_missing")?
+                .check(original)?;
+            MessageProcess::check_same_actor(
+                &mut [&mut *message, &mut *connector],
+                original,
+                &super::issuer_costs::HashCosts::disabled(),
+            )?;
+            message.require_courier_packet_root(received, original)?;
+            connector.require_courier_packet_root(received, original)?;
+            let current = self.current.as_ref().expect("same actual request snapshot");
+            let peer = message.data();
+            compare_courier_clock_data(&current.data, peer)?;
             // No sample/start-tick arithmetic, remote clock adoption, or nonce
             // domain comparison. PID/mount/cgroup need not equal across actors.
-            self.courier_comparison=Some(CourierSelfComparisonData {
-                issuer_self_root:self.courier_self_data.as_ref().context("native_issuer_courier_self_baseline_missing")?.clone(),
-                issuer:current.data.clone(),
-                courier_root:super::process::pidfs_data(received.process.as_fd(),original)?,
-                courier:peer.clone(),
+            self.courier_comparison = Some(CourierSelfComparisonData {
+                issuer_self_root: self
+                    .courier_self_data
+                    .as_ref()
+                    .context("native_issuer_courier_self_baseline_missing")?
+                    .clone(),
+                issuer: current.data.clone(),
+                courier_root: super::process::pidfs_data(received.process.as_fd(), original)?,
+                courier: peer.clone(),
             });
             Ok(())
         }));
-        let self_root=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_courier_self_root(original)));
-        let process=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_process(original)));
-        let namespace=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_namespace(original)));
-        let message_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||message.check_identity(original,&super::issuer_costs::HashCosts::disabled())));
-        let connector_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||connector.check_identity(original,&super::issuer_costs::HashCosts::disabled())));
-        let packet=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||super::process::pidfs_data(received.process.as_fd(),original).map(|_|())));
-        let original_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||original.remaining().map(|_|())));
-        if [&requested,&self_root,&process,&namespace,&message_post,&connector_post,&packet,&original_post].iter().any(|x|!matches!(x,Ok(Ok(())))) {
-            self.refused=true;original.refuse();
+        let self_root = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_courier_self_root(original)
+        }));
+        let process =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_process(original)));
+        let namespace = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_namespace(original)
+        }));
+        let message_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            message.check_identity(original, &super::issuer_costs::HashCosts::disabled())
+        }));
+        let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            connector.check_identity(original, &super::issuer_costs::HashCosts::disabled())
+        }));
+        let packet = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::process::pidfs_data(received.process.as_fd(), original).map(|_| ())
+        }));
+        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            original.remaining().map(|_| ())
+        }));
+        if [
+            &requested,
+            &self_root,
+            &process,
+            &namespace,
+            &message_post,
+            &connector_post,
+            &packet,
+            &original_post,
+        ]
+        .iter()
+        .any(|x| !matches!(x, Ok(Ok(()))))
+        {
+            self.refused = true;
+            original.refuse();
         }
         match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            requested,self_root,process,namespace,message_post,connector_post,packet,original_post,
-        ]) { Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result }
+            requested,
+            self_root,
+            process,
+            namespace,
+            message_post,
+            connector_post,
+            packet,
+            original_post,
+        ]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
     }
 
     pub(super) fn begin_hello(
@@ -2587,37 +2718,59 @@ mod retained_restore_app_tests {
     }
 }
 
-
 #[cfg(test)]
 mod courier_clock_data_tests {
     use super::*;
-    fn data()->protocol::ProcessData {
-        protocol::ProcessData {process:7,start_ticks:11,code:day2_capabilities::Digest::new(b"DATA-only clock test"),
-            boot:"same boot DATA".into(),namespaces:["cgroup","mnt","pid","time","time_for_children","user"]
-                .into_iter().enumerate().map(|(i,n)|(n.to_owned(),(1,10+i as u64))).collect()}
+    fn data() -> protocol::ProcessData {
+        protocol::ProcessData {
+            process: 7,
+            start_ticks: 11,
+            code: day2_capabilities::Digest::new(b"DATA-only clock test"),
+            boot: "same boot DATA".into(),
+            namespaces: ["cgroup", "mnt", "pid", "time", "time_for_children", "user"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, n)| (n.to_owned(), (1, 10 + i as u64)))
+                .collect(),
+        }
     }
     #[test]
     fn data_clock_relation_checks_only_boot_and_clock_user_anchors_with_an_independent_oracle() {
         for replay in 0..2 {
             for cuts in 0..128u32 {
-                let issuer=data(); let mut job=data();
-                let names=["time","time_for_children","user","pid","mnt","cgroup"];
-                for (i,name)in names.into_iter().enumerate(){if cuts&(1<<i)!=0 {job.namespaces.get_mut(name).unwrap().1+=100;}}
-                if cuts&64!=0 {job.boot="other boot DATA".into();}
-                let expected=cuts&0b1000111==0;
-                assert_eq!(compare_courier_clock_data(&issuer,&job).is_ok(),expected,"DATA replay {replay}, cuts {cuts}");
+                let issuer = data();
+                let mut job = data();
+                let names = ["time", "time_for_children", "user", "pid", "mnt", "cgroup"];
+                for (i, name) in names.into_iter().enumerate() {
+                    if cuts & (1 << i) != 0 {
+                        job.namespaces.get_mut(name).unwrap().1 += 100;
+                    }
+                }
+                if cuts & 64 != 0 {
+                    job.boot = "other boot DATA".into();
+                }
+                let expected = cuts & 0b1000111 == 0;
+                assert_eq!(
+                    compare_courier_clock_data(&issuer, &job).is_ok(),
+                    expected,
+                    "DATA replay {replay}, cuts {cuts}"
+                );
             }
         }
     }
     #[test]
     fn missing_or_extra_anchor_refuses_in_both_data_projections_without_constructing_an_owner() {
-        for name in ["time","time_for_children","user","pid","mnt","cgroup"] {
-            let issuer=data();let mut job=data();job.namespaces.remove(name);
-            assert!(compare_courier_clock_data(&issuer,&job).is_err());
-            assert!(compare_courier_clock_data(&job,&issuer).is_err());
+        for name in ["time", "time_for_children", "user", "pid", "mnt", "cgroup"] {
+            let issuer = data();
+            let mut job = data();
+            job.namespaces.remove(name);
+            assert!(compare_courier_clock_data(&issuer, &job).is_err());
+            assert!(compare_courier_clock_data(&job, &issuer).is_err());
         }
-        let issuer=data();let mut job=data();job.namespaces.insert("unknown".into(),(1,2));
-        assert!(compare_courier_clock_data(&issuer,&job).is_err());
-        assert!(compare_courier_clock_data(&job,&issuer).is_err());
+        let issuer = data();
+        let mut job = data();
+        job.namespaces.insert("unknown".into(), (1, 2));
+        assert!(compare_courier_clock_data(&issuer, &job).is_err());
+        assert!(compare_courier_clock_data(&job, &issuer).is_err());
     }
 }

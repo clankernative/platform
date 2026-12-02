@@ -259,9 +259,11 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
                 &mut self.native,
             ),
             Purpose::Courier => {
-                self.native.capture_courier_self_root(self.original.as_mut().expect("same request original"))?;
-                self.serve_courier_closed(costs).map(|never|match never{})
-            },
+                self.native.capture_courier_self_root(
+                    self.original.as_mut().expect("same request original"),
+                )?;
+                self.serve_courier_closed(costs).map(|never| match never {})
+            }
         }
     }
 
@@ -309,8 +311,11 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
             .admit_courier_borrowed(packet, &selected.executable, original)?;
-        self.courier.greeting_sender.as_mut().context("native_issuer_courier_sender_missing")?
-            .compare_issuer_self_borrowed(&mut self.native,packet,original)?;
+        self.courier
+            .greeting_sender
+            .as_mut()
+            .context("native_issuer_courier_sender_missing")?
+            .compare_issuer_self_borrowed(&mut self.native, packet, original)?;
         self.courier
             .greeting_sender
             .as_mut()
@@ -402,8 +407,12 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
                     .context("native_issuer_request_not_entered")?,
             )
         }));
-        let self_root=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.native.post_courier_self_root(self.original.as_mut().context("native_issuer_request_not_entered")?)
+        let self_root = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.native.post_courier_self_root(
+                self.original
+                    .as_mut()
+                    .context("native_issuer_request_not_entered")?,
+            )
         }));
         let original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.original
