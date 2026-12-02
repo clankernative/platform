@@ -9432,3 +9432,37 @@ fn actual_issuer_endpoint_retains_each_partial_resource_and_never_replaces_an_ex
         );
     }
 }
+
+fn issuer_endpoint_isolated_tests_contract(endpoint: &str) -> bool {
+    let file = syn::parse_file(endpoint).unwrap();
+    let tests = file.items.iter().find_map(|item| match item {
+        syn::Item::Mod(module) if module.ident == "tests" => module.content.as_ref(),
+        _ => None,
+    }).unwrap();
+    let mut actual = tests.1.iter().filter_map(|item| match item {
+        syn::Item::Fn(function) if function.attrs.iter().any(|a|a.path().is_ident("test")) => Some(function),
+        _=>None,
+    }).collect::<Vec<_>>();
+    actual.sort_by_key(|f|f.sig.ident.to_string());
+    let expected = [
+        "actual_bad_parent_and_original_refuse_without_a_reset_or_an_existing_node_cleanup",
+        "actual_existing_file_symlink_and_socket_refuse_without_replacement_or_early_resource_loss",
+        "actual_fixed_socket_keeps_filesystem_and_descriptor_facts_separate_and_cleans_its_node",
+        "actual_replaced_socket_and_parent_refuse_and_preserve_the_preexisting_replacement",
+        "actual_root_and_socket_mutations_permanently_refuse_even_after_restoration",
+    ];
+    let isolated:syn::Attribute=syn::parse_quote!(#[ignore = "isolated Linux UID/GID0 with CHOWN and SO_PASSPIDFD; mandatory F resource qualification"]);
+    actual.len()==expected.len() && actual.iter().zip(expected).all(|(function,name)|{
+        function.sig.ident==name && function.attrs.iter().filter(|a|a.path().is_ident("ignore")).map(|a|a.to_token_stream().to_string()).collect::<Vec<_>>()==[isolated.to_token_stream().to_string()]
+    })
+}
+
+#[test]
+fn actual_issuer_endpoint_requires_the_exact_five_explicit_isolated_resource_cases() {
+    let endpoint=include_str!("birth/issuer_courier_listener.rs");
+    assert!(issuer_endpoint_isolated_tests_contract(endpoint));
+    let needle="#[ignore = \"isolated Linux UID/GID0 with CHOWN and SO_PASSPIDFD; mandatory F resource qualification\"]";
+    assert_eq!(endpoint.matches(needle).count(),5);
+    let changed=endpoint.replacen(needle,"",1);
+    assert!(!issuer_endpoint_isolated_tests_contract(&changed));
+}
