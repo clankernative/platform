@@ -1390,6 +1390,7 @@ mod tests {
                 identity: None,
                 commitment: None,
                 frame: None,
+                capture_packet: None,
                 attempted: false,
                 send_attempted: false,
                 refused: false,
@@ -1810,12 +1811,14 @@ mod tests {
                     "self . check_descriptor_data () ?",
                     "let descriptor = self . readonly . as_ref ()",
                     "let frame = self . frame . as_ref ()",
+                    "self . capture_packet = Some",
                     "encode_scheduled_backup_capture_data (pending , frame",
+                    "let packet = self . capture_packet . as_ref ()",
                     "let descriptors = [descriptor . as_fd () , exclusion . as_fd ()]",
                     "cmsg_space ! (ScmRights (2))",
                     "ScmRights (& descriptors)",
                     "let bytes = rustix :: net :: sendmsg",
-                    "socket , & [IoSlice :: new (& packet)]",
+                    "socket , & [IoSlice :: new (packet)]",
                     "SendFlags :: DONTWAIT | SendFlags :: NOSIGNAL",
                     "bytes == packet . len ()",
                     "let checked =",
@@ -2068,6 +2071,9 @@ mod tests {
                 "[descriptor . as_fd () , exclusion . as_fd ()]",
                 "[exclusion . as_fd () , descriptor . as_fd ()]",
             ),
+            (true, "self . capture_packet = Some", "let unrelated = Some"),
+            (true, "self . capture_packet . as_ref ()", "other_packet . as_ref ()"),
+            (true, "IoSlice :: new (packet)", "IoSlice :: new (frame)"),
             (true, "ScmRights (2)", "ScmRights (1)"),
             (true, "bytes == packet . len ()", "bytes > 0"),
             (true, "let checked =", "let unrelated ="),
@@ -2443,6 +2449,12 @@ mod tests {
                 });
             }
         }
+        let parsed = syn::parse_file(immutable).unwrap().to_token_stream().to_string();
+        let constructor = owned_method(&parsed, "ImageDescriptorAttempt", "capture_data");
+        let actual = constructor.to_token_stream().to_string();
+        assert_eq!(actual.matches("capture_packet : None").count(), 1);
+        let occupied = actual.replacen("capture_packet : None", "capture_packet : Some (foreign_packet ())", 1);
+        assert!(!inert_transfer_capture_guard(source, &parsed.replacen(&actual, &occupied, 1)));
     }
 
     #[test]
