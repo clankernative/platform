@@ -3993,6 +3993,7 @@ fn actual_outer_backup_action_drop_refuses_real_shared_inputs_and_exposes_no_fin
                 "capture_ack_attempt_fixed".to_owned(),
                 "check".to_owned(),
                 "frozen_intent_data".to_owned(),
+                "receive_issuer_challenge_fixed".to_owned(),
                 "refuse".to_owned(),
                 "send_capture_fixed".to_owned(),
                 "send_page_fixed".to_owned(),
