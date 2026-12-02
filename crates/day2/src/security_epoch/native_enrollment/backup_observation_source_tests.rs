@@ -8535,8 +8535,8 @@ fn actual_receive_and_response_revalidation_share_the_same_key_and_whole_process
     for method in ["receive_issuer_challenge_fixed","prepare_controller_source_data"] {
         for (from,to) in [
             ("super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?", "day2_capabilities::Digest::of(&identity.controller)?"),
-            ("&identity.public_key", "&foreign_key"),
-            ("&identity.controller", "&foreign_process"),
+            ("super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?", "super::super::protocol::backup_handoff::controller_process_commitment_data(&foreign_key,&identity.controller)?"),
+            ("super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?", "super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&foreign_process)?"),
             ("let identity=&self.observation.identity", "let identity=&foreign_identity"),
         ] {
             let changed=outer_mutate_method(source,"AdmittedScheduledBackupRequest",method,from,to);
