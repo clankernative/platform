@@ -22,8 +22,7 @@ use std::{
 const POLICY: &str = "/etc/day2/native-enrollment.json";
 const ISSUER: &str = "/usr/local/bin/day2-native-enrollment";
 
-mod issuer_courier_listener;
-use issuer_courier_listener::IssuerCourierListener;
+use super::channel::issuer_request::IssuerCourierListener;
 
 pub(super) fn load_policy(acquisition: &mut NativeAcquisition) -> Result<EnrollmentPolicy> {
     let (policy, _file) = admit_policy(acquisition)?;
@@ -100,6 +99,20 @@ const _: () = {
     assert_courier_not_impl!(std::ops::Deref);
     assert_courier_not_impl!(rustix::fd::AsFd);
     assert_courier_not_impl!(std::os::fd::AsRawFd);
+    macro_rules! assert_born_not_impl {
+        ($bound:path) => {{
+            trait Ambiguous<T> { fn check() {} }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <BornIssuer as Ambiguous<_>>::check;
+        }};
+    }
+    assert_born_not_impl!(Clone);
+    assert_born_not_impl!(Copy);
+    assert_born_not_impl!(Default);
+    assert_born_not_impl!(std::fmt::Debug);
+    assert_born_not_impl!(serde::Serialize);
+    assert_born_not_impl!(serde::Deserialize<'static>);
 };
 
 fn open_policy_file(path: &'static str, acquisition: &mut NativeAcquisition) -> Result<File> {
@@ -455,10 +468,15 @@ pub(super) struct IssuerOwner {
     pub certificate: IssuerCertificate,
     pub parent: MessageProcess,
     pub listener: Listener,
-    // A raw resource owner only. Courier selection/admission is a separate
-    // closed supplier; this field exposes no listener or descriptor getter.
-    _courier: Option<IssuerCourierListener>,
+    // Opaque physical ingress only. Its raw fields stay private in the channel
+    // owning child; exposing this holder supplies no descriptor or authority.
+    pub(super) courier: Option<IssuerCourierListener>,
+    // Construction privacy only, never an authentication/readiness witness.
+    // The private constructor appears only at the final authenticated birth.
+    _born: BornIssuer,
 }
+
+struct BornIssuer;
 
 impl IssuerOwner {
     pub(super) fn born() -> Result<Self> {
@@ -541,7 +559,8 @@ impl IssuerOwner {
             certificate,
             parent,
             listener,
-            _courier: courier,
+            courier,
+            _born: BornIssuer,
         })
     }
 }

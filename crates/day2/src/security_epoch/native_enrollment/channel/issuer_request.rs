@@ -1,11 +1,302 @@
-//! Fixed issuer-owned courier endpoint. This is resource custody only: the
-//! listener supplies no scheduled requester, CREATE proof or recipient owner.
+//! Whole issuer request custody and the fixed courier endpoint. The ordinary
+//! role protocol remains shared; the courier stops before any ready/CREATE/
+//! recipient/forwarding result. No descriptor or authority getter is exposed.
 
 use crate::security_epoch::native_clock::NativeAcquisition;
+use super::super::issuer_ingress::{Purpose, LoopControl, finish_request};
+use super::{Channel, configure, wait};
+use super::super::{
+    birth::IssuerOwner,
+    issuer_costs::{Costs, Operation, Outcome, Recorder, Subject},
+    process::{pidfs_data, backup_anchor::PendingJobSender},
+    protocol::{backup_handoff, PidfsComparisonData},
+    service::{self, IssuerConnectionAttempt, IssuerState},
+};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags, StatxFlags};
 use rustix::net::{self, AddressFamily, SocketFlags, SocketType};
 use std::{fs::File, marker::PhantomData, path::Path, rc::Rc};
+use std::{io::IoSliceMut, os::fd::AsFd};
+use rustix::event::{PollFd, PollFlags};
+
+/// NotEntered is a negative observation, never a successful actor post.
+enum CourierPost {
+    NotEntered,
+    Checked,
+}
+
+/// The one request borrows the actual whole issuer. No caller can substitute
+/// its key, parent, policy, physical ingress or saved clock between operations.
+pub(in crate::security_epoch::native_enrollment) struct IssuerRequestRoot<'issuer> {
+    issuer: &'issuer mut IssuerOwner,
+    purpose: Option<Purpose>,
+    original: Option<NativeAcquisition>,
+    accepted: Option<Rc<File>>,
+    channel: Option<Channel>,
+    native: IssuerConnectionAttempt,
+    courier: CourierAttempt,
+}
+
+struct CourierAttempt {
+    greeting_attempted: bool,
+    greeting_receive: net::PidfdReceiveAttempt,
+    greeting_packet: Option<net::ReceivedPidfdTransferPacket>,
+    greeting_wire: [u8; backup_handoff::MAX_DATA_BYTES],
+    greeting: Option<backup_handoff::CourierRequestData>,
+    greeting_pidfs: Option<PidfsComparisonData>,
+    greeting_sender: Option<PendingJobSender>,
+    capture_attempted: bool,
+    capture_receive: net::PidfdReceiveAttempt,
+    capture_packet: Option<net::ReceivedPidfdTransferPacket>,
+    // Reserved custody only. The unavailable ready producer cannot enter a
+    // FourRights wait or inspect private image/page inputs in this component.
+    _capture_wire: [u8; backup_handoff::MAX_DATA_BYTES],
+    capture_sender: Option<PendingJobSender>,
+}
+
+impl CourierAttempt {
+    fn empty() -> Self {
+        Self {
+            greeting_attempted: false,
+            greeting_receive: net::PidfdReceiveAttempt::new(),
+            greeting_packet: None,
+            greeting_wire: [0; backup_handoff::MAX_DATA_BYTES],
+            greeting: None,
+            greeting_pidfs: None,
+            greeting_sender: None,
+            capture_attempted: false,
+            capture_receive: net::PidfdReceiveAttempt::new(),
+            capture_packet: None,
+            _capture_wire: [0; backup_handoff::MAX_DATA_BYTES],
+            capture_sender: None,
+        }
+    }
+
+    fn refuse(&mut self) {
+        self.greeting_receive.refuse();
+        self.capture_receive.refuse();
+        if let Some(sender) = &mut self.greeting_sender { sender.refuse(); }
+        if let Some(sender) = &mut self.capture_sender { sender.refuse(); }
+    }
+}
+
+impl<'issuer> IssuerRequestRoot<'issuer> {
+    pub(in crate::security_epoch::native_enrollment) fn capture(issuer: &'issuer mut IssuerOwner) -> Self {
+        Self {
+            issuer,
+            purpose: None,
+            original: None,
+            accepted: None,
+            channel: None,
+            native: IssuerConnectionAttempt::empty(),
+            courier: CourierAttempt::empty(),
+        }
+    }
+
+    fn wait_select(&mut self) -> Result<Purpose> {
+        loop {
+            let (enrollment, courier) = if let Some(courier) = &self.issuer.courier {
+                ensure!(courier.state == Setup::Ready, "native_issuer_courier_listener_unready");
+                let courier = courier.socket.as_ref().context("backup_issuer_socket_missing")?;
+                let mut fds = [PollFd::new(&self.issuer.listener.socket, PollFlags::IN),PollFd::new(courier, PollFlags::IN)];
+                match rustix::event::poll(&mut fds,None) {
+                    Err(rustix::io::Errno::INTR)=>continue,
+                    Err(error)=>return Err(error.into()),
+                    Ok(_)=>{},
+                }
+                let flags=[fds[0].revents(),fds[1].revents()];
+                ensure!(flags.iter().all(|flags|*flags==PollFlags::empty()||*flags==PollFlags::IN),"native_issuer_listener_closed");
+                (flags[0]==PollFlags::IN,flags[1]==PollFlags::IN)
+            } else {
+                let mut fds=[PollFd::new(&self.issuer.listener.socket,PollFlags::IN)];
+                match rustix::event::poll(&mut fds,None) {
+                    Err(rustix::io::Errno::INTR)=>continue,
+                    Err(error)=>return Err(error.into()),
+                    Ok(_)=>{},
+                }
+                ensure!(fds[0].revents()==PollFlags::IN,"native_issuer_listener_closed");
+                (true,false)
+            };
+            let preferred=self.issuer.courier.as_ref().map_or(Purpose::Enrollment,|value|value.preferred);
+            let (selected,next)=super::super::issuer_ingress::select_ready(enrollment,courier,preferred)?;
+            if let Some(courier)=&mut self.issuer.courier {courier.preferred=next;}
+            return Ok(selected);
+        }
+    }
+
+    fn accept_next(&mut self)->Result<()> {
+        ensure!(self.purpose.is_none()&&self.original.is_none()&&self.accepted.is_none(),"native_issuer_accept_spent");
+        self.purpose=Some(self.wait_select()?);
+        // The original is installed BEFORE accept. A successful descriptor is
+        // installed BEFORE configure/metadata/native/parent checks, even on Err.
+        self.original=Some(NativeAcquisition::begin(5)?);
+        let original=self.original.as_mut().expect("installed request original");
+        let listener=match self.purpose.expect("actual selected listener") {
+            Purpose::Enrollment=>&self.issuer.listener.socket,
+            Purpose::Courier=>{
+                let listener=self.issuer.courier.as_mut().context("native_issuer_courier_disabled")?;
+                listener.check(original)?;
+                listener.socket.as_ref().context("backup_issuer_socket_missing")?
+            },
+        };
+        self.accepted=Some(Rc::new(File::from(net::accept_with(listener,SocketFlags::CLOEXEC|SocketFlags::NONBLOCK)?)));
+        let socket=self.accepted.as_ref().expect("installed accepted resource");
+        configure(&**socket)?;
+        original.remaining()?;
+        match self.purpose.expect("actual selected listener") {
+            Purpose::Enrollment=>self.channel=Some(Channel {
+                socket:Rc::clone(socket),
+                refused:Rc::new(std::cell::Cell::new(false)),
+                transcript:Some(super::Transcript::new(super::Protocol::Enrollment,super::Actor::Issuer)),
+                unprivileged_sender:None,
+                local:PhantomData,
+            }),
+            Purpose::Courier=>{
+                self.courier.greeting_sender=Some(PendingJobSender::capture(Rc::clone(socket)));
+                self.courier.capture_sender=Some(PendingJobSender::capture(Rc::clone(socket)));
+            },
+        }
+        Ok(())
+    }
+
+    fn parent_before(&mut self,costs:&Costs)->Result<()> {
+        let original=self.original.as_mut().context("native_issuer_request_not_entered")?;
+        costs.measure(Operation::ParentBefore,||self.issuer.parent.check_identity(original,&costs.hashes(Subject::ParentBefore)))
+    }
+
+    fn serve_selected(&mut self,state:&mut IssuerState,costs:&Costs)->Result<()> {
+        state.require_issuer(self.issuer)?;
+        {
+            let original=self.original.as_mut().context("native_issuer_request_not_entered")?;
+            self.native.admit_issuer_prefix(self.issuer,original,costs)?;
+        }
+        match self.purpose.context("native_issuer_purpose_missing")? {
+            Purpose::Enrollment=>service::serve(self.issuer,state,self.channel.as_mut().context("native_issuer_channel_missing")?,self.original.as_mut().expect("same request original"),costs,&mut self.native),
+            Purpose::Courier=>{
+                let never=self.serve_courier_closed()?;
+                match never {}
+            },
+        }
+    }
+
+    fn serve_courier_closed(&mut self)->Result<std::convert::Infallible> {
+        let original=self.original.as_mut().context("native_issuer_request_not_entered")?;
+        let socket=self.accepted.as_ref().context("native_issuer_socket_missing")?;
+        let selected=self.issuer.policy.scheduled_backup.as_ref().context("native_issuer_courier_disabled")?;
+        ensure!(!std::mem::replace(&mut self.courier.greeting_attempted,true),"native_issuer_courier_greeting_spent");
+        wait(socket,PollFlags::IN,original)?;
+        original.remaining()?;
+        self.courier.greeting_receive.receive_once(&**socket,&mut [IoSliceMut::new(&mut self.courier.greeting_wire)],net::PidfdReceiveProfile::NoRights)?;
+        self.courier.greeting_packet=self.courier.greeting_receive.take_validated_data();
+        let packet=match self.courier.greeting_packet.as_ref() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet))=>packet,
+            _=>anyhow::bail!("native_issuer_courier_greeting_profile"),
+        };
+        self.courier.greeting_pidfs=Some(pidfs_data(packet.process.as_fd(),original)?);
+        ensure!(packet.bytes>0&&packet.bytes<=self.courier.greeting_wire.len(),"native_issuer_courier_greeting_bound");
+        self.courier.greeting=Some(backup_handoff::decode_courier_request_data(&self.courier.greeting_wire[..packet.bytes])?);
+        self.courier.greeting_sender.as_mut().context("native_issuer_courier_sender_missing")?.admit_courier_borrowed(packet,&selected.executable,original)?;
+        // This local process/code observation is NOT the missing protected Job,
+        // common-clock projection, CREATE or authenticated ready producer.
+        // Do not enter FourRights receive or sign/forward anything after it.
+        anyhow::bail!("native_backup_issuer_ready_unavailable")
+    }
+
+    fn post_greeting(&mut self)->Result<CourierPost> {
+        if !self.courier.greeting_attempted {return Ok(CourierPost::NotEntered);}
+        let original=self.original.as_mut().context("native_issuer_request_not_entered")?;
+        let packet=match self.courier.greeting_packet.as_ref() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet))=>packet,
+            // The whole opaque attempt is retained through all posts/health;
+            // unknown partial descriptors are never extracted or called live.
+            _=>anyhow::bail!("native_issuer_courier_packet_unvalidated"),
+        };
+        let actual=pidfs_data(packet.process.as_fd(),original)?;
+        ensure!(Some(&actual)==self.courier.greeting_pidfs.as_ref(),"native_issuer_courier_packet_changed");
+        Ok(CourierPost::Checked)
+    }
+
+    fn post_capture(&mut self)->Result<CourierPost> {
+        if !self.courier.capture_attempted && self.courier.capture_packet.is_none() {return Ok(CourierPost::NotEntered);}
+        // There is no producer that can reach this capture in this component.
+        // Retain and refuse, never reinterpret a packet or manufacture readiness.
+        anyhow::bail!("native_issuer_courier_capture_unavailable")
+    }
+
+    fn post_resource(&mut self)->Result<()> {
+        if let Some(channel)=&mut self.channel {return channel.post_issuer_resource();}
+        let socket=self.accepted.as_ref().context("native_issuer_resource_not_entered")?;
+        super::idle_open(socket)
+    }
+
+    fn posts(&mut self,costs:&Costs)->std::thread::Result<Result<()>> {
+        let process=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.native.post_process(self.original.as_mut().context("native_issuer_request_not_entered")?)));
+        let namespace=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.native.post_namespace(self.original.as_mut().context("native_issuer_request_not_entered")?)));
+        let peer=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.native.post_peer(self.original.as_mut().context("native_issuer_request_not_entered")?,costs)));
+        let anchors=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.native.post_anchors(self.original.as_mut().context("native_issuer_request_not_entered")?,costs)));
+        let saved=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.native.post_original(self.original.as_mut().context("native_issuer_request_not_entered")?)));
+        let original=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.original.as_mut().context("native_issuer_request_not_entered")?.remaining().map(|_|())));
+        let resource=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_resource()));
+        let greeting=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_greeting().map(|_|())));
+        let capture=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.post_capture().map(|_|())));
+        let greeting_sender=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||match &mut self.courier.greeting_sender {Some(sender)=>sender.post_retained(self.original.as_mut().context("native_issuer_request_not_entered")?),None=>Ok(())}));
+        let capture_sender=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||match &mut self.courier.capture_sender {Some(sender)=>sender.post_retained(self.original.as_mut().context("native_issuer_request_not_entered")?),None=>Ok(())}));
+        // Fence the SAME request after all actual resource/actor I/O, before
+        // entering the distinct existing health-only ParentAfter acquisition.
+        let final_original=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.original.as_mut().context("native_issuer_request_not_entered")?.remaining().map(|_|())));
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process,namespace,peer,anchors,saved,original,resource,greeting,capture,greeting_sender,capture_sender,final_original])
+    }
+
+    fn refuse(&mut self) {
+        if let Some(original)=&mut self.original {self.native.refuse_exchange(self.channel.as_mut(),original);}
+        self.courier.refuse();
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn run_once(mut self,state:&mut IssuerState,recorder:&mut Recorder<std::io::Stderr>)->Result<()> {
+        let setup=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.accept_next()));
+        let costs=recorder.connection();
+        if !matches!(&setup,Ok(Ok(()))) {
+            let posts=self.posts(&costs);
+            self.refuse();
+            let settled=crate::security_epoch::bootstrap::settle_scheduled_backup_posts([setup,posts]);
+            drop(self);
+            let primary=match settled {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result};
+            return finish_request(LoopControl::Stop,primary,Ok(()));
+        }
+        let mut work=crate::security_epoch::admission_work::begin(crate::security_epoch::admission_work::Work::IssuerServiceAdmission);
+        let before=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.parent_before(&costs)));
+        if !matches!(&before,Ok(Ok(()))) {
+            let posts=self.posts(&costs);
+            self.refuse();
+            work.finish(false);
+            let settled=crate::security_epoch::bootstrap::settle_scheduled_backup_posts([before,posts]);
+            drop(self);
+            let exported=recorder.emit(&costs,Outcome::ParentBeforeError);
+            let primary=match settled {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result};
+            return finish_request(LoopControl::Stop,primary,exported);
+        }
+        let served=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||costs.measure(Operation::Serve,||self.serve_selected(state,&costs))));
+        let posts=self.posts(&costs);
+        // The sole separate health acquisition remains five seconds. It does
+        // not rearm a request, and no request transport/signing follows it.
+        let checked=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            let mut health=NativeAcquisition::begin(5)?;
+            costs.measure(Operation::ParentAfter,||self.issuer.parent.check_identity(&mut health,&costs.hashes(Subject::ParentAfter)))
+        }));
+        let health_failed=!matches!(&checked,Ok(Ok(())));
+        let request_failed=!matches!(&served,Ok(Ok(())))||!matches!(&posts,Ok(Ok(())));
+        if health_failed||request_failed {self.refuse();}
+        work.finish(!request_failed&&!health_failed);
+        let outcome=if health_failed {Outcome::ParentAfterError} else if request_failed {Outcome::RequestError} else {Outcome::Completed};
+        let settled=crate::security_epoch::bootstrap::settle_scheduled_backup_posts([served,posts,checked]);
+        drop(self);
+        let exported=recorder.emit(&costs,outcome);
+        let primary=match settled {Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result};
+        // As before, request failure alone neither reopens issuance nor starts
+        // another generation. Parent/setup/export failure never reaches here.
+        finish_request(if health_failed {LoopControl::Stop}else{LoopControl::Continue},primary,exported)
+    }
+}
 
 const ROOT: &str = "/run/day2-native-enrollment";
 const CHILD: &str = "backup-issuer.sock";
@@ -29,7 +320,7 @@ struct NodeIdentity {
 /// All successful raw resources are installed before later fallible work. The
 /// same value survives birth failure and is retained by the fully born issuer.
 /// No descriptor, path, constructor argument or readiness getter is exposed.
-pub(super) struct IssuerCourierListener {
+pub(in crate::security_epoch::native_enrollment) struct IssuerCourierListener {
     root: Option<File>,
     socket: Option<File>,
     root_identity: Option<NodeIdentity>,
@@ -37,11 +328,12 @@ pub(super) struct IssuerCourierListener {
     cookie: Option<u64>,
     path: std::path::PathBuf,
     state: Setup,
+    preferred: Purpose,
     local: PhantomData<Rc<()>>,
 }
 
 impl IssuerCourierListener {
-    pub(super) fn empty() -> Self {
+    pub(in crate::security_epoch::native_enrollment) fn empty() -> Self {
         Self {
             root: None,
             socket: None,
@@ -50,11 +342,12 @@ impl IssuerCourierListener {
             cookie: None,
             path: Path::new(ROOT).join(CHILD),
             state: Setup::Fresh,
+            preferred: Purpose::Enrollment,
             local: PhantomData,
         }
     }
 
-    pub(super) fn prepare(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(in crate::security_epoch::native_enrollment) fn prepare(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         self.prepare_at(Path::new(ROOT), original)
     }
 
@@ -130,7 +423,7 @@ impl IssuerCourierListener {
         requested
     }
 
-    pub(super) fn check(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(in crate::security_epoch::native_enrollment) fn check(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         let checked = (|| {
             ensure!(self.state == Setup::Ready, "backup_issuer_listener_unready");
             self.check_retained(original)

@@ -1,4 +1,4 @@
-use super::issuer_costs::{Costs, Operation, Outcome, Recorder, Subject, preserve_error};
+use super::issuer_costs::{Costs, Operation, Recorder, Subject};
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
     NativeRole,
@@ -17,6 +17,46 @@ struct Enrollment {
     public_key: String,
     process: ProcessData,
     runtime: RuntimeBinding,
+}
+
+/// One generation's existing service state. It is captured once from the real
+/// born issuer; request borrowers cannot reconstruct or replace its native
+/// cohorts, renew issuance, or substitute an equal-looking issuer object.
+pub(super) struct IssuerState {
+    issuer: *const IssuerOwner,
+    policy: EnrollmentPolicy,
+    certificate: protocol::IssuerCertificate,
+    enrolled: BTreeMap<(u32, u64, NativeRole), Enrollment>,
+    issuance: Issuance,
+    refused: bool,
+}
+
+impl IssuerState {
+    fn capture(issuer: &IssuerOwner) -> Self {
+        Self {
+            issuer: std::ptr::from_ref(issuer),
+            policy: issuer.policy.clone(),
+            certificate: issuer.certificate.clone(),
+            enrolled: BTreeMap::new(),
+            issuance: Issuance::Open,
+            refused: false,
+        }
+    }
+
+    pub(super) fn require_issuer(&mut self, issuer: &IssuerOwner) -> Result<()> {
+        let checked = (|| {
+            ensure!(
+                !self.refused
+                    && std::ptr::eq(self.issuer, std::ptr::from_ref(issuer))
+                    && self.policy == issuer.policy
+                    && self.certificate == issuer.certificate,
+                "native_issuer_service_owner_changed"
+            );
+            Ok(())
+        })();
+        if checked.is_err() { self.refused = true; }
+        checked
+    }
 }
 
 // Closing is irreversible even when the reply is lost. The retained cohort
@@ -397,6 +437,26 @@ const _: () = {
             let _ = <$owner as Ambiguous<_>>::check;
         }};
     }
+    assert_not_impl!(IssuerState, Clone);
+    assert_not_impl!(IssuerState, Copy);
+    assert_not_impl!(IssuerState, Default);
+    assert_not_impl!(IssuerState, Send);
+    assert_not_impl!(IssuerState, Sync);
+    assert_not_impl!(IssuerState, std::fmt::Debug);
+    assert_not_impl!(IssuerState, serde::Serialize);
+    assert_not_impl!(IssuerState, serde::Deserialize<'static>);
+    assert_not_impl!(IssuerState, std::ops::Deref);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, Clone);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, Copy);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, Default);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, Send);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, Sync);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, std::fmt::Debug);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, serde::Serialize);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, serde::Deserialize<'static>);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, std::ops::Deref);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, rustix::fd::AsFd);
+    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, std::os::fd::AsRawFd);
     assert_not_impl!(AppConfirmationAttempt<'static, 'static>, Clone);
     assert_not_impl!(AppConfirmationAttempt<'static, 'static>, Copy);
     assert_not_impl!(AppConfirmationAttempt<'static, 'static>, Default);
@@ -477,7 +537,7 @@ pub(super) struct IssuerConnectionAttempt {
 }
 
 impl IssuerConnectionAttempt {
-    fn empty() -> Self {
+    pub(super) fn empty() -> Self {
         Self {
             process: None,
             namespace: None,
@@ -498,7 +558,7 @@ impl IssuerConnectionAttempt {
 
     /// The one fixed issuer admission prefix; fields stay in this attempt.
     /// No snapshot, role, signing loan or authority witness is returned.
-    fn admit_issuer_prefix(
+    pub(super) fn admit_issuer_prefix(
         &mut self,
         issuer: &IssuerOwner,
         acquisition: &mut NativeAcquisition,
@@ -668,7 +728,7 @@ impl IssuerConnectionAttempt {
             .check(original)
     }
 
-    fn post_process(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(super) fn post_process(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         if let Some(current) = &mut self.current {
             current.process.check(original)?;
         } else if let Some(process) = &mut self.process {
@@ -677,7 +737,7 @@ impl IssuerConnectionAttempt {
         Ok(())
     }
 
-    fn post_namespace(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(super) fn post_namespace(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         if let Some(current) = &mut self.current {
             current.namespace.check(original)?;
         } else if let Some(namespace) = &mut self.namespace {
@@ -686,21 +746,21 @@ impl IssuerConnectionAttempt {
         Ok(())
     }
 
-    fn post_peer(&mut self, original: &mut NativeAcquisition, costs: &Costs) -> Result<()> {
+    pub(super) fn post_peer(&mut self, original: &mut NativeAcquisition, costs: &Costs) -> Result<()> {
         if let Some(peer) = &mut self.peer {
             peer.check_identity(original, &costs.hashes(Subject::Requester))?;
         }
         Ok(())
     }
 
-    fn post_anchors(&mut self, original: &mut NativeAcquisition, costs: &Costs) -> Result<()> {
+    pub(super) fn post_anchors(&mut self, original: &mut NativeAcquisition, costs: &Costs) -> Result<()> {
         if let Some(anchors) = &mut self.anchors {
             anchors.check(original, &costs.hashes(Subject::Requester))?;
         }
         Ok(())
     }
 
-    fn post_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(super) fn post_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         if let Some(saved) = &mut self.original {
             saved.check(original)?;
         } else {
@@ -709,9 +769,9 @@ impl IssuerConnectionAttempt {
         Ok(())
     }
 
-    fn refuse_exchange(&mut self, channel: &mut Channel, original: &mut NativeAcquisition) {
+    pub(super) fn refuse_exchange(&mut self, channel: Option<&mut Channel>, original: &mut NativeAcquisition) {
         self.refused = true;
-        channel.refuse();
+        if let Some(channel) = channel { channel.refuse(); }
         original.refuse();
     }
 }
@@ -726,128 +786,24 @@ impl Drop for IssuerConnectionAttempt {
 
 pub(super) fn run() -> Result<()> {
     let mut issuer = IssuerOwner::born()?;
-    let mut enrolled = BTreeMap::new();
-    let mut issuance = Issuance::Open;
+    let mut state = IssuerState::capture(&issuer);
     let mut recorder = Recorder::new(std::io::stderr());
     loop {
-        let (mut channel, mut acquisition) = issuer.listener.next()?;
-        let mut work = crate::security_epoch::admission_work::begin(
-            crate::security_epoch::admission_work::Work::IssuerServiceAdmission,
-        );
-        let costs = recorder.connection();
-        // Parent failure remains fatal; request failure still closes only its
-        // own connection. No diagnostic record formats the native error.
-        let before = costs.measure(Operation::ParentBefore, || {
-            issuer
-                .parent
-                .check_identity(&mut acquisition, &costs.hashes(Subject::ParentBefore))
-        });
-        if let Err(error) = before {
-            work.finish(false);
-            drop(channel);
-            drop(acquisition);
-            return preserve_error(
-                Err(error),
-                recorder.emit(&costs, Outcome::ParentBeforeError),
-            );
-        }
-        let mut attempt = IssuerConnectionAttempt::empty();
-        let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            costs.measure(Operation::Serve, || {
-                serve(
-                    &mut issuer,
-                    &mut enrolled,
-                    &mut issuance,
-                    &mut channel,
-                    &mut acquisition,
-                    &costs,
-                    &mut attempt,
-                )
-            })
-        }));
-        // Independent request-local posts never re-check the shared parent
-        // under an already-refused request clock.
-        let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            attempt.post_process(&mut acquisition)
-        }));
-        let namespace_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            attempt.post_namespace(&mut acquisition)
-        }));
-        let peer_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            attempt.post_peer(&mut acquisition, &costs)
-        }));
-        let anchors_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            attempt.post_anchors(&mut acquisition, &costs)
-        }));
-        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            attempt.post_original(&mut acquisition)
-        }));
-        let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            channel.post_issuer_resource()
-        }));
-        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            process_post,
-            namespace_post,
-            peer_post,
-            anchors_post,
-            original_post,
-            resource_post,
-        ]);
-        // The EXISTING health-only five-second ParentAfter is not a renewed
-        // request. It remains fatal even if an earlier request error is primary.
-        // No request authority/transport work follows this separate health check.
-        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut check = NativeAcquisition::begin(5)?;
-            costs.measure(Operation::ParentAfter, || {
-                issuer
-                    .parent
-                    .check_identity(&mut check, &costs.hashes(Subject::ParentAfter))
-            })
-        }));
-        let health_failed = !matches!(&checked, Ok(Ok(())));
-        let request_failed = !matches!(&served, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(())));
-        if request_failed || health_failed {
-            attempt.refuse_exchange(&mut channel, &mut acquisition);
-        }
-        let outcome = if health_failed {
-            Outcome::ParentAfterError
-        } else if request_failed {
-            Outcome::RequestError
-        } else {
-            Outcome::Completed
-        };
-        work.finish(!request_failed && !health_failed);
-        let settled = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            served, posts, checked,
-        ]);
-        // Actual admitted fields survive all posts AND health. Successful
-        // freeze/restore child originals are not refused by generic Drop.
-        drop(attempt);
-        drop(channel);
-        drop(acquisition);
-        let exported = recorder.emit(&costs, outcome);
-        let result = match settled {
-            Err(panic) => std::panic::resume_unwind(panic),
-            Ok(result) => result,
-        };
-        if health_failed || exported.is_err() {
-            return preserve_error(result, exported);
-        }
-        // As before, a malformed/failed request alone does not restart or
-        // reconstruct this issuer generation or clear an enrollment row.
+        super::channel::issuer_request::IssuerRequestRoot::capture(&mut issuer)
+            .run_once(&mut state, &mut recorder)?;
     }
 }
 
-fn serve(
+pub(super) fn serve(
     issuer: &mut IssuerOwner,
-    enrolled: &mut BTreeMap<(u32, u64, super::NativeRole), Enrollment>,
-    issuance: &mut Issuance,
+    state: &mut IssuerState,
     channel: &mut Channel,
     acquisition: &mut NativeAcquisition,
     costs: &Costs,
     attempt: &mut IssuerConnectionAttempt,
 ) -> Result<()> {
-    attempt.admit_issuer_prefix(issuer, acquisition, costs)?;
+    state.require_issuer(issuer)?;
+    let IssuerState { enrolled, issuance, .. } = state;
     // The closed selector installs the actual packet/sender before later
     // remaining/transcript checks. No success-only tuple may escape first.
     costs.measure(Operation::Hello, || {
