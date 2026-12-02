@@ -3466,6 +3466,28 @@ fn outer_mutate_method(source: &str, owner: &str, name: &str, from: &str, to: &s
 // syn reconstructs operator spacing while macro bodies retain source spacing.
 // Compare actual lexical tokens, retaining every delimiter/comma/literal, and
 // ignore only Punct::spacing. Never remove commas and reparse the result.
+/// Locate the actual call by its exact function path, retaining native-format
+/// punctuation for a unique mutation. The contract still pins every argument.
+fn outer_actual_call_target(source: &str, owner: &str, method: &str, function: &str) -> String {
+    struct Calls<'a> {
+        function: &'a str,
+        targets: Vec<String>,
+    }
+    impl<'ast> syn::visit::Visit<'ast> for Calls<'_> {
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if canonical(call.func.to_token_stream()).to_string() == fragment(self.function) {
+                self.targets.push(call.to_token_stream().to_string());
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+    }
+    let actual = outer_selected_method(source, owner, method);
+    let mut calls = Calls { function, targets: Vec::new() };
+    syn::visit::Visit::visit_block(&mut calls, &actual.block);
+    assert_eq!(calls.targets.len(), 1, "unique actual call {owner}::{method}::{function}");
+    calls.targets.pop().expect("one actual call")
+}
+
 fn outer_replace_tokens(
     source: proc_macro2::TokenStream,
     from: &proc_macro2::TokenStream,
@@ -7929,6 +7951,20 @@ fn fixed_issuer_challenge_receive_contract(source: &str) -> bool {
 fn actual_issuer_challenge_receive_roots_whole_packet_before_checks_and_never_renews_or_repairs() {
     let source = include_str!("channel/scheduled_backup.rs");
     assert!(fixed_issuer_challenge_receive_contract(source));
+    let actual_call = outer_actual_call_target(
+        source,
+        "AdmittedScheduledBackupRequest",
+        "receive_issuer_challenge_fixed",
+        "super::super::protocol::backup_handoff::controller_process_commitment_data",
+    );
+    let changed = outer_mutate_method(
+        source,
+        "AdmittedScheduledBackupRequest",
+        "receive_issuer_challenge_fixed",
+        &actual_call,
+        "day2_capabilities::Digest::of(&identity.controller)",
+    );
+    assert!(!fixed_issuer_challenge_receive_contract(&changed));
     for (from, to) in [
         (
             "std::mem::replace(&mut self.issuer_receive_attempted,true)",
@@ -7941,10 +7977,6 @@ fn actual_issuer_challenge_receive_roots_whole_packet_before_checks_and_never_re
         (
             "self.issuer_challenge=Some(super::super::protocol::backup_handoff::decode_issuer_controller_challenge_data(&self.issuer_wire[..bytes],)?,);",
             "let unrelated=Some(super::super::protocol::backup_handoff::decode_issuer_controller_challenge_data(&self.issuer_wire[..bytes],)?,);",
-        ),
-        (
-            "controller_process:super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?",
-            "controller_process:foreign",
         ),
         (
             "intent:day2_capabilities::Digest::new(&self.observation.submit.intent)",
