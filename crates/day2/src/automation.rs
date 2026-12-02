@@ -329,12 +329,44 @@ impl Drop for Supervised {
     }
 }
 
+enum ChildDiagnostics {
+    Inherited,
+    ScheduledBackup,
+}
+
 pub fn run(
     executable: &Path,
     arguments: &[&str],
     mut effect: impl FnMut(Request) -> Result<Value>,
 ) -> Result<Value> {
-    supervise(executable, arguments, &mut effect, false)
+    supervise(
+        executable,
+        arguments,
+        &mut effect,
+        false,
+        ChildDiagnostics::Inherited,
+    )
+}
+
+/// The sole scheduled-backup recipe entry discards child diagnostics before
+/// spawn. The broker keeps its original typed failure; no raw child text is
+/// part of the bounded backup evidence. These arguments are copied DATA only.
+pub fn run_scheduled_backup(
+    executable: &Path,
+    instance: &str,
+    app: &str,
+    output: &str,
+    upload: bool,
+    mut effect: impl FnMut(Request) -> Result<Value>,
+) -> Result<Value> {
+    let mode = if upload { "with-upload" } else { "local-only" };
+    supervise(
+        executable,
+        &["scheduled-backup", instance, app, output, mode],
+        &mut effect,
+        false,
+        ChildDiagnostics::ScheduledBackup,
+    )
 }
 
 /// Interactive operator sessions retain bounded messages and computation, but
@@ -344,7 +376,13 @@ pub fn run_interactive(
     arguments: &[&str],
     mut effect: impl FnMut(Request) -> Result<Value>,
 ) -> Result<Value> {
-    supervise(executable, arguments, &mut effect, true)
+    supervise(
+        executable,
+        arguments,
+        &mut effect,
+        true,
+        ChildDiagnostics::Inherited,
+    )
 }
 
 fn supervise(
@@ -352,13 +390,18 @@ fn supervise(
     arguments: &[&str],
     effect: &mut impl FnMut(Request) -> Result<Value>,
     interactive: bool,
+    diagnostics: ChildDiagnostics,
 ) -> Result<Value> {
+    let stderr = match diagnostics {
+        ChildDiagnostics::Inherited => Stdio::inherit(),
+        ChildDiagnostics::ScheduledBackup => Stdio::null(),
+    };
     let mut command = Command::new(executable);
     command
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stderr(stderr);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -489,5 +532,215 @@ mod source_root_tests {
         )?;
         assert!(source_root_at(&source.path().join("cli/day2-host"), None).is_err());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod scheduled_stderr_tests {
+    use super::*;
+
+    const CANARY: &str = "--day2-private-stderr-canary";
+    const MARKER: &str = "DAY2_WORKFLOW_CHILD_REFUSAL_OBSERVED";
+
+    // A real Rust harness child intentionally refuses the controlled flag.
+    // This exercises spawn/EOF/failure/reaping, not successful Roc execution.
+    fn refused_child(scheduled: bool) -> Result<()> {
+        let executable = std::env::current_exe()?;
+        let no_effect =
+            |_: Request| -> Result<Value> { anyhow::bail!("unexpected_fixture_effect") };
+        let result = if scheduled {
+            run_scheduled_backup(
+                &executable,
+                CANARY,
+                "fixture-app",
+                "fixture-output",
+                false,
+                no_effect,
+            )
+        } else {
+            run(
+                &executable,
+                &[
+                    "ordinary-workflow",
+                    CANARY,
+                    "fixture-app",
+                    "fixture-output",
+                    "local-only",
+                ],
+                no_effect,
+            )
+        };
+        let error = result.expect_err("the real harness must reject the unknown option");
+        ensure!(
+            error.to_string() == "workflow closed or exceeded message budget",
+            "changed_child_primary"
+        );
+        println!("{MARKER}");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "exec'd by the mandatory outer stderr observer"]
+    fn scheduled_refusal_child() -> Result<()> {
+        refused_child(true)
+    }
+
+    #[test]
+    #[ignore = "exec'd by the mandatory outer stderr observer"]
+    fn ordinary_refusal_child() -> Result<()> {
+        refused_child(false)
+    }
+
+    #[test]
+    fn actual_scheduled_entry_discards_child_stderr_and_preserves_the_refusal() -> Result<()> {
+        struct Outer(Option<Child>);
+        impl Drop for Outer {
+            fn drop(&mut self) {
+                if let Some(child) = &mut self.0 {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+        for (case, inherited) in [
+            (
+                "automation::scheduled_stderr_tests::scheduled_refusal_child",
+                false,
+            ),
+            (
+                "automation::scheduled_stderr_tests::ordinary_refusal_child",
+                true,
+            ),
+        ] {
+            let mut child = Outer(Some(
+                Command::new(std::env::current_exe()?)
+                    .args(["--exact", case, "--ignored", "--nocapture"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()?,
+            ));
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                if child
+                    .0
+                    .as_mut()
+                    .context("fixture_child_missing")?
+                    .try_wait()?
+                    .is_some()
+                {
+                    break;
+                }
+                ensure!(Instant::now() < deadline, "fixture_child_deadline");
+                std::thread::yield_now();
+            }
+            let output = child
+                .0
+                .take()
+                .context("fixture_child_missing")?
+                .wait_with_output()?;
+            ensure!(
+                output.stdout.len() <= 4096 && output.stderr.len() <= 4096,
+                "fixture_output_bound"
+            );
+            let stdout = std::str::from_utf8(&output.stdout)?;
+            let stderr = std::str::from_utf8(&output.stderr)?;
+            ensure!(
+                output.status.success()
+                    && stdout
+                        .lines()
+                        .filter(|line| *line == format!("test {case} ... ok"))
+                        .count()
+                        == 1
+                    && stdout
+                        .lines()
+                        .filter(|line| line
+                            .starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"))
+                        .count()
+                        == 1
+                    && stdout.lines().filter(|line| *line == MARKER).count() == 1,
+                "fixture_child_did_not_pass"
+            );
+            ensure!(
+                !stdout.contains(CANARY.trim_start_matches('-')),
+                "fixture_canary_on_stdout"
+            );
+            ensure!(
+                stderr.contains(CANARY.trim_start_matches('-')) == inherited,
+                "fixture_stderr_policy"
+            );
+        }
+        Ok(())
+    }
+
+    fn wiring_is_closed(source: &str) -> bool {
+        let source = source.split("#[cfg(test)]").next().unwrap();
+        let compact = |value: &str| {
+            value
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .replace(",)", ")")
+                .replace(",]", "]")
+        };
+        let Some((_, scheduled)) = source.split_once("pub fn run_scheduled_backup(") else {
+            return false;
+        };
+        let Some((scheduled, _)) = scheduled.split_once("/// Interactive operator") else {
+            return false;
+        };
+        let scheduled = compact(scheduled);
+        let Some((_, ordinary)) = source.split_once("pub fn run(") else {
+            return false;
+        };
+        let Some((ordinary, _)) = ordinary.split_once("/// The sole scheduled-backup") else {
+            return false;
+        };
+        let Some((_, interactive)) = source.split_once("pub fn run_interactive(") else {
+            return false;
+        };
+        let Some((interactive, shared)) = interactive.split_once("fn supervise(") else {
+            return false;
+        };
+        let shared = compact(shared);
+        scheduled == compact("executable:&Path,instance:&str,app:&str,output:&str,upload:bool,muteffect:implFnMut(Request)->Result<Value>,)->Result<Value>{letmode=ifupload{\"with-upload\"}else{\"local-only\"};supervise(executable,&[\"scheduled-backup\",instance,app,output,mode],&muteffect,false,ChildDiagnostics::ScheduledBackup,)}")
+            && compact(ordinary).ends_with("supervise(executable,arguments,&muteffect,false,ChildDiagnostics::Inherited)}")
+            && compact(interactive).ends_with("supervise(executable,arguments,&muteffect,true,ChildDiagnostics::Inherited)}")
+            && shared.contains("letstderr=matchdiagnostics{ChildDiagnostics::Inherited=>Stdio::inherit(),ChildDiagnostics::ScheduledBackup=>Stdio::null(),};")
+            && shared.matches(".stderr(stderr)").count() == 1
+            && shared.find(".stderr(stderr)") < shared.find("command.spawn()")
+            && shared.matches("Supervised(command.spawn()").count() == 1
+            && shared.contains("interactive||effects<MAX_EFFECTS")
+            && shared.contains(".recv_timeout(Duration::from_secs(10))")
+            && source.matches("fn supervise(").count() == 1
+            && source.matches("supervise(").count() == 4
+            && source.matches("pub fn run_scheduled_backup(").count() == 1
+    }
+
+    #[test]
+    fn actual_fixed_entry_and_spawn_policy_refuse_wiring_mutations() {
+        let source = include_str!("automation.rs");
+        assert!(wiring_is_closed(source));
+        let (production, tests) = source.split_once("#[cfg(test)]").unwrap();
+        for (old, new) in [
+            (
+                "ChildDiagnostics::ScheduledBackup => Stdio::null()",
+                "ChildDiagnostics::ScheduledBackup => Stdio::inherit()",
+            ),
+            (
+                "&[\"scheduled-backup\", instance, app, output, mode]",
+                "&[\"other\", instance, app, output, mode]",
+            ),
+            (
+                "false,\n        ChildDiagnostics::ScheduledBackup",
+                "true,\n        ChildDiagnostics::ScheduledBackup",
+            ),
+            (".stderr(stderr)", ".stderr(Stdio::inherit())"),
+        ] {
+            assert_eq!(production.matches(old).count(), 1);
+            assert!(!wiring_is_closed(&format!(
+                "{}#[cfg(test)]{tests}",
+                production.replacen(old, new, 1)
+            )));
+        }
     }
 }

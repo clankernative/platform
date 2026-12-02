@@ -321,14 +321,12 @@ fn run_with_runner(
     let instance = text(&session.instance)?.to_owned();
     let app = session.app.clone();
     let output = text(&session.output)?.to_owned();
-    let mode = if session.upload.is_some() {
-        "with-upload"
-    } else {
-        "local-only"
-    };
-    let outcome = automation::run(
+    let outcome = automation::run_scheduled_backup(
         &runner,
-        &["scheduled-backup", &instance, &app, &output, mode],
+        &instance,
+        &app,
+        &output,
+        session.upload.is_some(),
         |request| session.handle(request),
     );
     session.finish(outcome)
@@ -388,6 +386,7 @@ mod tests {
                 "backup::take_with_companion_state(",
                 "OperationLease::",
                 "automation::run(",
+                "automation::run_scheduled_backup(",
                 "backup::verify(",
                 "offsite::upload_gcs(",
                 "automation::runner(",
@@ -420,6 +419,7 @@ mod tests {
             "backup::take_with_companion_state(",
             "OperationLease::for_instance(",
             "automation::run(",
+            "automation::run_scheduled_backup(",
         ] {
             // Keep the genuine broker call; reject an added parallel sequence.
             let changed = binary.replacen(
@@ -816,7 +816,11 @@ mod tests {
             return false;
         };
         let run: String = run.chars().filter(|c| !c.is_whitespace()).collect();
-        run.matches("letoutcome=automation::run(").count() == 1
+        run.matches("letoutcome=automation::run_scheduled_backup(")
+            .count()
+            == 1
+            && !run.contains("automation::run(")
+            && run.contains("&runner,&instance,&app,&output,session.upload.is_some(),")
             && run.matches("session.finish(outcome)").count() == 1
             && run.ends_with("|request|session.handle(request),);session.finish(outcome)}")
     }
@@ -871,6 +875,16 @@ mod tests {
             };
             assert!(!final_post_is_closed(&changed));
         }
+        // A valid old generic call would inherit stderr while preserving the
+        // same recipe, arguments, broker callback and final post. Reject that
+        // bypass, not merely an incompatible function-name substitution.
+        let selected = "let outcome = automation::run_scheduled_backup(\n        &runner,\n        &instance,\n        &app,\n        &output,\n        session.upload.is_some(),\n        |request| session.handle(request),\n    );";
+        let generic = "let outcome = automation::run(\n        &runner,\n        &[\"scheduled-backup\", &instance, &app, &output, if session.upload.is_some() { \"with-upload\" } else { \"local-only\" }],\n        |request| session.handle(request),\n    );";
+        assert_eq!(suffix.matches(selected).count(), 1);
+        assert!(!final_post_is_closed(&format!(
+            "{prefix}{marker}{finish}\n}}\n\n/// Execute the installed compiled recipe{}",
+            suffix.replacen(selected, generic, 1)
+        )));
     }
 
     #[test]
