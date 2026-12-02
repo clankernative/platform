@@ -165,7 +165,7 @@
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/birth.rs",
       "scope": "const",
-      "fingerprint": "sha256:8fbc3cbb911311f3ebe6ea5216a1b617a0423decef51e25e9c4179ac837f9f29",
+      "fingerprint": "sha256:536b67c73e6f44a82b179c81630b802ed4a2d600f4519f35ac3b2217343d444d",
       "registration": null
     },
     {
@@ -10698,12 +10698,40 @@
       "type_name": "IssuerCourierListener",
       "kind": "private_material",
       "owning_children": [],
-      "methods": [],
-      "factories": [],
-      "material_uses": [],
+      "methods": [
+        "pub (super) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "fn check_retained (& self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (super) fn empty () -> Self",
+        "pub (super) fn prepare (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "fn prepare_at (& mut self , parent : & Path , original : & mut NativeAcquisition) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "IssuerCourierListener",
+          "signature": "pub (super) fn empty () -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "IssuerCourierListener",
+          "signature": "fn check_retained (& self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerCourierListener",
+          "signature": "fn prepare_at (& mut self , parent : & Path , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerCourierListener",
+          "signature": "pub (super) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerCourierListener",
+          "signature": "pub (super) fn prepare (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        }
+      ],
       "proof_uses": [],
       "consuming_methods": [],
-      "destructor": null
+      "destructor": "sha256:3b5c0c013c99ad5f2445d8a77856480af8b90ec8b78432c95baa05cefa181bec"
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/channel.rs",
