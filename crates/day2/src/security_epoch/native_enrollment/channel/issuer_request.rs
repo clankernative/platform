@@ -306,7 +306,10 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
             .admit_courier_borrowed(packet, &selected.executable, original)?;
-        self.courier.greeting_sender.as_mut().context("native_issuer_courier_sender_missing")?
+        self.courier
+            .greeting_sender
+            .as_mut()
+            .context("native_issuer_courier_sender_missing")?
             .observe_before_source_borrowed(packet, &self.issuer.policy, original, costs)?;
         // This local process/code/runtime DATA is NOT the missing protected Job,
         // common-clock projection, CREATE or authenticated ready producer.
