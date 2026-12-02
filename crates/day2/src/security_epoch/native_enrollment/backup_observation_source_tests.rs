@@ -9263,7 +9263,7 @@ fn fixed_issuer_prefix_contract(service: &str, root: &str) -> bool {
                 costs,
                 &mut self.native,
             ),
-            Purpose::Courier => self.serve_courier_closed().map(|never| match never {}),
+            Purpose::Courier => self.serve_courier_closed(costs).map(|never| match never {}),
         }
     });
     let visibility: syn::Visibility = syn::parse_quote!(pub(super));
@@ -9330,7 +9330,7 @@ fn actual_issuer_prefix_keeps_all_native_checks_in_one_held_attempt_before_role_
             "side_effect()?; state.require_issuer(self.issuer)?;",
         ),
         (
-            "Purpose::Courier => self.serve_courier_closed().map(|never| match never {})",
+            "Purpose::Courier => self.serve_courier_closed(costs).map(|never| match never {})",
             "Purpose::Courier => Ok(())",
         ),
     ] {
@@ -10116,6 +10116,8 @@ fn issuer_courier_closed_contract(source: &str) -> bool {
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
             .admit_courier_borrowed(packet, &selected.executable, original)?;
+        self.courier.greeting_sender.as_mut().context("native_issuer_courier_sender_missing")?
+            .observe_before_source_borrowed(packet,&self.issuer.policy,original,costs)?;
         anyhow::bail!("native_backup_issuer_ready_unavailable")
     });
     let output: syn::ReturnType = syn::parse_quote!(-> Result<std::convert::Infallible>);
@@ -10163,4 +10165,66 @@ fn actual_issuer_courier_captures_only_real_greeting_then_refuses_before_ready_c
             "closed courier mutation escaped {from}"
         );
     }
+}
+
+
+fn retained_courier_runtime_contract(source:&str)->bool {
+    let method=outer_selected_method(source,"PendingJobSender","observe_before_source_borrowed");
+    let expected:syn::Block=syn::parse_quote!({
+        let requested=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            ensure!(!std::mem::replace(&mut self.observation_attempted,true)&&self.observation.is_none(),"backup_courier_observation_spent");
+            self.require_checked()?;
+            let sender=self.sender.as_mut().context("backup_courier_checked_sender_missing")?;
+            sender.check(original)?;
+            ensure!(pidfs_data(received.process.as_fd(),original)?==pidfs_data(sender.process.pidfd.as_fd(),original)?,"backup_courier_observation_packet_changed");
+            self.observation=Some(scheduled_runtime::current(policy,&mut sender.process,scheduled_runtime::WorkloadPurpose::BeforeSource,original,costs)?);
+            Ok(())
+        }));
+        let retained_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{self.post_retained(original)} ));
+        let packet_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{pidfs_data(received.process.as_fd(),original).map(|_|())}));
+        let original_post=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{original.remaining().map(|_|())}));
+        if !matches!(&requested,Ok(Ok(()))) || !matches!(&retained_post,Ok(Ok(())))
+            || !matches!(&packet_post,Ok(Ok(()))) || !matches!(&original_post,Ok(Ok(()))) {
+            self.refuse();original.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,retained_post,packet_post,original_post]) {
+            Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result,
+        }
+    });
+    let output:syn::ReturnType=syn::parse_quote!(->Result<()>);
+    let moved=outer_selected_method(source,"PendingJobSender","move_checked");
+    let first:syn::Stmt=syn::parse_quote!(assert!(!self.observation_attempted&&self.observation.is_none(),"observed courier cannot transfer a normal sender"););
+    canonical(method.block.to_token_stream()).to_string()==canonical(expected.to_token_stream()).to_string()
+        && method.sig.output.to_token_stream().to_string()==output.to_token_stream().to_string()
+        && moved.block.stmts.first().map(|s|canonical(s.to_token_stream()).to_string())==Some(canonical(first.to_token_stream()).to_string())
+}
+
+#[test]
+fn actual_courier_runtime_observation_keeps_real_sender_fixed_before_source_and_every_independent_post(){
+    let source=include_str!("process/backup_anchor.rs");
+    assert!(retained_courier_runtime_contract(source));
+    let runtime=outer_actual_call_target(source,"PendingJobSender","observe_before_source_borrowed","scheduled_runtime::current");
+    let retention=format!("self.observation=Some({runtime});");
+    let bypass=format!("let observation={runtime};");
+    for(from,to)in[
+        ("!std::mem::replace(&mut self.observation_attempted,true)","true"),
+        ("self.require_checked()?;",""),
+        ("sender.check(original)?;",""),
+        ("&mut sender.process","&mut claimed_process"),
+        ("sender.process.pidfd.as_fd()","received.process.as_fd()"),
+        ("scheduled_runtime::WorkloadPurpose::BeforeSource","scheduled_runtime::WorkloadPurpose::FinalIntent(intent)"),
+        (retention.as_str(),bypass.as_str()),
+        ("self.post_retained(original)","Ok(())"),
+        ("pidfs_data(received.process.as_fd(),original).map(|_|())","Ok(())"),
+        ("original.remaining().map(|_|())","Ok(())"),
+        ("[requested,retained_post,packet_post,original_post]","[requested,retained_post,original_post]"),
+        ("[requested,retained_post,packet_post,original_post]","[original_post,retained_post,packet_post,requested]"),
+        ("self.refuse();original.refuse();",""),
+    ]{
+        let changed=outer_mutate_method(source,"PendingJobSender","observe_before_source_borrowed",from,to);
+        assert!(!retained_courier_runtime_contract(&changed),"runtime mutation escaped {from}");
+    }
+    let changed=outer_mutate_method(source,"PendingJobSender","move_checked",
+        "assert!(!self.observation_attempted&&self.observation.is_none(),\"observed courier cannot transfer a normal sender\");","");
+    assert!(!retained_courier_runtime_contract(&changed));
 }
