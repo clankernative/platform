@@ -942,6 +942,46 @@ pub fn resolve_overruns(
     Ok(json!({"receipt":receipt,"usage":usage}))
 }
 
+/// Who may settle an unknown reservation's usage, through either command: an
+/// installation administrator (`Instance.control.operators`), as for every
+/// resource operation. An instance that names none, such as a GKE serving
+/// instance without OAuth metadata, leaves no one to ask, so there an
+/// administrator of the app's active policy may instead. The instance decides
+/// before the store is opened; only that policy is read, by
+/// [`UsageReconciler::admit`], in the transaction that settles.
+struct UsageReconciler<'a> {
+    operator: &'a LocalOperator,
+    /// The instance names no installation administrator.
+    policy_admin: bool,
+}
+
+impl<'a> UsageReconciler<'a> {
+    fn check(runtime: &Runtime, operator: &'a LocalOperator) -> Result<Self> {
+        let administrators = runtime.operators()?;
+        ensure!(
+            administrators.is_empty() || administrators.contains(operator.name()),
+            "budget_usage_reconciliation_operator_required"
+        );
+        Ok(Self {
+            operator,
+            policy_admin: administrators.is_empty(),
+        })
+    }
+
+    fn admit(&self, active: &authority_state::ActiveAuthority) -> Result<()> {
+        ensure!(
+            !self.policy_admin || active.policy()?.is_admin(self.operator.name()),
+            "budget_usage_reconciliation_operator_required"
+        );
+        Ok(())
+    }
+}
+
+/// `day2 platform resources reconcile-usage`, and the resource console's
+/// action: settle an unknown reservation at reviewed usage in a store this
+/// process owns. [`UsageReconciler`] decides who may. It upgrades the ledger
+/// first, and a settlement above the reservation's quote is recorded as an
+/// overrun, which freezes the ledger until `resources resolve-overruns`.
 pub fn reconcile_usage(
     path: &Path,
     app: &str,
@@ -949,42 +989,37 @@ pub fn reconcile_usage(
     request: &crate::budget::UsageReconciliation,
 ) -> Result<Value> {
     let _authoring_guard = lock_authoring(path)?;
-    administrator(&Instance::load(path)?, operator)?;
+    let operator = LocalOperator::assert_local(operator)?;
     let runtime = Runtime::load(path, app)?;
+    let reconciler = UsageReconciler::check(&runtime, &operator)?;
     let mut db = open(runtime.db())?;
     let tx = crate::write_queue::immediate(&mut db)?;
-    authority_state::current(&tx)?;
+    reconciler.admit(&authority_state::current(&tx)?)?;
     crate::budget::upgrade(&tx)?;
-    let receipt =
-        crate::budget::reconcile_usage_in(&tx, &LocalOperator::assert_local(operator)?, request)?;
+    let receipt = crate::budget::reconcile_usage_in(&tx, &operator, request)?;
     let usage = crate::budget::inspect_in(&tx)?;
     tx.commit()?;
     Ok(json!({"receipt":receipt,"usage":usage}))
 }
 
-/// `day2 reconcile-usage`: [`reconcile_usage`] against an app's stopped store
-/// from a maintenance pod, where the serving instance names no installation
-/// administrator. The operator is checked as for `day2 recovery-abandon`: an
-/// instance operator or an administrator of the app's active policy. Settled
-/// usage may not exceed the reservation's quote, since maintenance cannot
-/// resolve the overrun that would freeze the ledger. One transaction: a
-/// refusal changes nothing, and an exact retry returns the same receipt. It
-/// writes through the runtime's SQL facade, which admits no DDL, so it never
-/// upgrades the ledger: a store that served already holds it.
+/// `day2 reconcile-usage`: [`reconcile_usage`] against an app's stopped store,
+/// as GKE maintenance runs it in the maintenance pod. The same
+/// [`UsageReconciler`] decides who may. Settled usage may not exceed the
+/// reservation's quote, since maintenance has no `resolve-overruns` for the
+/// overrun that would freeze the ledger. One transaction: a refusal changes
+/// nothing, and an exact retry returns the same receipt. It writes through
+/// the runtime's SQL facade, which admits no DDL, so it never upgrades the
+/// ledger: a store that served already holds it.
 pub fn reconcile_usage_stopped(
     runtime: &Runtime,
     operator: &LocalOperator,
     request: &crate::budget::UsageReconciliation,
 ) -> Result<Value> {
     request.validate()?;
+    let reconciler = UsageReconciler::check(runtime, operator)?;
     runtime.sql_write(|tx| {
         runtime.check_binding(tx)?;
-        let active = authority_state::current(tx)?;
-        ensure!(
-            runtime.operators()?.contains(operator.name())
-                || active.policy()?.is_admin(operator.name()),
-            "budget_usage_reconciliation_operator_required"
-        );
+        reconciler.admit(&authority_state::current(tx)?)?;
         let (receipt, reconciled) =
             crate::budget::reconcile_usage_within_quote_in(tx, operator, request)?;
         let usage = crate::budget::inspect_in(tx)?;

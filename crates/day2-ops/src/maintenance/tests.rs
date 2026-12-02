@@ -130,11 +130,13 @@ impl Registry for FakeRegistry {
 struct FakePrompt {
     answer: bool,
     asked: Rc<RefCell<usize>>,
+    questions: Rc<RefCell<Vec<String>>>,
 }
 
 impl Prompt for FakePrompt {
-    fn confirm(&mut self, _question: &str, _word: &str) -> Result<bool> {
+    fn confirm(&mut self, question: &str, _word: &str) -> Result<bool> {
         *self.asked.borrow_mut() += 1;
+        self.questions.borrow_mut().push(question.into());
         Ok(self.answer)
     }
 }
@@ -184,6 +186,8 @@ struct FakeCluster {
     refused_reservation: Option<String>,
     /// `day2 reconcile-usage` answers with another reservation's receipt.
     misreported_reservation: bool,
+    /// Who `day2 reconcile-usage` finds already settled the request's id.
+    settled_by: Option<String>,
     /// An orphaned request `day2 migration-apply` abandons in the rehearsal copy.
     orphaned_request: Option<String>,
     drop_on_copy_out: Option<String>,
@@ -193,7 +197,7 @@ struct FakeCluster {
     /// What `authority inspect` reports the database activates.
     active_artifact: String,
     /// The bytes the in-pod backup takes of the app's store.
-    store: &'static [u8],
+    store: Vec<u8>,
     /// What `stat` reports for the files at the top of the state volume.
     volume: Vec<(&'static str, u64)>,
     /// Every manifest applied, in order.
@@ -797,6 +801,10 @@ impl Cluster for FakeCluster {
                     "Error: budget_usage_reconciliation_operator_required"
                 );
                 let mut request: day2::budget::UsageReconciliation = day2::json::decode(request.as_bytes())?;
+                // Like `day2 reconcile-usage`: the same id under another operator.
+                if let Some(settled_by) = self.settled_by.as_ref().filter(|settled_by| settled_by != operator) {
+                    bail!("Error: budget_usage_reconciliation_operator_conflict: {settled_by} already settled {} under this id", request.reservation);
+                }
                 // Like `day2 reconcile-usage`: a refusal changes nothing.
                 ensure!(
                     Some(&request.reservation) != self.refused_reservation.as_ref(),
@@ -832,6 +840,7 @@ struct Harness {
     calls: Rc<RefCell<Vec<Vec<String>>>>,
     annotations: Rc<RefCell<BTreeMap<String, String>>>,
     asked: Rc<RefCell<usize>>,
+    questions: Rc<RefCell<Vec<String>>>,
     applied: Rc<RefCell<Vec<String>>>,
     release: Rc<RefCell<Value>>,
     clock: Rc<Cell<i64>>,
@@ -846,6 +855,7 @@ impl Harness {
             calls: Rc::default(),
             annotations: Rc::default(),
             asked: Rc::default(),
+            questions: Rc::default(),
             applied: Rc::default(),
             release: Rc::default(),
             clock: Rc::new(Cell::new(TICK_MS)),
@@ -940,13 +950,14 @@ impl Harness {
             refused_invocation: None,
             refused_reservation: None,
             misreported_reservation: false,
+            settled_by: None,
             orphaned_request: None,
             drop_on_copy_out: None,
             annotations: self.annotations.clone(),
             replicas: 1,
             workload_kind: WorkloadKind::Statefulset,
             active_artifact: "sha256:a".into(),
-            store: b"database",
+            store: b"database".to_vec(),
             volume: vec![
                 ("example_app.sqlite", 8),
                 ("example_app.sqlite-shm", 32_768),
@@ -973,7 +984,7 @@ impl Harness {
         fs::create_dir_all(cluster.pod_path(STATE)).unwrap();
         let database = cluster.pod_path(&format!("{STATE}/example_app.sqlite"));
         if !database.exists() {
-            fs::write(database, cluster.store).unwrap();
+            fs::write(database, &cluster.store).unwrap();
         }
         Tools {
             cluster: Box::new(cluster),
@@ -981,6 +992,7 @@ impl Harness {
             prompt: Box::new(FakePrompt {
                 answer,
                 asked: self.asked.clone(),
+                questions: self.questions.clone(),
             }),
             clock: Box::new(FakeClock(self.clock.clone())),
         }
@@ -995,7 +1007,16 @@ impl Harness {
         Session::open(
             operation.name(),
             &self.request(operation),
-            self.tools(configure, answer),
+            self.tools(
+                |cluster| {
+                    // The confirmation reads the reservation from the backup.
+                    if operation == Operation::ReconcileUsage {
+                        cluster.store = unknown_share_store();
+                    }
+                    configure(cluster);
+                },
+                answer,
+            ),
         )
     }
 
@@ -2070,7 +2091,7 @@ fn a_store_the_target_refuses_stops_activate_before_the_fence_and_restores_the_a
     let harness = Harness::new();
     let mut session = harness.open(
         Operation::Activate,
-        |cluster| cluster.store = OLD_CREDENTIAL_STORE,
+        |cluster| cluster.store = OLD_CREDENTIAL_STORE.to_vec(),
         true,
     )?;
     let error = format!("{:#}", prepare(&mut session).unwrap_err());
@@ -3150,6 +3171,164 @@ fn only_recovery_abandon_lists_invocations_and_each_once() -> Result<()> {
     Ok(())
 }
 
+/// An app store holding `fx_share_attempt_1` as an unsettled unknown
+/// reservation quoted at 19 calls and 4096 bytes, with its correlation: the
+/// rows `day2::budget::unknown_in` reads, as a serving store holds them. WAL
+/// mode, like a serving store, so its copy needs no WAL file to be read.
+fn unknown_share_store() -> Vec<u8> {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("app.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL;
+        CREATE TABLE day2_budget_reservations(
+            id TEXT PRIMARY KEY,ledger_id TEXT NOT NULL,fingerprint TEXT NOT NULL,
+            request TEXT NOT NULL,charges TEXT NOT NULL) STRICT;
+        CREATE TABLE day2_budget_settlements(
+            id TEXT PRIMARY KEY REFERENCES day2_budget_reservations(id),actual TEXT NOT NULL,
+            receipt TEXT NOT NULL) STRICT;
+        CREATE TABLE day2_budget_unknown(
+            id TEXT PRIMARY KEY REFERENCES day2_budget_reservations(id)) STRICT;
+        CREATE TABLE day2_resource_correlations(attempt TEXT PRIMARY KEY,exchanges TEXT NOT NULL) STRICT;",
+    )
+    .unwrap();
+    let request = day2::budget::ReservationRequest {
+        id: "fx_share_attempt_1".into(),
+        binding: "authority+resource+input".into(),
+        context: day2::budget::BudgetContext {
+            app: "example_app".into(),
+            actor: "automation".into(),
+            connection: "google_workspace/share".into(),
+            invocation_root: "root".into(),
+            now: 100,
+        },
+        budgets: BTreeMap::new(),
+        quote: day2::budget::Consumption {
+            calls: 19,
+            bytes: 4096,
+            cost_microunits: 0,
+            concurrency: 1,
+        },
+    };
+    db.execute(
+        "INSERT INTO day2_budget_reservations VALUES(?1,?2,'fingerprint',?3,'[]')",
+        [
+            request.id.clone(),
+            format!("sha256:{}", "b".repeat(64)),
+            serde_json::to_string(&request).unwrap(),
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO day2_budget_unknown VALUES('fx_share_attempt_1')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO day2_resource_correlations VALUES('fx_share_attempt_1',?1)",
+        [r#"[{"phase":"google_workspace_drive","http_status":null,"request_id":null,"statement_handle":null}]"#],
+    )
+    .unwrap();
+    drop(db);
+    fs::read(path).unwrap()
+}
+
+#[test]
+fn the_confirmation_shows_the_quote_read_from_the_verified_backup() -> Result<()> {
+    let harness = Harness::new();
+    let mut session = harness.open(Operation::ReconcileUsage, |_| {}, true)?;
+    prepare(&mut session)?;
+    session.workflow("backup")?;
+    let copied = session.copy_backup()?;
+    let backup = PathBuf::from(copied["backup"].as_str().context("backup")?);
+    let files = |directory: &Path| -> Result<Vec<String>> {
+        let mut names = fs::read_dir(directory)?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>>>()?;
+        names.sort();
+        Ok(names)
+    };
+    let before = files(&backup)?;
+    // The copy is a WAL-mode store with no WAL file beside it.
+    assert_eq!(fs::read(backup.join("app.sqlite"))?[18..20], [2, 2]);
+    session.confirm()?;
+    // The operator saw the quote beside the usage being settled.
+    let questions = harness.questions.borrow().clone();
+    assert_eq!(
+        questions,
+        vec![format!(
+            "Type 'reconcile' to settle unknown reservation fx_share_attempt_1 of example_app on ledger sha256:{}, quoted at 19 call(s), 4096 byte(s) and 0 cost microunits, at 19 call(s), 4096 byte(s) and 0 cost microunits: ",
+            "b".repeat(64)
+        )]
+    );
+    // The journal keeps the record the confirmation showed.
+    let quoted = harness.journal_details("reconcile-quote");
+    assert_eq!(quoted.len(), 1);
+    assert_eq!(quoted[0]["reservation"], "fx_share_attempt_1");
+    assert_eq!(
+        quoted[0]["held"]["quote"],
+        json!({"calls": 19, "bytes": 4096, "cost_microunits": 0, "concurrency": 1})
+    );
+    assert_eq!(
+        quoted[0]["held"]["exchanges"][0]["phase"],
+        "google_workspace_drive"
+    );
+    // Reading it left the verified backup as it was.
+    assert_eq!(files(&backup)?, before);
+    session.workflow("reconcile-usage")?;
+    assert_eq!(session.finish()?["replicas_restored"], true);
+    Ok(())
+}
+
+#[test]
+fn usage_above_the_quote_or_an_unknown_reservation_shows_before_any_change() -> Result<()> {
+    for (reservation, calls) in [("fx_share_attempt_1", 20), ("fx_other_attempt_1", 19)] {
+        let harness = Harness::new();
+        let path = harness.request(Operation::ReconcileUsage);
+        let mut request: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        request["reconcile"]["reservation"] = reservation.into();
+        request["reconcile"]["actual"]["calls"] = calls.into();
+        fs::write(&path, request.to_string())?;
+        let mut session = Session::open(
+            "reconcile-usage",
+            &path,
+            harness.tools(|cluster| cluster.store = unknown_share_store(), true),
+        )?;
+        prepare(&mut session)?;
+        session.workflow("backup")?;
+        session.copy_backup()?;
+        if calls > 19 {
+            // Above the quote is refused before the operator is asked.
+            let error = format!("{:#}", session.confirm().unwrap_err());
+            assert!(
+                error.contains(
+                    "budget_usage_reconciliation_exceeds_quote: 20 call(s), 4096 byte(s) and 0 cost microunits is above reservation fx_share_attempt_1's quote of 19 call(s)"
+                ),
+                "{error}"
+            );
+            assert_eq!(*harness.asked.borrow(), 0);
+            drop(session);
+            assert!(harness.scaled_up() && harness.deleted_pod());
+            assert!(reconcile_calls(&harness).is_empty());
+        } else {
+            // A reservation the backup holds no unknown record for says so.
+            session.confirm()?;
+            let question = harness.questions.borrow()[0].clone();
+            assert!(
+                question.contains("fx_other_attempt_1 of example_app on ledger sha256:bbbb")
+                    && question
+                        .contains("which the verified backup holds as no unsettled unknown record"),
+                "{question}"
+            );
+            assert_eq!(
+                harness.journal_details("reconcile-quote")[0]["held"],
+                Value::Null
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The `day2 reconcile-usage` calls the session made, as their requests.
 fn reconcile_calls(harness: &Harness) -> Vec<Value> {
     harness
@@ -3247,7 +3426,13 @@ fn reconcile_usage_needs_a_backup_and_a_confirmation_and_restores_the_app() -> R
 #[test]
 fn a_refused_reconcile_usage_changes_nothing_restores_the_app_and_its_request_file_reruns()
 -> Result<()> {
-    for refusal in ["operator", "not-unknown", "receipt", "declined"] {
+    for refusal in [
+        "operator",
+        "not-unknown",
+        "receipt",
+        "settled-by-another",
+        "declined",
+    ] {
         let harness = Harness::new();
         let mut session = harness.open(
             Operation::ReconcileUsage,
@@ -3255,6 +3440,7 @@ fn a_refused_reconcile_usage_changes_nothing_restores_the_app_and_its_request_fi
                 "operator" => cluster.denied_operator = Some("ops@example.com".into()),
                 "not-unknown" => cluster.refused_reservation = Some("fx_share_attempt_1".into()),
                 "receipt" => cluster.misreported_reservation = true,
+                "settled-by-another" => cluster.settled_by = Some("other@example.com".into()),
                 _ => {}
             },
             refusal != "declined",
@@ -3269,6 +3455,14 @@ fn a_refused_reconcile_usage_changes_nothing_restores_the_app_and_its_request_fi
         }
         let refused = session.workflow("reconcile-usage");
         ensure!(refused.is_err(), "{refusal} is refused");
+        if refusal == "settled-by-another" {
+            // The id was settled under another operator: the error names who.
+            let error = format!("{:#}", refused.unwrap_err());
+            ensure!(
+                error.contains("budget_usage_reconciliation_operator_conflict: other@example.com already settled fx_share_attempt_1"),
+                "{error}"
+            );
+        }
         ensure!(session.finish().is_err(), "reconcile-usage has not run");
         drop(session);
         assert!(harness.scaled_up() && harness.deleted_pod(), "{refusal}");

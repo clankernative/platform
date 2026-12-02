@@ -54,6 +54,10 @@ PLATFORM OPERATIONS
                                             recovery-abandon, reconcile-usage, activate,
                                             mark-activated, rollout or runtime-rollout.
                                             See deploy/gke/README.md.
+  platform maintain recover JOURNAL         Clean up after an interrupted maintenance
+                                            operator from its saved session journal,
+                                            restoring the app if it stopped before the
+                                            fence. See docs/ACTIVATION-RECOVERY.md.
 
   Platform operations return JSON receipts; errors use stderr and a nonzero
   exit code. Local development runs in the foreground until Ctrl-C.

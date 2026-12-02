@@ -50,13 +50,18 @@ native owner keeps serving.
 
 Capacity that an unknown provider outcome holds never comes back by itself: the
 platform cannot tell whether the provider committed the write. An installation
-administrator settles it after checking with the provider, as described in
+administrator settles it after checking with the provider; an instance that names
+none, such as a GKE serving instance without OAuth metadata, lets an
+administrator in the app's policy do so instead. See
 [RESOURCE-ENFORCEMENT.md](RESOURCE-ENFORCEMENT.md) (**Usage & spending capacity
 → Reconcile unknown usage**, or):
 
 ```
 day2 platform resources reconcile-usage INSTANCE APP LOCAL_OPERATOR RECONCILIATION_JSON_FILE
 ```
+
+On GKE, the same reconciliation runs with the app stopped, through `day2 platform
+maintain reconcile-usage`, which confirms it against the reservation's quote.
 
 The reconciliation frees the capacity. The scheduler's next probe of that
 account comes within a minute; the first waiter that fits is admitted and

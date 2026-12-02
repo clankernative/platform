@@ -478,9 +478,11 @@ that cannot read the create's answer lists again before it answers.
   does under a one-slot budget ([LINEAR-SIMULATION.md](LINEAR-SIMULATION.md)).
   The waiting commands are not blocked and do not hold up other work; see
   [OPERATOR-RECOVERY.md](OPERATOR-RECOVERY.md#work-waiting-on-a-budget).
-  Locally, an installation administrator reconciles it; on GKE, an instance
-  operator or an administrator of the app's policy does, through
-  `day2 platform maintain reconcile-usage` (below). Locally, reconcile with:
+  An installation administrator reconciles it; an instance that names none,
+  such as a GKE serving instance without OAuth metadata, lets an administrator
+  of the app's policy do so instead (see RESOURCE-ENFORCEMENT.md, **Who may
+  reconcile**). On GKE that runs through `day2 platform maintain
+  reconcile-usage` (below). Locally, reconcile with:
 
   ```text
   day2 platform resources reconcile-usage INSTANCE APP LOCAL_OPERATOR RECONCILIATION_JSON_FILE
@@ -506,7 +508,10 @@ that cannot read the create's answer lists again before it answers.
     `day2_budget_unknown` with no row in `day2_budget_settlements`, and its
     row in `day2_budget_reservations` carries its `ledger_id`, which must be
     `day2_budget_meta`'s, and its quote (`request`). A reservation that is not
-    an unsettled unknown one there is refused and nothing changes.
+    an unsettled unknown one there is refused and nothing changes. The
+    session's own backup is read the same way before it asks for `reconcile`:
+    the confirmation shows the reservation's quote beside the `actual` it
+    settles.
   - `actual`: `concurrency` 0, since the attempt returned and nothing is in
     flight. The meter's calls and bytes are not kept for an unknown outcome,
     but the attempt never spends more than its reserved envelope: nothing is

@@ -1369,6 +1369,30 @@ fn private(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The unsettled unknown record of `reservation` in a verified backup copy:
+/// its quote and bounded provider correlation. The copy is of the stopped
+/// store that `day2 reconcile-usage` then changes. It is opened immutable,
+/// since nothing writes it: a store copied in WAL mode needs no WAL or
+/// shared-memory file to read, and the read leaves none in the backup.
+fn held_unknown(backup: &Path, reservation: &str) -> Result<Option<day2::budget::UnknownUsage>> {
+    let store = backup.join("app.sqlite");
+    let mut uri = String::from("file:");
+    for byte in store.to_str().context("non UTF-8 backup path")?.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri.push_str("?immutable=1");
+    let mut db = rusqlite::Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    let tx = db.transaction()?;
+    day2::budget::unknown_in(&tx, reservation)
+}
+
 // ---------------------------------------------------------------------------
 // The session.
 
@@ -3330,12 +3354,18 @@ impl Session {
                         .context("reconcile-usage returned no receipt")?;
                 ensure!(
                     receipt.request == reconcile
-                        && receipt.operator == operator
-                        && receipt.settlement.settled
-                        && !receipt.settlement.overrun
                         && receipt.settlement.reservation.id == reconcile.reservation
                         && receipt.settlement.reservation.ledger_id == reconcile.ledger_id,
                     "reconcile-usage returned another reservation's receipt"
+                );
+                ensure!(
+                    receipt.operator == operator,
+                    "reconcile-usage returned a receipt settled by {}, not {operator}",
+                    receipt.operator
+                );
+                ensure!(
+                    receipt.settlement.settled && !receipt.settlement.overrun,
+                    "reconcile-usage returned an unsettled or overrun receipt"
                 );
                 let result = json!({
                     "receipt": receipt,
@@ -4680,6 +4710,7 @@ impl Session {
     }
 
     pub fn confirm(&mut self) -> Result<Value> {
+        ensure!(!self.state.confirmed, "already confirmed");
         let (question, word) = match self.operation {
             Operation::Activate | Operation::Rollout => {
                 ensure!(
@@ -4732,27 +4763,58 @@ impl Session {
                 )
             }
             Operation::ReconcileUsage => {
-                ensure!(
-                    self.state.backup.is_some(),
-                    "confirm after the backup is copied"
+                let backup = self
+                    .state
+                    .backup
+                    .clone()
+                    .context("confirm after the backup is copied")?;
+                let reconcile = self.request.reconcile.clone().context("reconcile")?;
+                let held = held_unknown(&backup, &reconcile.reservation)
+                    .context("reading the reservation's quote from the verified backup")?;
+                self.record(
+                    "reconcile-quote",
+                    json!({"reservation": reconcile.reservation, "held": held}),
+                )?;
+                let amounts = |usage: &day2::budget::Consumption| {
+                    format!(
+                        "{} call(s), {} byte(s) and {} cost microunits",
+                        usage.calls, usage.bytes, usage.cost_microunits
+                    )
+                };
+                let quote = match &held {
+                    Some(held) => {
+                        // `day2 reconcile-usage` would refuse it against the
+                        // same store; nothing has changed yet.
+                        ensure!(
+                            reconcile.within(&held.quote),
+                            "budget_usage_reconciliation_exceeds_quote: {} is above reservation {}'s quote of {}; nothing was changed",
+                            amounts(&reconcile.actual),
+                            reconcile.reservation,
+                            amounts(&held.quote)
+                        );
+                        format!("quoted at {}", amounts(&held.quote))
+                    }
+                    None => "which the verified backup holds as no unsettled unknown record (a committed reconciliation with this id returns its receipt; anything else is refused)".to_owned(),
+                };
+                eprintln!(
+                    "   reservation {} on ledger {}, {quote}, settles at {}",
+                    reconcile.reservation,
+                    reconcile.ledger_id,
+                    amounts(&reconcile.actual)
                 );
-                let reconcile = self.request.reconcile.as_ref().context("reconcile")?;
                 (
                     format!(
-                        "Type 'reconcile' to settle unknown reservation {} of {} on ledger {} at {} call(s), {} byte(s) and {} cost microunits: ",
+                        "Type 'reconcile' to settle unknown reservation {} of {} on ledger {}, {quote}, at {}: ",
                         reconcile.reservation,
                         self.request.app,
                         reconcile.ledger_id,
-                        reconcile.actual.calls,
-                        reconcile.actual.bytes,
-                        reconcile.actual.cost_microunits
+                        amounts(&reconcile.actual)
                     ),
                     "reconcile",
                 )
             }
             _ => bail!("{} needs no confirmation", self.operation.name()),
         };
-        ensure!(!self.state.confirmed, "already confirmed");
         let by = if self.request.yes {
             "request yes"
         } else if self.tools.prompt.confirm(&question, word)? {

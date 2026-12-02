@@ -48,13 +48,30 @@ fn reviewed_unknown_usage_reconciliation_is_exact_and_never_changes_known_histor
         "req_4821"
     );
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // The one record a reconciliation settles, read alone, is the one the
+    // ledger lists; no other reservation has one.
+    let unknown = unknown_in(&tx, &reservation.id)?.context("the unknown record")?;
+    assert_eq!(unknown, inspect_in(&tx)?.unknown_usage[0]);
+    assert_eq!(unknown.quote.calls, 4);
+    assert_eq!(unknown_in(&tx, "physical-other")?, None);
     let mut missing = request.clone();
     missing.proof.clear();
     assert!(reconcile_usage_in(&tx, &operator, &missing).is_err());
     let receipt = reconcile_usage_in(&tx, &operator, &request)?;
     assert_eq!(receipt.operator, "operator");
     assert!(!receipt.settlement.overrun);
+    assert_eq!(unknown_in(&tx, &reservation.id)?, None);
     assert_eq!(reconcile_usage_in(&tx, &operator, &request)?, receipt);
+    // The same request under another operator names who settled it, rather
+    // than returning a receipt that names someone else.
+    let other = crate::authority_state::LocalOperator::assert_local("other")?;
+    let error = reconcile_usage_in(&tx, &other, &request)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "budget_usage_reconciliation_operator_conflict: operator already settled physical-unknown under this id"
+    );
     let mut changed = request.clone();
     changed.actual.calls = 1;
     assert!(
