@@ -380,8 +380,10 @@ impl PendingJobSender {
         original: &mut NativeAcquisition,
     ) -> Result<()> {
         ensure!(
-            self.progress == SenderProgress::Captured && self.packet.is_none()
-                && self.courier_message_input.is_none() && self.courier_message_visibility.is_none(),
+            self.progress == SenderProgress::Captured
+                && self.packet.is_none()
+                && self.courier_message_input.is_none()
+                && self.courier_message_visibility.is_none(),
             "backup_sender_admission_spent"
         );
         self.progress = SenderProgress::Preparing;
@@ -424,7 +426,9 @@ impl PendingJobSender {
             original.refuse();
         }
         match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            requested, retained_post, original_packet_post,
+            requested,
+            retained_post,
+            original_packet_post,
         ]) {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(result) => result,
@@ -442,7 +446,8 @@ impl PendingJobSender {
         original: &mut NativeAcquisition,
     ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let rustix::net::ReceivedPidfdTransferPacket::FourRights { packet, .. } = received else {
+            let rustix::net::ReceivedPidfdTransferPacket::FourRights { packet, .. } = received
+            else {
                 anyhow::bail!("backup_courier_capture_profile_changed");
             };
             self.admit_courier_borrowed(packet, expected_code, original)
@@ -466,7 +471,9 @@ impl PendingJobSender {
             original.refuse();
         }
         match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            requested, retained_post, original_packet_post,
+            requested,
+            retained_post,
+            original_packet_post,
         ]) {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(result) => result,
@@ -483,9 +490,15 @@ impl PendingJobSender {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.require_checked()?;
             other.require_checked()?;
-            self.sender.as_mut().expect("checked first courier sender")
+            self.sender
+                .as_mut()
+                .expect("checked first courier sender")
                 .check_same_submit_actor(
-                    other.sender.as_mut().expect("checked second courier sender"), original,
+                    other
+                        .sender
+                        .as_mut()
+                        .expect("checked second courier sender"),
+                    original,
                 )
         }));
         let first_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -503,7 +516,9 @@ impl PendingJobSender {
             original.refuse();
         }
         match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            requested, first_post, second_post,
+            requested,
+            first_post,
+            second_post,
         ]) {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(result) => result,
@@ -517,15 +532,18 @@ impl PendingJobSender {
         original: &mut NativeAcquisition,
     ) -> Result<()> {
         ensure!(
-            self.progress == SenderProgress::Captured && self.packet.is_none()
-                && self.courier_message_input.is_none() && self.courier_message_visibility.is_none(),
+            self.progress == SenderProgress::Captured
+                && self.packet.is_none()
+                && self.courier_message_input.is_none()
+                && self.courier_message_visibility.is_none(),
             "backup_sender_admission_spent"
         );
         self.progress = SenderProgress::Preparing;
         // Spend first, then install the actual duplicate before any metadata,
         // proc lookup, native admission or independent post can fail/unwind.
         self.courier_message_input = Some(File::from(rustix::io::fcntl_dupfd_cloexec(
-            received.process.as_fd(), 0,
+            received.process.as_fd(),
+            0,
         )?));
         self.courier_message_visibility = Some(received.credentials.process);
         ensure!(
@@ -534,7 +552,10 @@ impl PendingJobSender {
         );
         let actual = pidfs_data(received.process.as_fd(), original)?;
         let duplicate = pidfs_data(
-            self.courier_message_input.as_ref().expect("installed actual courier duplicate").as_fd(),
+            self.courier_message_input
+                .as_ref()
+                .expect("installed actual courier duplicate")
+                .as_fd(),
             original,
         )?;
         ensure!(actual == duplicate, "backup_courier_message_root_changed");
@@ -543,15 +564,23 @@ impl PendingJobSender {
 
     // One shared native policy/admission body for owned and borrowed inputs.
     // No role, CREATE witness, current grant or source authority is produced.
-    fn prepare_actor(&mut self, expected_code: &Digest, original: &mut NativeAcquisition) -> Result<()> {
+    fn prepare_actor(
+        &mut self,
+        expected_code: &Digest,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
         socket_profile(&self.socket, original)?;
         self.proc = Some(require_proc_view(original)?);
         let costs = HashCosts::disabled();
         // Failed initial raw admission creates no actor; mechanical cleanup
         // is permitted. EVERY successful owner is installed before later work.
         ensure!(
-            (self.packet.is_some() && self.courier_message_input.is_none() && self.courier_message_visibility.is_none())
-                || (self.packet.is_none() && self.courier_message_input.is_some() && self.courier_message_visibility.is_some()),
+            (self.packet.is_some()
+                && self.courier_message_input.is_none()
+                && self.courier_message_visibility.is_none())
+                || (self.packet.is_none()
+                    && self.courier_message_input.is_some()
+                    && self.courier_message_visibility.is_some()),
             "backup_sender_message_input_changed"
         );
         self.process = Some(if let Some(packet) = self.packet.take() {
@@ -559,8 +588,13 @@ impl PendingJobSender {
         } else {
             // The same private admission as receive; no synthetic packet.
             MessageProcess::observe(
-                self.courier_message_input.take().expect("installed actual courier duplicate").into(),
-                self.courier_message_visibility.take().expect("same received kernel visibility"),
+                self.courier_message_input
+                    .take()
+                    .expect("installed actual courier duplicate")
+                    .into(),
+                self.courier_message_visibility
+                    .take()
+                    .expect("same received kernel visibility"),
                 expected_code,
                 original,
                 &costs,
@@ -700,12 +734,13 @@ impl PendingJobSender {
                 Some(packet) => super::live_borrowed(packet.process.as_fd(), original),
                 None => Ok(()),
             }));
-        let courier_input_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match self.courier_message_input.as_ref() {
-                Some(input) => pidfs_data(input.as_fd(), original).map(|_| ()),
-                None => Ok(()),
-            }
-        }));
+        let courier_input_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                match self.courier_message_input.as_ref() {
+                    Some(input) => pidfs_data(input.as_fd(), original).map(|_| ()),
+                    None => Ok(()),
+                }
+            }));
         let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
             socket_post,
             proc_post,
@@ -1614,29 +1649,40 @@ mod tests {
         let (socket, _other) = pair()?;
         let mut pending = PendingJobSender::capture(Rc::new(File::from(socket)));
         let mut original = NativeAcquisition::begin(5)?;
-        let error = pending.admit_courier_borrowed(
-            &packet,
-            &Digest::new(b"deliberately unselected courier executable"),
-            &mut original,
-        ).unwrap_err();
+        let error = pending
+            .admit_courier_borrowed(
+                &packet,
+                &Digest::new(b"deliberately unselected courier executable"),
+                &mut original,
+            )
+            .unwrap_err();
         assert!(matches!(pending.progress, SenderProgress::Refused));
-        assert!(pending.sender.is_none() && pending.process.is_none() && pending.connector.is_none());
+        assert!(
+            pending.sender.is_none() && pending.process.is_none() && pending.connector.is_none()
+        );
         if packet.credentials.user != 10001 || packet.credentials.group != 10001 {
             // This fixed primary is before native admission. Even an original
             // post refusal (e.g. an unsupported PIDFS) cannot replace it.
             assert_eq!(error.to_string(), "backup_submit_sender_user");
-            let duplicate = pending.courier_message_input.as_ref().expect("retained actual duplicate");
+            let duplicate = pending
+                .courier_message_input
+                .as_ref()
+                .expect("retained actual duplicate");
             let held = rustix::fs::fstat(duplicate)?;
             assert_eq!((held.st_dev, held.st_ino), (before.st_dev, before.st_ino));
             assert!(rustix::io::fcntl_getfd(duplicate)?.contains(rustix::io::FdFlags::CLOEXEC));
             assert!(pending.courier_message_visibility == Some(packet.credentials.process));
         }
         let mut later = NativeAcquisition::begin(5)?;
-        assert!(pending.admit_courier_borrowed(
-            &packet,
-            &Digest::new(b"later code cannot repair a spent attempt"),
-            &mut later,
-        ).is_err());
+        assert!(
+            pending
+                .admit_courier_borrowed(
+                    &packet,
+                    &Digest::new(b"later code cannot repair a spent attempt"),
+                    &mut later,
+                )
+                .is_err()
+        );
         drop(pending);
         let after = rustix::fs::fstat(&packet.process)?;
         assert_eq!((after.st_dev, after.st_ino), (before.st_dev, before.st_ino));
@@ -1646,7 +1692,8 @@ mod tests {
     }
 
     #[test]
-    fn actual_courier_duplicate_exhaustion_is_isolated_and_keeps_the_original_packet() -> Result<()> {
+    fn actual_courier_duplicate_exhaustion_is_isolated_and_keeps_the_original_packet() -> Result<()>
+    {
         const CASE: &str = "security_epoch::native_enrollment::process::backup_anchor::tests::courier_duplicate_exhaustion_child";
         let output = std::process::Command::new(std::env::current_exe()?)
             .args(["--exact", CASE, "--ignored", "--nocapture"])
@@ -1676,9 +1723,13 @@ mod tests {
         let previous = rustix::process::getrlimit(rustix::process::Resource::Nofile);
         let limit = previous.current.unwrap_or(64).min(64);
         ensure!(limit >= 16, "courier_duplicate_fixture_descriptor_limit");
-        rustix::process::setrlimit(rustix::process::Resource::Nofile, rustix::process::Rlimit {
-            current: Some(limit), maximum: previous.maximum,
-        })?;
+        rustix::process::setrlimit(
+            rustix::process::Resource::Nofile,
+            rustix::process::Rlimit {
+                current: Some(limit),
+                maximum: previous.maximum,
+            },
+        )?;
         let mut held = Vec::new();
         loop {
             match rustix::fs::open("/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()) {
@@ -1687,21 +1738,38 @@ mod tests {
                 Err(error) => return Err(error.into()),
             }
         }
-        let error = pending.admit_courier_borrowed(
-            &packet, &Digest::new(b"no actor may be admitted"), &mut original,
-        ).unwrap_err();
+        let error = pending
+            .admit_courier_borrowed(
+                &packet,
+                &Digest::new(b"no actor may be admitted"),
+                &mut original,
+            )
+            .unwrap_err();
         // Release only the fixture's filler descriptors after all real posts.
         drop(held);
-        assert_eq!(error.downcast_ref::<rustix::io::Errno>(), Some(&rustix::io::Errno::MFILE));
+        assert_eq!(
+            error.downcast_ref::<rustix::io::Errno>(),
+            Some(&rustix::io::Errno::MFILE)
+        );
         assert!(matches!(pending.progress, SenderProgress::Refused));
-        assert!(pending.courier_message_input.is_none() && pending.courier_message_visibility.is_none());
-        assert!(pending.process.is_none() && pending.connector.is_none() && pending.sender.is_none());
+        assert!(
+            pending.courier_message_input.is_none() && pending.courier_message_visibility.is_none()
+        );
+        assert!(
+            pending.process.is_none() && pending.connector.is_none() && pending.sender.is_none()
+        );
         let after = rustix::fs::fstat(&packet.process)?;
         assert_eq!((before.st_dev, before.st_ino), (after.st_dev, after.st_ino));
         let mut later = NativeAcquisition::begin(5)?;
-        assert!(pending.admit_courier_borrowed(
-            &packet, &Digest::new(b"recovery cannot restore the spent attempt"), &mut later,
-        ).is_err());
+        assert!(
+            pending
+                .admit_courier_borrowed(
+                    &packet,
+                    &Digest::new(b"recovery cannot restore the spent attempt"),
+                    &mut later,
+                )
+                .is_err()
+        );
         drop(pending);
         assert!(rustix::io::fcntl_getfd(&packet.process)?.contains(rustix::io::FdFlags::CLOEXEC));
         Ok(())
@@ -1710,39 +1778,62 @@ mod tests {
     fn self_four_packet() -> Result<net::ReceivedPidfdTransferPacket> {
         let (recv, send) = pair()?;
         receiver(&recv)?;
-        let files: Vec<_> = (0..4).map(|_| rustix::fs::open(
-            "/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty(),
-        )).collect::<std::result::Result<_, _>>()?;
+        let files: Vec<_> = (0..4)
+            .map(|_| rustix::fs::open("/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()))
+            .collect::<std::result::Result<_, _>>()?;
         let rights = files.iter().map(AsFd::as_fd).collect::<Vec<_>>();
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
         let mut ancillary = net::SendAncillaryBuffer::new(&mut space);
         ensure!(ancillary.push(net::SendAncillaryMessage::ScmRights(&rights)));
-        let sent = net::sendmsg(&send, &[IoSlice::new(b"four actual fixture rights")],
-            &mut ancillary, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?;
+        let sent = net::sendmsg(
+            &send,
+            &[IoSlice::new(b"four actual fixture rights")],
+            &mut ancillary,
+            SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+        )?;
         ensure!(sent == b"four actual fixture rights".len());
         let mut attempt = net::PidfdReceiveAttempt::new();
-        let mut bytes = [0;64];
-        attempt.receive_once(&recv, &mut [IoSliceMut::new(&mut bytes)], net::PidfdReceiveProfile::FourRights)?;
-        attempt.take_validated_data().context("courier_fixture_four_packet_missing")
+        let mut bytes = [0; 64];
+        attempt.receive_once(
+            &recv,
+            &mut [IoSliceMut::new(&mut bytes)],
+            net::PidfdReceiveProfile::FourRights,
+        )?;
+        attempt
+            .take_validated_data()
+            .context("courier_fixture_four_packet_missing")
     }
 
     #[test]
     fn actual_courier_capture_refusal_retains_the_complete_four_packet() -> Result<()> {
         let packet = self_four_packet()?;
-        let net::ReceivedPidfdTransferPacket::FourRights { packet: message, rights } = &packet else {
+        let net::ReceivedPidfdTransferPacket::FourRights {
+            packet: message,
+            rights,
+        } = &packet
+        else {
             anyhow::bail!("courier_fixture_wrong_profile");
         };
         let before = rustix::fs::fstat(&message.process)?;
         let (socket, _other) = pair()?;
         let mut pending = PendingJobSender::capture(Rc::new(File::from(socket)));
         let mut original = NativeAcquisition::begin(5)?;
-        assert!(pending.admit_courier_capture_borrowed(&packet,
-            &Digest::new(b"unselected courier executable"), &mut original).is_err());
-        assert!(matches!(pending.progress,SenderProgress::Refused));
-        assert!(pending.sender.is_none() && pending.process.is_none() && pending.connector.is_none());
+        assert!(
+            pending
+                .admit_courier_capture_borrowed(
+                    &packet,
+                    &Digest::new(b"unselected courier executable"),
+                    &mut original
+                )
+                .is_err()
+        );
+        assert!(matches!(pending.progress, SenderProgress::Refused));
+        assert!(
+            pending.sender.is_none() && pending.process.is_none() && pending.connector.is_none()
+        );
         drop(pending);
         let after = rustix::fs::fstat(&message.process)?;
-        assert_eq!((before.st_dev,before.st_ino),(after.st_dev,after.st_ino));
+        assert_eq!((before.st_dev, before.st_ino), (after.st_dev, after.st_ino));
         for right in rights {
             rustix::fs::fstat(right)?;
             assert!(rustix::io::fcntl_getfd(right)?.contains(rustix::io::FdFlags::CLOEXEC));
@@ -1751,20 +1842,33 @@ mod tests {
     }
 
     #[test]
-    fn actual_wrong_courier_profile_permanently_refuses_before_another_real_capture() -> Result<()> {
+    fn actual_wrong_courier_profile_permanently_refuses_before_another_real_capture() -> Result<()>
+    {
         let wrong = net::ReceivedPidfdTransferPacket::NoRights(self_packet()?);
         let (socket, _other) = pair()?;
         let mut pending = PendingJobSender::capture(Rc::new(File::from(socket)));
         let mut original = NativeAcquisition::begin(5)?;
-        let error = pending.admit_courier_capture_borrowed(&wrong,
-            &Digest::new(b"no native admission on wrong profile"), &mut original).unwrap_err();
-        assert_eq!(error.to_string(),"backup_courier_capture_profile_changed");
-        assert!(matches!(pending.progress,SenderProgress::Refused));
+        let error = pending
+            .admit_courier_capture_borrowed(
+                &wrong,
+                &Digest::new(b"no native admission on wrong profile"),
+                &mut original,
+            )
+            .unwrap_err();
+        assert_eq!(error.to_string(), "backup_courier_capture_profile_changed");
+        assert!(matches!(pending.progress, SenderProgress::Refused));
         assert!(pending.sender.is_none() && pending.courier_message_input.is_none());
         let correct = self_four_packet()?;
         let mut later = NativeAcquisition::begin(5)?;
-        assert!(pending.admit_courier_capture_borrowed(&correct,
-            &Digest::new(b"new packet cannot repair spent root"), &mut later).is_err());
+        assert!(
+            pending
+                .admit_courier_capture_borrowed(
+                    &correct,
+                    &Digest::new(b"new packet cannot repair spent root"),
+                    &mut later
+                )
+                .is_err()
+        );
         assert!(pending.sender.is_none());
         Ok(())
     }
@@ -1776,9 +1880,13 @@ mod tests {
         let mut first = PendingJobSender::capture(Rc::clone(&socket));
         let mut second = PendingJobSender::capture(socket);
         let mut original = NativeAcquisition::begin(5)?;
-        assert!(first.check_same_courier_sender(&mut second, &mut original).is_err());
-        assert!(matches!(first.progress,SenderProgress::Refused));
-        assert!(matches!(second.progress,SenderProgress::Refused));
+        assert!(
+            first
+                .check_same_courier_sender(&mut second, &mut original)
+                .is_err()
+        );
+        assert!(matches!(first.progress, SenderProgress::Refused));
+        assert!(matches!(second.progress, SenderProgress::Refused));
         assert!(first.sender.is_none() && second.sender.is_none());
         Ok(())
     }

@@ -1758,7 +1758,10 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
     }
     for (from, to) in [
         ("self.prepare_actor(expected_code, original)", "Ok(())"),
-        ("if let Some(packet) = self.packet.take()", "if let Some(packet) = unrelated()"),
+        (
+            "if let Some(packet) = self.packet.take()",
+            "if let Some(packet) = unrelated()",
+        ),
         (
             "MessageProcess::receive(packet, expected_code, original, &costs)?",
             "process_from_numeric_pid()?",
@@ -5046,7 +5049,11 @@ fn job_sender_custody_contract(methods: &std::collections::BTreeMap<(&str, &str)
         true
     };
     let receive = &methods[&("ScheduledJobSender", "receive")];
-    let prepare = &format!("{} {}", methods[&("PendingJobSender", "prepare")], methods[&("PendingJobSender", "prepare_actor")]);
+    let prepare = &format!(
+        "{} {}",
+        methods[&("PendingJobSender", "prepare")],
+        methods[&("PendingJobSender", "prepare_actor")]
+    );
     let post = &methods[&("PendingJobSender", "post_retained")];
     let process = &methods[&("PendingJobSender", "post_process")];
     let connector = &methods[&("PendingJobSender", "post_connector")];
@@ -5113,7 +5120,10 @@ fn job_sender_custody_contract(methods: &std::collections::BTreeMap<(&str, &str)
                 "self.progress = SenderProgress::Checked;",
             ],
         )
-        && methods[&("PendingJobSender", "prepare")].matches(&fragment("self.prepare_actor(expected_code, original)")).count() == 1
+        && methods[&("PendingJobSender", "prepare")]
+            .matches(&fragment("self.prepare_actor(expected_code, original)"))
+            .count()
+            == 1
         && prepare.contains(&fragment("self.packet.take()"))
         && [(process, "process"), (connector, "connector")]
             .iter()
@@ -5192,7 +5202,12 @@ fn actual_job_sender_installs_each_admitted_owner_before_later_work_and_posts_be
     // Mutate the actual parsed method tokens. Canonical comparison omits commas
     // (including formatter-only trailing commas), so mutants are never reparsed.
     for (owner, method, from, to) in [
-        ("PendingJobSender", "prepare", "self.prepare_actor(expected_code, original)", "Ok(())"),
+        (
+            "PendingJobSender",
+            "prepare",
+            "self.prepare_actor(expected_code, original)",
+            "Ok(())",
+        ),
         (
             "PendingJobSender",
             "post_retained",
@@ -5274,15 +5289,30 @@ fn borrowed_courier_sender_contract(source: &str) -> bool {
         fn admit_courier_borrowed(&mut self, received: &rustix::net::ReceivedPidfdPacket,
             expected_code: &Digest, original: &mut NativeAcquisition) -> Result<()>
     };
-    if canonical(admit.sig.to_token_stream()).to_string() != canonical(expected.to_token_stream()).to_string() {
+    if canonical(admit.sig.to_token_stream()).to_string()
+        != canonical(expected.to_token_stream()).to_string()
+    {
         return false;
     }
     for (index, name, expected) in [
         (1, "retained_post", "self.post_retained(original)"),
-        (2, "original_packet_post", "pidfs_data(received.process.as_fd(), original).map(|_| ())"),
+        (
+            2,
+            "original_packet_post",
+            "pidfs_data(received.process.as_fd(), original).map(|_| ())",
+        ),
     ] {
-        let Some(actual) = admit.block.stmts.get(index).and_then(|s| outer_caught_expression(s, name)) else { return false; };
-        if canonical(outer_post_expression(actual).to_token_stream()).to_string() != fragment(expected) {
+        let Some(actual) = admit
+            .block
+            .stmts
+            .get(index)
+            .and_then(|s| outer_caught_expression(s, name))
+        else {
+            return false;
+        };
+        if canonical(outer_post_expression(actual).to_token_stream()).to_string()
+            != fragment(expected)
+        {
             return false;
         }
     }
@@ -5295,124 +5325,222 @@ fn borrowed_courier_sender_contract(source: &str) -> bool {
         let mut suffix = body;
         for piece in pieces {
             let expected = fragment(piece);
-            let Some(at) = suffix.find(&expected) else { return false; };
-            suffix = &suffix[at+expected.len()..];
+            let Some(at) = suffix.find(&expected) else {
+                return false;
+            };
+            suffix = &suffix[at + expected.len()..];
         }
         true
     };
-    ordered(&a, &[
-        "let requested=std::panic::catch_unwind",
-        "self.prepare_courier_borrowed(received, expected_code, original)?;",
-        "self.require_checked()",
-        "let retained_post=",
-        "let original_packet_post=",
-        "!matches!(&requested,Ok(Ok(()))) || !matches!(&retained_post,Ok(Ok(()))) || !matches!(&original_packet_post,Ok(Ok(())))",
-        "self.refuse(); original.refuse();",
-        "settle_scheduled_backup_posts([requested,retained_post,original_packet_post])",
-        "Err(panic)=>std::panic::resume_unwind(panic)",
-        "Ok(result)=>result",
-    ]) && a.matches(&fragment("std::panic::catch_unwind")).count()==3
-        && ordered(&p, &[
-            "self.progress==SenderProgress::Captured && self.packet.is_none() && self.courier_message_input.is_none() && self.courier_message_visibility.is_none()",
-            "self.progress=SenderProgress::Preparing;",
-            "self.courier_message_input=Some(File::from(rustix::io::fcntl_dupfd_cloexec(received.process.as_fd(),0,)?));",
-            "self.courier_message_visibility=Some(received.credentials.process);",
-            "received.credentials.user==10001 && received.credentials.group==10001",
-            "let actual=pidfs_data(received.process.as_fd(),original)?;",
-            "let duplicate=pidfs_data(self.courier_message_input.as_ref().expect(\"installed actual courier duplicate\").as_fd(), original,)?;",
-            "actual==duplicate",
-            "self.prepare_actor(expected_code,original)",
-        ])
-        && p.matches(&fragment("fcntl_dupfd_cloexec")).count()==1
-        && p.matches(&fragment("self.prepare_actor(expected_code,original)")).count()==1
-        && ordered(&n, &[
-            "socket_profile(&self.socket,original)?;",
-            "self.proc=Some(require_proc_view(original)?);",
-            "(self.packet.is_some() && self.courier_message_input.is_none() && self.courier_message_visibility.is_none()) || (self.packet.is_none() && self.courier_message_input.is_some() && self.courier_message_visibility.is_some())",
-            "self.process=Some",
-            "if let Some(packet)=self.packet.take()",
-            "MessageProcess::receive(packet,expected_code,original,&costs)?",
-            "MessageProcess::observe(self.courier_message_input.take().expect(\"installed actual courier duplicate\").into(),self.courier_message_visibility.take().expect(\"same received kernel visibility\"),expected_code,original,&costs,)?",
-            "let credentials=nix::sys::socket::getsockopt",
-            "self.connector_input=Some",
-            "MessageProcess::check_same_actor",
-            "self.sender=Some",
-            "self.sender.as_mut().expect(\"installed whole actual sender\").check(original)?;",
-        ])
-        && ![a,p,n].iter().any(|v| v.contains(&fragment("NativeAcquisition::begin")) || v.contains("ReceivedPidfdPacket {"))
+    ordered(
+        &a,
+        &[
+            "let requested=std::panic::catch_unwind",
+            "self.prepare_courier_borrowed(received, expected_code, original)?;",
+            "self.require_checked()",
+            "let retained_post=",
+            "let original_packet_post=",
+            "!matches!(&requested,Ok(Ok(()))) || !matches!(&retained_post,Ok(Ok(()))) || !matches!(&original_packet_post,Ok(Ok(())))",
+            "self.refuse(); original.refuse();",
+            "settle_scheduled_backup_posts([requested,retained_post,original_packet_post])",
+            "Err(panic)=>std::panic::resume_unwind(panic)",
+            "Ok(result)=>result",
+        ],
+    ) && a.matches(&fragment("std::panic::catch_unwind")).count() == 3
+        && ordered(
+            &p,
+            &[
+                "self.progress==SenderProgress::Captured && self.packet.is_none() && self.courier_message_input.is_none() && self.courier_message_visibility.is_none()",
+                "self.progress=SenderProgress::Preparing;",
+                "self.courier_message_input=Some(File::from(rustix::io::fcntl_dupfd_cloexec(received.process.as_fd(),0,)?));",
+                "self.courier_message_visibility=Some(received.credentials.process);",
+                "received.credentials.user==10001 && received.credentials.group==10001",
+                "let actual=pidfs_data(received.process.as_fd(),original)?;",
+                "let duplicate=pidfs_data(self.courier_message_input.as_ref().expect(\"installed actual courier duplicate\").as_fd(), original,)?;",
+                "actual==duplicate",
+                "self.prepare_actor(expected_code,original)",
+            ],
+        )
+        && p.matches(&fragment("fcntl_dupfd_cloexec")).count() == 1
+        && p.matches(&fragment("self.prepare_actor(expected_code,original)"))
+            .count()
+            == 1
+        && ordered(
+            &n,
+            &[
+                "socket_profile(&self.socket,original)?;",
+                "self.proc=Some(require_proc_view(original)?);",
+                "(self.packet.is_some() && self.courier_message_input.is_none() && self.courier_message_visibility.is_none()) || (self.packet.is_none() && self.courier_message_input.is_some() && self.courier_message_visibility.is_some())",
+                "self.process=Some",
+                "if let Some(packet)=self.packet.take()",
+                "MessageProcess::receive(packet,expected_code,original,&costs)?",
+                "MessageProcess::observe(self.courier_message_input.take().expect(\"installed actual courier duplicate\").into(),self.courier_message_visibility.take().expect(\"same received kernel visibility\"),expected_code,original,&costs,)?",
+                "let credentials=nix::sys::socket::getsockopt",
+                "self.connector_input=Some",
+                "MessageProcess::check_same_actor",
+                "self.sender=Some",
+                "self.sender.as_mut().expect(\"installed whole actual sender\").check(original)?;",
+            ],
+        )
+        && ![a, p, n].iter().any(|v| {
+            v.contains(&fragment("NativeAcquisition::begin")) || v.contains("ReceivedPidfdPacket {")
+        })
 }
 
 #[test]
-fn actual_borrowed_courier_admission_retains_real_input_uses_shared_native_body_and_posts_original_independently() {
-    let source=include_str!("process/backup_anchor.rs");
+fn actual_borrowed_courier_admission_retains_real_input_uses_shared_native_body_and_posts_original_independently()
+ {
+    let source = include_str!("process/backup_anchor.rs");
     assert!(borrowed_courier_sender_contract(source));
     let actual_duplicate = outer_actual_call_target(
-        source, "PendingJobSender", "prepare_courier_borrowed", "rustix::io::fcntl_dupfd_cloexec",
+        source,
+        "PendingJobSender",
+        "prepare_courier_borrowed",
+        "rustix::io::fcntl_dupfd_cloexec",
     );
     let changed = outer_mutate_method(
-        source, "PendingJobSender", "prepare_courier_borrowed", &actual_duplicate,
+        source,
+        "PendingJobSender",
+        "prepare_courier_borrowed",
+        &actual_duplicate,
         "rustix::io::fcntl_dupfd_cloexec(foreign.as_fd(),0)",
     );
     assert!(!borrowed_courier_sender_contract(&changed));
     for (method, from, to) in [
-        ("prepare_courier_borrowed", "self.progress=SenderProgress::Preparing;", ""),
-        ("prepare_courier_borrowed", "let actual=pidfs_data", "let actual=unrelated"),
-        ("prepare_courier_borrowed", "self.courier_message_visibility=Some(received.credentials.process);", "self.courier_message_visibility=Some(foreign);") ,
-        ("prepare_courier_borrowed", "received.credentials.user==10001 && received.credentials.group==10001", "true"),
+        (
+            "prepare_courier_borrowed",
+            "self.progress=SenderProgress::Preparing;",
+            "",
+        ),
+        (
+            "prepare_courier_borrowed",
+            "let actual=pidfs_data",
+            "let actual=unrelated",
+        ),
+        (
+            "prepare_courier_borrowed",
+            "self.courier_message_visibility=Some(received.credentials.process);",
+            "self.courier_message_visibility=Some(foreign);",
+        ),
+        (
+            "prepare_courier_borrowed",
+            "received.credentials.user==10001 && received.credentials.group==10001",
+            "true",
+        ),
         ("prepare_courier_borrowed", "actual==duplicate", "true"),
-        ("prepare_courier_borrowed", "self.prepare_actor(expected_code,original)", "Ok(())"),
-        ("prepare_actor", "MessageProcess::receive(packet,expected_code,original,&costs)?", "unrelated()?"),
-        ("prepare_actor", "self.courier_message_input.take()", "foreign.take()"),
-        ("prepare_actor", "self.courier_message_visibility.take()", "foreign.take()"),
-        ("prepare_actor", "self.sender.as_mut().expect(\"installed whole actual sender\").check(original)?;", ""),
-        ("admit_courier_borrowed", "self.post_retained(original)", "Ok(())"),
-        ("admit_courier_borrowed", "pidfs_data(received.process.as_fd(),original)", "unrelated()"),
-        ("admit_courier_borrowed", "[requested,retained_post,original_packet_post,]", "[retained_post,requested,original_packet_post,]"),
+        (
+            "prepare_courier_borrowed",
+            "self.prepare_actor(expected_code,original)",
+            "Ok(())",
+        ),
+        (
+            "prepare_actor",
+            "MessageProcess::receive(packet,expected_code,original,&costs)?",
+            "unrelated()?",
+        ),
+        (
+            "prepare_actor",
+            "self.courier_message_input.take()",
+            "foreign.take()",
+        ),
+        (
+            "prepare_actor",
+            "self.courier_message_visibility.take()",
+            "foreign.take()",
+        ),
+        (
+            "prepare_actor",
+            "self.sender.as_mut().expect(\"installed whole actual sender\").check(original)?;",
+            "",
+        ),
+        (
+            "admit_courier_borrowed",
+            "self.post_retained(original)",
+            "Ok(())",
+        ),
+        (
+            "admit_courier_borrowed",
+            "pidfs_data(received.process.as_fd(),original)",
+            "unrelated()",
+        ),
+        (
+            "admit_courier_borrowed",
+            "[requested,retained_post,original_packet_post,]",
+            "[retained_post,requested,original_packet_post,]",
+        ),
     ] {
         let changed = outer_mutate_method(source, "PendingJobSender", method, from, to);
-        assert!(!borrowed_courier_sender_contract(&changed), "mutation escaped {method}/{from}");
+        assert!(
+            !borrowed_courier_sender_contract(&changed),
+            "mutation escaped {method}/{from}"
+        );
     }
 }
-
 
 fn same_message_admission_core_contract(process: &str, anchor: &str) -> bool {
     let receive = outer_selected_method(process, "MessageProcess", "receive");
     let expected: syn::Block = syn::parse_quote!({
-        Self::observe(packet.process, packet.credentials.process, expected_code, acquisition, costs)
+        Self::observe(
+            packet.process,
+            packet.credentials.process,
+            expected_code,
+            acquisition,
+            costs,
+        )
     });
-    canonical(receive.block.to_token_stream()).to_string() == canonical(expected.to_token_stream()).to_string()
+    canonical(receive.block.to_token_stream()).to_string()
+        == canonical(expected.to_token_stream()).to_string()
         && borrowed_courier_sender_contract(anchor)
 }
 
 #[test]
 fn actual_borrowed_courier_and_normal_message_admission_share_one_core_and_cannot_drift() {
-    let process=include_str!("process.rs");
-    let anchor=include_str!("process/backup_anchor.rs");
-    assert!(same_message_admission_core_contract(process,anchor));
-    for (from,to) in [
+    let process = include_str!("process.rs");
+    let anchor = include_str!("process/backup_anchor.rs");
+    assert!(same_message_admission_core_contract(process, anchor));
+    for (from, to) in [
         ("packet.process", "foreign_process"),
         ("packet.credentials.process", "foreign_visibility"),
         ("expected_code", "foreign_code"),
         ("acquisition", "foreign_original"),
     ] {
         // Mutate only the actual call so parameter declarations remain exact.
-        let call = outer_actual_call_target(process,"MessageProcess","receive","Self::observe");
-        let from=fragment(from);let to=fragment(to);
-        let mut expression: syn::ExprCall=syn::parse_str(&call).unwrap();
-        let tokens=canonical(expression.to_token_stream()).to_string();
-        assert_eq!(tokens.matches(&from).count(),1);
+        let call = outer_actual_call_target(process, "MessageProcess", "receive", "Self::observe");
+        let from = fragment(from);
+        let to = fragment(to);
+        let mut expression: syn::ExprCall = syn::parse_str(&call).unwrap();
+        let tokens = canonical(expression.to_token_stream()).to_string();
+        assert_eq!(tokens.matches(&from).count(), 1);
         // Complete source call tokens retain delimiters and argument commas.
-        let from_tokens: proc_macro2::TokenStream=from.parse().unwrap();
-        let to_tokens: proc_macro2::TokenStream=to.parse().unwrap();
-        let mut targets=0;
-        expression=syn::parse2(outer_replace_tokens(expression.to_token_stream(),&from_tokens,&to_tokens,&mut targets)).unwrap();
-        assert_eq!(targets,1);
-        let changed=outer_mutate_method(process,"MessageProcess","receive",&call,&expression.to_token_stream().to_string());
-        assert!(!same_message_admission_core_contract(&changed,anchor));
+        let from_tokens: proc_macro2::TokenStream = from.parse().unwrap();
+        let to_tokens: proc_macro2::TokenStream = to.parse().unwrap();
+        let mut targets = 0;
+        expression = syn::parse2(outer_replace_tokens(
+            expression.to_token_stream(),
+            &from_tokens,
+            &to_tokens,
+            &mut targets,
+        ))
+        .unwrap();
+        assert_eq!(targets, 1);
+        let changed = outer_mutate_method(
+            process,
+            "MessageProcess",
+            "receive",
+            &call,
+            &expression.to_token_stream().to_string(),
+        );
+        assert!(!same_message_admission_core_contract(&changed, anchor));
     }
-    let call=outer_actual_call_target(process,"MessageProcess","receive","Self::observe");
-    let changed=outer_mutate_method(process,"MessageProcess","receive",&call,&format!("{{ require_extra_check()?; {call} }}"));
-    assert!(!same_message_admission_core_contract(&changed,anchor));
+    let call = outer_actual_call_target(process, "MessageProcess", "receive", "Self::observe");
+    let changed = outer_mutate_method(
+        process,
+        "MessageProcess",
+        "receive",
+        &call,
+        &format!("{{ require_extra_check()?; {call} }}"),
+    );
+    assert!(!same_message_admission_core_contract(&changed, anchor));
 }
 
 fn retained_sender_attempt_contract(channel: &str, process: &str) -> bool {
@@ -8772,7 +8900,8 @@ fn actual_receive_and_response_revalidation_share_the_same_key_and_whole_process
 }
 
 fn courier_two_packet_sender_contract(source: &str) -> bool {
-    let capture = outer_selected_method(source, "PendingJobSender", "admit_courier_capture_borrowed");
+    let capture =
+        outer_selected_method(source, "PendingJobSender", "admit_courier_capture_borrowed");
     let join = outer_selected_method(source, "PendingJobSender", "check_same_courier_sender");
     let expected_capture: syn::Signature = syn::parse_quote!(
         fn admit_courier_capture_borrowed(&mut self,
@@ -8783,8 +8912,11 @@ fn courier_two_packet_sender_contract(source: &str) -> bool {
         fn check_same_courier_sender(&mut self, other: &mut Self,
             original: &mut NativeAcquisition) -> Result<()>
     );
-    if canonical(capture.sig.to_token_stream()).to_string() != canonical(expected_capture.to_token_stream()).to_string()
-        || canonical(join.sig.to_token_stream()).to_string() != canonical(expected_join.to_token_stream()).to_string() {
+    if canonical(capture.sig.to_token_stream()).to_string()
+        != canonical(expected_capture.to_token_stream()).to_string()
+        || canonical(join.sig.to_token_stream()).to_string()
+            != canonical(expected_join.to_token_stream()).to_string()
+    {
         return false;
     }
     let expected_requested: syn::Expr = syn::parse_quote!({
@@ -8793,15 +8925,37 @@ fn courier_two_packet_sender_contract(source: &str) -> bool {
         };
         self.admit_courier_borrowed(packet, expected_code, original)
     });
-    let Some(requested) = capture.block.stmts.first().and_then(|s| outer_caught_expression(s, "requested")) else {return false;};
-    if canonical(requested.to_token_stream()).to_string() != canonical(expected_requested.to_token_stream()).to_string() {return false;}
+    let Some(requested) = capture
+        .block
+        .stmts
+        .first()
+        .and_then(|s| outer_caught_expression(s, "requested"))
+    else {
+        return false;
+    };
+    if canonical(requested.to_token_stream()).to_string()
+        != canonical(expected_requested.to_token_stream()).to_string()
+    {
+        return false;
+    }
     for (method, index, name, expected) in [
         (&capture, 1, "retained_post", "self.post_retained(original)"),
         (&join, 1, "first_post", "self.post_retained(original)"),
         (&join, 2, "second_post", "other.post_retained(original)"),
     ] {
-        let Some(actual) = method.block.stmts.get(index).and_then(|s| outer_caught_expression(s, name)) else {return false;};
-        if canonical(outer_post_expression(actual).to_token_stream()).to_string() != fragment(expected) {return false;}
+        let Some(actual) = method
+            .block
+            .stmts
+            .get(index)
+            .and_then(|s| outer_caught_expression(s, name))
+        else {
+            return false;
+        };
+        if canonical(outer_post_expression(actual).to_token_stream()).to_string()
+            != fragment(expected)
+        {
+            return false;
+        }
     }
     let expected_packet_post: syn::Expr = syn::parse_quote!({
         let packet = match received {
@@ -8811,56 +8965,150 @@ fn courier_two_packet_sender_contract(source: &str) -> bool {
         };
         pidfs_data(packet.process.as_fd(), original).map(|_| ())
     });
-    let Some(packet_post) = capture.block.stmts.get(2).and_then(|s| outer_caught_expression(s, "original_packet_post")) else {return false;};
-    if canonical(packet_post.to_token_stream()).to_string() != canonical(expected_packet_post.to_token_stream()).to_string() {return false;}
+    let Some(packet_post) = capture
+        .block
+        .stmts
+        .get(2)
+        .and_then(|s| outer_caught_expression(s, "original_packet_post"))
+    else {
+        return false;
+    };
+    if canonical(packet_post.to_token_stream()).to_string()
+        != canonical(expected_packet_post.to_token_stream()).to_string()
+    {
+        return false;
+    }
     let expected_joined: syn::Expr = syn::parse_quote!({
         self.require_checked()?;
         other.require_checked()?;
-        self.sender.as_mut().expect("checked first courier sender")
-            .check_same_submit_actor(other.sender.as_mut().expect("checked second courier sender"), original)
+        self.sender
+            .as_mut()
+            .expect("checked first courier sender")
+            .check_same_submit_actor(
+                other
+                    .sender
+                    .as_mut()
+                    .expect("checked second courier sender"),
+                original,
+            )
     });
-    let Some(joined) = join.block.stmts.first().and_then(|s| outer_caught_expression(s, "requested")) else {return false;};
-    if canonical(joined.to_token_stream()).to_string() != canonical(expected_joined.to_token_stream()).to_string() {return false;}
+    let Some(joined) = join
+        .block
+        .stmts
+        .first()
+        .and_then(|s| outer_caught_expression(s, "requested"))
+    else {
+        return false;
+    };
+    if canonical(joined.to_token_stream()).to_string()
+        != canonical(expected_joined.to_token_stream()).to_string()
+    {
+        return false;
+    }
     for (method, names, refusal) in [
-        (&capture, ["requested", "retained_post", "original_packet_post"], "self.refuse();original.refuse();"),
-        (&join, ["requested", "first_post", "second_post"], "self.refuse();other.refuse();original.refuse();"),
+        (
+            &capture,
+            ["requested", "retained_post", "original_packet_post"],
+            "self.refuse();original.refuse();",
+        ),
+        (
+            &join,
+            ["requested", "first_post", "second_post"],
+            "self.refuse();other.refuse();original.refuse();",
+        ),
     ] {
         let refusal: syn::Stmt = syn::parse_str(&format!(
             "if !matches!(&{},Ok(Ok(()))) || !matches!(&{},Ok(Ok(()))) || !matches!(&{},Ok(Ok(()))) {{{refusal}}}", names[0], names[1], names[2],
         )).unwrap();
-        if method.block.stmts.get(3).map(|s|canonical(s.to_token_stream()).to_string()) != Some(canonical(refusal.to_token_stream()).to_string()) {return false;}
+        if method
+            .block
+            .stmts
+            .get(3)
+            .map(|s| canonical(s.to_token_stream()).to_string())
+            != Some(canonical(refusal.to_token_stream()).to_string())
+        {
+            return false;
+        }
         let settled: syn::Expr = syn::parse_str(&format!(
             "match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([{},{},{}]) {{Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}}",names[0],names[1],names[2],
         )).unwrap();
-        if method.block.stmts.len()!=5 || method.block.stmts.last().map(|s|canonical(s.to_token_stream()).to_string()) != Some(canonical(settled.to_token_stream()).to_string()) {return false;}
+        if method.block.stmts.len() != 5
+            || method
+                .block
+                .stmts
+                .last()
+                .map(|s| canonical(s.to_token_stream()).to_string())
+                != Some(canonical(settled.to_token_stream()).to_string())
+        {
+            return false;
+        }
     }
     two_message_sender_contract(
-        &selected_method(source,"ScheduledJobSender","commitment_data"),
-        &selected_method(source,"ScheduledJobSender","check_same_submit_actor"),
+        &selected_method(source, "ScheduledJobSender", "commitment_data"),
+        &selected_method(source, "ScheduledJobSender", "check_same_submit_actor"),
     )
 }
 
 #[test]
 fn actual_courier_capture_borrows_only_real_four_rights_and_keeps_both_sender_roots() {
-    let source=include_str!("process/backup_anchor.rs");
+    let source = include_str!("process/backup_anchor.rs");
     assert!(courier_two_packet_sender_contract(source));
     for (method, from, to) in [
-        ("admit_courier_capture_borrowed", "ReceivedPidfdTransferPacket::FourRights {packet,..} = received", "ReceivedPidfdTransferPacket::NoRights(packet) = received"),
-        ("admit_courier_capture_borrowed", "self.admit_courier_borrowed(packet,expected_code,original)", "Ok(())"),
-        ("admit_courier_capture_borrowed", "self.post_retained(original)", "Ok(())"),
-        ("admit_courier_capture_borrowed", "pidfs_data(packet.process.as_fd(),original)", "unrelated()"),
+        (
+            "admit_courier_capture_borrowed",
+            "ReceivedPidfdTransferPacket::FourRights {packet,..} = received",
+            "ReceivedPidfdTransferPacket::NoRights(packet) = received",
+        ),
+        (
+            "admit_courier_capture_borrowed",
+            "self.admit_courier_borrowed(packet,expected_code,original)",
+            "Ok(())",
+        ),
+        (
+            "admit_courier_capture_borrowed",
+            "self.post_retained(original)",
+            "Ok(())",
+        ),
+        (
+            "admit_courier_capture_borrowed",
+            "pidfs_data(packet.process.as_fd(),original)",
+            "unrelated()",
+        ),
         ("admit_courier_capture_borrowed", "self.refuse();", ""),
-        ("admit_courier_capture_borrowed", "[requested,retained_post,original_packet_post,]", "[retained_post,requested,original_packet_post,]"),
+        (
+            "admit_courier_capture_borrowed",
+            "[requested,retained_post,original_packet_post,]",
+            "[retained_post,requested,original_packet_post,]",
+        ),
         ("check_same_courier_sender", "self.require_checked()?;", ""),
         ("check_same_courier_sender", "other.require_checked()?;", ""),
-        ("check_same_courier_sender", "self.sender.as_mut()", "other.sender.as_mut()"),
-        ("check_same_courier_sender", "self.post_retained(original)", "Ok(())"),
-        ("check_same_courier_sender", "other.post_retained(original)", "Ok(())"),
+        (
+            "check_same_courier_sender",
+            "self.sender.as_mut()",
+            "other.sender.as_mut()",
+        ),
+        (
+            "check_same_courier_sender",
+            "self.post_retained(original)",
+            "Ok(())",
+        ),
+        (
+            "check_same_courier_sender",
+            "other.post_retained(original)",
+            "Ok(())",
+        ),
         ("check_same_courier_sender", "other.refuse();", ""),
         ("check_same_courier_sender", "original.refuse();", ""),
-        ("check_same_courier_sender", "[requested,first_post,second_post,]", "[first_post,requested,second_post,]"),
+        (
+            "check_same_courier_sender",
+            "[requested,first_post,second_post,]",
+            "[first_post,requested,second_post,]",
+        ),
     ] {
-        let changed=outer_mutate_method(source,"PendingJobSender",method,from,to);
-        assert!(!courier_two_packet_sender_contract(&changed),"mutation escaped {method}/{from}");
+        let changed = outer_mutate_method(source, "PendingJobSender", method, from, to);
+        assert!(
+            !courier_two_packet_sender_contract(&changed),
+            "mutation escaped {method}/{from}"
+        );
     }
 }
