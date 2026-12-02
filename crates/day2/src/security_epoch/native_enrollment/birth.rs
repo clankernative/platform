@@ -81,7 +81,9 @@ const _: () = {
     // intact. The raw courier resource cannot escape through sharing/getters.
     macro_rules! assert_courier_not_impl {
         ($bound:path) => {{
-            trait Ambiguous<T> { fn check() {} }
+            trait Ambiguous<T> {
+                fn check() {}
+            }
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <IssuerCourierListener as Ambiguous<_>>::check;

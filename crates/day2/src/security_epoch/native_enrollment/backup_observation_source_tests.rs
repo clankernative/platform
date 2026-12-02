@@ -9292,11 +9292,20 @@ fn issuer_endpoint_birth_contract(birth: &str, endpoint: &str) -> bool {
         }
     });
     let suffix: syn::Block = syn::parse_quote!({
-        if let Some(listener) = &mut courier { listener.check(&mut acquisition)?; }
+        if let Some(listener) = &mut courier {
+            listener.check(&mut acquisition)?;
+        }
         current.check(&mut acquisition)?;
-        parent.check_identity(&mut acquisition,&HashCosts::disabled())?;
-        grant_parent.check_identity(&mut acquisition,&HashCosts::disabled())?;
-        Ok(Self {policy,key,certificate,parent,listener,_courier:courier})
+        parent.check_identity(&mut acquisition, &HashCosts::disabled())?;
+        grant_parent.check_identity(&mut acquisition, &HashCosts::disabled())?;
+        Ok(Self {
+            policy,
+            key,
+            certificate,
+            parent,
+            listener,
+            _courier: courier,
+        })
     });
     let source = canonical(born.block.to_token_stream()).to_string();
     let prepare = outer_selected_method(endpoint, "IssuerCourierListener", "prepare");
@@ -9312,7 +9321,14 @@ fn issuer_endpoint_birth_contract(birth: &str, endpoint: &str) -> bool {
         && prefix.stmts.iter().zip(&born.block.stmts).all(|(a, b)| {
             canonical(a.to_token_stream()).to_string() == canonical(b.to_token_stream()).to_string()
         })
-        && suffix.stmts.iter().zip(&born.block.stmts[born.block.stmts.len()-suffix.stmts.len()..]).all(|(a,b)|canonical(a.to_token_stream()).to_string()==canonical(b.to_token_stream()).to_string())
+        && suffix
+            .stmts
+            .iter()
+            .zip(&born.block.stmts[born.block.stmts.len() - suffix.stmts.len()..])
+            .all(|(a, b)| {
+                canonical(a.to_token_stream()).to_string()
+                    == canonical(b.to_token_stream()).to_string()
+            })
         && source.contains(&fragment("_courier:courier"))
         && source
             .matches(&fragment("NativeAcquisition::begin"))
@@ -9365,16 +9381,27 @@ fn actual_issuer_endpoint_is_installed_before_birth_observations_and_keeps_the_s
     assert!(!issuer_endpoint_birth_contract(birth, &changed));
     // Recreate the original gap with the ACTUAL resource-check statement:
     // moving it after the three final native posts must fail this same guard.
-    let mut file=syn::parse_file(birth).unwrap();
-    let method=file.items.iter_mut().find_map(|item|match item {
-        syn::Item::Impl(i) if i.self_ty.to_token_stream().to_string()=="IssuerOwner"=>i.items.iter_mut().find_map(|item|match item {
-            syn::ImplItem::Fn(f) if f.sig.ident=="born"=>Some(f),_=>None,
-        }),_=>None,
-    }).unwrap();
-    let resource=method.block.stmts.remove(method.block.stmts.len()-5);
-    let before_publication=method.block.stmts.len()-1;
-    method.block.stmts.insert(before_publication,resource);
-    assert!(!issuer_endpoint_birth_contract(&file.to_token_stream().to_string(),endpoint));
+    let mut file = syn::parse_file(birth).unwrap();
+    let method = file
+        .items
+        .iter_mut()
+        .find_map(|item| match item {
+            syn::Item::Impl(i) if i.self_ty.to_token_stream().to_string() == "IssuerOwner" => {
+                i.items.iter_mut().find_map(|item| match item {
+                    syn::ImplItem::Fn(f) if f.sig.ident == "born" => Some(f),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .unwrap();
+    let resource = method.block.stmts.remove(method.block.stmts.len() - 5);
+    let before_publication = method.block.stmts.len() - 1;
+    method.block.stmts.insert(before_publication, resource);
+    assert!(!issuer_endpoint_birth_contract(
+        &file.to_token_stream().to_string(),
+        endpoint
+    ));
 }
 
 fn issuer_endpoint_custody_contract(endpoint: &str) -> bool {
