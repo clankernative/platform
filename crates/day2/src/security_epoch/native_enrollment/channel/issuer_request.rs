@@ -6,26 +6,16 @@ use super::super::issuer_ingress::{LoopControl, Purpose, finish_request};
 use super::super::{
     birth::IssuerOwner,
     issuer_costs::{Costs, Operation, Outcome, Recorder, Subject},
-    protocol::{PidfsComparisonData, backup_handoff},
-    service::{self, IssuerConnectionAttempt, IssuerState},
+    service::{self, CourierAttempt, IssuerConnectionAttempt, IssuerState},
 };
-use super::{Channel, configure, wait};
-use crate::security_epoch::{
-    native_clock::NativeAcquisition,
-    native_enrollment::process::{backup_anchor::PendingJobSender, pidfs_data},
-};
+use super::{Channel, configure};
+use crate::security_epoch::native_clock::NativeAcquisition;
 use anyhow::{Context, Result, ensure};
 use rustix::event::{PollFd, PollFlags};
 use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags, StatxFlags};
 use rustix::net::{self, AddressFamily, SocketFlags, SocketType};
 use std::{fs::File, marker::PhantomData, path::Path, rc::Rc};
-use std::{io::IoSliceMut, os::fd::AsFd};
-
-/// NotEntered is a negative observation, never a successful actor post.
-enum CourierPost {
-    NotEntered,
-    Checked,
-}
+use std::os::fd::AsFd;
 
 /// The one request borrows the actual whole issuer. No caller can substitute
 /// its key, parent, policy, physical ingress or saved clock between operations.
@@ -38,53 +28,6 @@ pub(in crate::security_epoch::native_enrollment) struct IssuerRequestRoot<'issue
     channel: Option<Channel>,
     native: IssuerConnectionAttempt,
     courier: CourierAttempt,
-}
-
-struct CourierAttempt {
-    greeting_attempted: bool,
-    greeting_receive: net::PidfdReceiveAttempt,
-    greeting_packet: Option<net::ReceivedPidfdTransferPacket>,
-    greeting_wire: [u8; backup_handoff::MAX_DATA_BYTES],
-    greeting: Option<backup_handoff::CourierRequestData>,
-    greeting_pidfs: Option<PidfsComparisonData>,
-    greeting_sender: Option<PendingJobSender>,
-    capture_attempted: bool,
-    capture_receive: net::PidfdReceiveAttempt,
-    capture_packet: Option<net::ReceivedPidfdTransferPacket>,
-    // Reserved custody only. The unavailable ready producer cannot enter a
-    // FourRights wait or inspect private image/page inputs in this component.
-    _capture_wire: [u8; backup_handoff::MAX_DATA_BYTES],
-    capture_sender: Option<PendingJobSender>,
-}
-
-impl CourierAttempt {
-    fn empty() -> Self {
-        Self {
-            greeting_attempted: false,
-            greeting_receive: net::PidfdReceiveAttempt::new(),
-            greeting_packet: None,
-            greeting_wire: [0; backup_handoff::MAX_DATA_BYTES],
-            greeting: None,
-            greeting_pidfs: None,
-            greeting_sender: None,
-            capture_attempted: false,
-            capture_receive: net::PidfdReceiveAttempt::new(),
-            capture_packet: None,
-            _capture_wire: [0; backup_handoff::MAX_DATA_BYTES],
-            capture_sender: None,
-        }
-    }
-
-    fn refuse(&mut self) {
-        self.greeting_receive.refuse();
-        self.capture_receive.refuse();
-        if let Some(sender) = &mut self.greeting_sender {
-            sender.refuse();
-        }
-        if let Some(sender) = &mut self.capture_sender {
-            sender.refuse();
-        }
-    }
 }
 
 impl<'issuer> IssuerRequestRoot<'issuer> {
@@ -218,8 +161,7 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
                 })
             }
             Purpose::Courier => {
-                self.courier.greeting_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
-                self.courier.capture_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
+                self.courier.capture_socket(Rc::clone(socket))?;
             }
         }
         Ok(())
@@ -268,94 +210,16 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
     }
 
     fn serve_courier_closed(&mut self, costs: &Costs) -> Result<std::convert::Infallible> {
-        let original = self
-            .original
-            .as_mut()
-            .context("native_issuer_request_not_entered")?;
-        let socket = self
-            .accepted
-            .as_ref()
-            .context("native_issuer_socket_missing")?;
-        let selected = self
-            .issuer
-            .policy
-            .scheduled_backup
-            .as_ref()
-            .context("native_issuer_courier_disabled")?;
-        ensure!(
-            !std::mem::replace(&mut self.courier.greeting_attempted, true),
-            "native_issuer_courier_greeting_spent"
-        );
-        wait(socket, PollFlags::IN, original)?;
-        original.remaining()?;
-        self.courier.greeting_receive.receive_once(
-            &**socket,
-            &mut [IoSliceMut::new(&mut self.courier.greeting_wire)],
-            net::PidfdReceiveProfile::NoRights,
-        )?;
-        self.courier.greeting_packet = self.courier.greeting_receive.take_validated_data();
-        let packet = match self.courier.greeting_packet.as_ref() {
-            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
-            _ => anyhow::bail!("native_issuer_courier_greeting_profile"),
-        };
-        self.courier.greeting_pidfs = Some(pidfs_data(packet.process.as_fd(), original)?);
-        ensure!(
-            packet.bytes > 0 && packet.bytes <= self.courier.greeting_wire.len(),
-            "native_issuer_courier_greeting_bound"
-        );
-        self.courier.greeting = Some(backup_handoff::decode_courier_request_data(
-            &self.courier.greeting_wire[..packet.bytes],
-        )?);
         self.courier
-            .greeting_sender
-            .as_mut()
-            .context("native_issuer_courier_sender_missing")?
-            .admit_courier_borrowed(packet, &selected.executable, original)?;
-        self.courier
-            .greeting_sender
-            .as_mut()
-            .context("native_issuer_courier_sender_missing")?
-            .compare_issuer_self_borrowed(&mut self.native, packet, original)?;
-        self.courier
-            .greeting_sender
-            .as_mut()
-            .context("native_issuer_courier_sender_missing")?
-            .observe_before_source_borrowed(packet, &self.issuer.policy, original, costs)?;
-        // This local process/code/runtime DATA is NOT the missing protected Job,
-        // common-clock projection, CREATE or authenticated ready producer.
-        // Do not enter FourRights receive or sign/forward anything after it.
-        anyhow::bail!("native_backup_issuer_ready_unavailable")
+            .serve_closed(self.issuer, &mut self.native, &mut self.original, costs)
     }
 
-    fn post_greeting(&mut self) -> Result<CourierPost> {
-        if !self.courier.greeting_attempted {
-            return Ok(CourierPost::NotEntered);
-        }
-        let original = self
-            .original
-            .as_mut()
-            .context("native_issuer_request_not_entered")?;
-        let packet = match self.courier.greeting_packet.as_ref() {
-            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
-            // The whole opaque attempt is retained through all posts/health;
-            // unknown partial descriptors are never extracted or called live.
-            _ => anyhow::bail!("native_issuer_courier_packet_unvalidated"),
-        };
-        let actual = pidfs_data(packet.process.as_fd(), original)?;
-        ensure!(
-            Some(&actual) == self.courier.greeting_pidfs.as_ref(),
-            "native_issuer_courier_packet_changed"
-        );
-        Ok(CourierPost::Checked)
+    fn post_greeting(&mut self) -> Result<()> {
+        self.courier.post_greeting(&mut self.original)
     }
 
-    fn post_capture(&mut self) -> Result<CourierPost> {
-        if !self.courier.capture_attempted && self.courier.capture_packet.is_none() {
-            return Ok(CourierPost::NotEntered);
-        }
-        // There is no producer that can reach this capture in this component.
-        // Retain and refuse, never reinterpret a packet or manufacture readiness.
-        anyhow::bail!("native_issuer_courier_capture_unavailable")
+    fn post_capture(&mut self) -> Result<()> {
+        self.courier.post_capture()
     }
 
     fn post_resource(&mut self) -> Result<()> {
@@ -430,24 +294,10 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
             self.post_capture().map(|_| ())
         }));
         let greeting_sender = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match &mut self.courier.greeting_sender {
-                Some(sender) => sender.post_retained(
-                    self.original
-                        .as_mut()
-                        .context("native_issuer_request_not_entered")?,
-                ),
-                None => Ok(()),
-            }
+            self.courier.post_greeting_sender(&mut self.original)
         }));
         let capture_sender = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match &mut self.courier.capture_sender {
-                Some(sender) => sender.post_retained(
-                    self.original
-                        .as_mut()
-                        .context("native_issuer_request_not_entered")?,
-                ),
-                None => Ok(()),
-            }
+            self.courier.post_capture_sender(&mut self.original)
         }));
         // Fence the SAME request after all actual resource/actor I/O, before
         // entering the distinct existing health-only ParentAfter acquisition.

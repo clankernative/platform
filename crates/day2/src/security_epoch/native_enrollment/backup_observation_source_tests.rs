@@ -6645,6 +6645,17 @@ fn issuer_connection_sources() -> std::collections::BTreeMap<&'static str, Strin
             selected_method(root, "IssuerRequestRoot < 'issuer >", name),
         );
     }
+    for name in ["empty", "capture_socket", "serve_closed", "post_greeting", "post_capture", "post_greeting_sender", "post_capture_sender", "refuse"] {
+        result.insert(
+            match name {
+                "empty" => "courier_empty", "capture_socket" => "courier_capture_socket",
+                "serve_closed" => "courier_serve_closed", "post_greeting" => "courier_post_greeting",
+                "post_capture" => "courier_post_capture", "post_greeting_sender" => "courier_post_greeting_sender",
+                "post_capture_sender" => "courier_post_capture_sender", "refuse" => "courier_refuse", _ => unreachable!(),
+            },
+            selected_method(service, "CourierAttempt", name),
+        );
+    }
     for name in ["run", "serve", "backup_observe"] {
         result.insert(name, issuer_source_function(service, name));
     }
@@ -6744,8 +6755,8 @@ fn issuer_custody_contract(methods: &std::collections::BTreeMap<&str, String>) -
         "let resource = std::panic::catch_unwind", "self.post_resource()",
         "let greeting = std::panic::catch_unwind", "self.post_greeting().map(|_| ())",
         "let capture = std::panic::catch_unwind", "self.post_capture().map(|_| ())",
-        "let greeting_sender = std::panic::catch_unwind", "sender.post_retained",
-        "let capture_sender = std::panic::catch_unwind", "sender.post_retained",
+        "let greeting_sender = std::panic::catch_unwind", "self.courier.post_greeting_sender(&mut self.original)",
+        "let capture_sender = std::panic::catch_unwind", "self.courier.post_capture_sender(&mut self.original)",
         "let final_original = std::panic::catch_unwind", "remaining().map(|_| ())",
         "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process,namespace,peer,anchors,saved,self_root,original,resource,greeting,capture,greeting_sender,capture_sender,final_original])",
     ])
@@ -9691,8 +9702,7 @@ fn issuer_root_accept_contract(source: &str) -> bool {
                 })
             }
             Purpose::Courier => {
-                self.courier.greeting_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
-                self.courier.capture_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
+                self.courier.capture_socket(Rc::clone(socket))?;
             }
         }
         Ok(())
@@ -9758,7 +9768,7 @@ fn actual_issuer_root_installs_raw_accept_before_allocation_and_all_partial_reso
         ("accept_next", "original.remaining()?;", ""),
         (
             "accept_next",
-            "self.courier.capture_sender=Some(PendingJobSender::capture(Rc::clone(socket)));",
+            "self.courier.capture_socket(Rc::clone(socket))?;",
             "",
         ),
         (
@@ -10073,71 +10083,73 @@ fn actual_issuer_selector_is_physical_fair_and_has_no_request_clock_or_data_purp
     }
 }
 
-fn issuer_courier_closed_contract(source: &str) -> bool {
-    let body = issuer_root_method(source, "serve_courier_closed");
+fn issuer_courier_closed_contract(root: &str, source: &str) -> bool {
     let selected = outer_selected_method(
         source,
-        "IssuerRequestRoot < 'issuer >",
-        "serve_courier_closed",
+        "CourierAttempt",
+        "serve_closed",
     );
+    let body = canonical(selected.block.to_token_stream()).to_string();
     let expected: syn::Block = syn::parse_quote!({
-        let original = self
-            .original
-            .as_mut()
+        let original = original.as_mut()
             .context("native_issuer_request_not_entered")?;
         let socket = self
-            .accepted
+            .socket
             .as_ref()
             .context("native_issuer_socket_missing")?;
-        let selected = self
-            .issuer
+        let selected = issuer
             .policy
             .scheduled_backup
             .as_ref()
             .context("native_issuer_courier_disabled")?;
         ensure!(
-            !std::mem::replace(&mut self.courier.greeting_attempted, true),
+            !std::mem::replace(&mut self.greeting_attempted, true),
             "native_issuer_courier_greeting_spent"
         );
-        wait(socket, PollFlags::IN, original)?;
+        super::channel::wait(socket, PollFlags::IN, original)?;
         original.remaining()?;
-        self.courier.greeting_receive.receive_once(
+        self.greeting_receive.receive_once(
             &**socket,
-            &mut [IoSliceMut::new(&mut self.courier.greeting_wire)],
+            &mut [IoSliceMut::new(&mut self.greeting_wire)],
             net::PidfdReceiveProfile::NoRights,
         )?;
-        self.courier.greeting_packet = self.courier.greeting_receive.take_validated_data();
-        let packet = match self.courier.greeting_packet.as_ref() {
+        self.greeting_packet = self.greeting_receive.take_validated_data();
+        let packet = match self.greeting_packet.as_ref() {
             Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
             _ => anyhow::bail!("native_issuer_courier_greeting_profile"),
         };
-        self.courier.greeting_pidfs = Some(pidfs_data(packet.process.as_fd(), original)?);
+        self.greeting_pidfs = Some(pidfs_data(packet.process.as_fd(), original)?);
         ensure!(
-            packet.bytes > 0 && packet.bytes <= self.courier.greeting_wire.len(),
+            packet.bytes > 0 && packet.bytes <= self.greeting_wire.len(),
             "native_issuer_courier_greeting_bound"
         );
-        self.courier.greeting = Some(backup_handoff::decode_courier_request_data(
-            &self.courier.greeting_wire[..packet.bytes],
+        self.greeting = Some(backup_handoff::decode_courier_request_data(
+            &self.greeting_wire[..packet.bytes],
         )?);
-        self.courier
+        self
             .greeting_sender
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
             .admit_courier_borrowed(packet, &selected.executable, original)?;
-        self.courier
+        self
             .greeting_sender
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
-            .compare_issuer_self_borrowed(&mut self.native, packet, original)?;
-        self.courier
+            .compare_issuer_self_borrowed(native, packet, original)?;
+        self
             .greeting_sender
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
-            .observe_before_source_borrowed(packet, &self.issuer.policy, original, costs)?;
+            .observe_before_source_borrowed(packet, &issuer.policy, original, costs)?;
         anyhow::bail!("native_backup_issuer_ready_unavailable")
     });
     let output: syn::ReturnType = syn::parse_quote!(-> Result<std::convert::Infallible>);
-    body == canonical(expected.to_token_stream()).to_string()
+    let delegate: syn::Block = syn::parse_quote!({
+        self.courier.serve_closed(self.issuer, &mut self.native, &mut self.original, costs)
+    });
+    let actual_delegate = outer_selected_method(root, "IssuerRequestRoot < 'issuer >", "serve_courier_closed");
+    canonical(actual_delegate.block.to_token_stream()).to_string() == canonical(delegate.to_token_stream()).to_string()
+        && body == canonical(expected.to_token_stream()).to_string()
         && selected.sig.output.to_token_stream().to_string() == output.to_token_stream().to_string()
         && !body.contains("FourRights")
         && !body.contains("NativeAcquisition")
@@ -10147,16 +10159,17 @@ fn issuer_courier_closed_contract(source: &str) -> bool {
 #[test]
 fn actual_issuer_courier_captures_only_real_greeting_then_refuses_before_ready_create_and_capture()
 {
-    let source = include_str!("channel/issuer_request.rs");
-    assert!(issuer_courier_closed_contract(source));
+    let root = include_str!("channel/issuer_request.rs");
+    let source = include_str!("service.rs");
+    assert!(issuer_courier_closed_contract(root, source));
     for (from, to) in [
         (
             "net::PidfdReceiveProfile::NoRights",
             "net::PidfdReceiveProfile::FourRights",
         ),
         (
-            "self.courier.greeting_packet=self.courier.greeting_receive.take_validated_data();",
-            "let packet=self.courier.greeting_receive.take_validated_data();",
+            "self.greeting_packet=self.greeting_receive.take_validated_data();",
+            "let packet=self.greeting_receive.take_validated_data();",
         ),
         ("&selected.executable", "&caller_code"),
         (
@@ -10171,15 +10184,24 @@ fn actual_issuer_courier_captures_only_real_greeting_then_refuses_before_ready_c
     ] {
         let changed = outer_mutate_method(
             source,
-            "IssuerRequestRoot < 'issuer >",
-            "serve_courier_closed",
+            "CourierAttempt",
+            "serve_closed",
             from,
             to,
         );
         assert!(
-            !issuer_courier_closed_contract(&changed),
+            !issuer_courier_closed_contract(root, &changed),
             "closed courier mutation escaped {from}"
         );
+    }
+    for (from, to) in [
+        ("self.issuer", "other_issuer"),
+        ("&mut self.native", "&mut other_native"),
+        ("&mut self.original", "&mut fresh_original"),
+        ("self.courier.serve_closed", "other.serve_closed"),
+    ] {
+        let changed = outer_mutate_method(root, "IssuerRequestRoot < 'issuer >", "serve_courier_closed", from, to);
+        assert!(!issuer_courier_closed_contract(&changed, source), "root operand mutation escaped {from}");
     }
 }
 
@@ -10560,4 +10582,103 @@ fn actual_courier_self_comparison_retains_native_roots_same_original_and_indepen
     assert!(!courier_self_native_contract(
         service, root, anchor, &changed
     ));
+}
+
+
+fn courier_holder_contract(root: &str, service: &str) -> bool {
+    let file = syn::parse_file(service).unwrap();
+    let material = file.items.iter().filter_map(|item| match item {
+        syn::Item::Struct(item) if item.ident == "CourierAttempt" => Some(item), _ => None,
+    }).collect::<Vec<_>>();
+    if material.len() != 1 || material[0].fields.iter().any(|f| !matches!(f.vis, syn::Visibility::Inherited))
+        || material[0].attrs.iter().any(|a| !a.path().is_ident("doc")) { return false; }
+    let implementations = file.items.iter().filter_map(|item| match item {
+        syn::Item::Impl(item) if item.self_ty.to_token_stream().to_string() == "CourierAttempt" => Some(item), _ => None,
+    }).collect::<Vec<_>>();
+    if implementations.iter().any(|i| i.trait_.is_some()) { return false; }
+    let names = implementations.iter().flat_map(|i| &i.items).filter_map(|item| match item {
+        syn::ImplItem::Fn(item) => Some(item.sig.ident.to_string()), _ => None,
+    }).collect::<Vec<_>>();
+    let expected = ["capture_socket", "empty", "post_capture", "post_capture_sender", "post_greeting", "post_greeting_sender", "refuse", "serve_closed"];
+    let unique = names.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
+    if names.len()!=expected.len() || unique != expected.into_iter().collect() { return false; }
+    let capture: syn::Block = syn::parse_quote!({
+        ensure!(self.socket.is_none() && self.greeting_sender.is_none() && self.capture_sender.is_none()
+            && !self.greeting_attempted && !self.capture_attempted, "native_issuer_courier_socket_occupied");
+        self.socket = Some(socket);
+        let socket = self.socket.as_ref().expect("installed actual courier socket");
+        self.greeting_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
+        self.capture_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
+        Ok(())
+    });
+    let capture_actual = outer_selected_method(service,"CourierAttempt","capture_socket");
+    if canonical(capture_actual.block.to_token_stream()).to_string()!=canonical(capture.to_token_stream()).to_string() { return false; }
+    for which in ["greeting", "capture"] {
+        let method = format!("post_{which}_sender");
+        let expected: syn::Block = syn::parse_str(&format!("{{ match &mut self.{which}_sender {{ Some(sender)=>sender.post_retained(original.as_mut().context(\"native_issuer_request_not_entered\")?), None=>Ok(()), }} }}")).unwrap();
+        let actual=outer_selected_method(service,"CourierAttempt",&method);
+        if canonical(actual.block.to_token_stream()).to_string()!=canonical(expected.to_token_stream()).to_string() { return false; }
+    }
+    let greeting: syn::Block = syn::parse_quote!({
+        if !self.greeting_attempted { return Ok(()); }
+        let original=original.as_mut().context("native_issuer_request_not_entered")?;
+        let packet=match self.greeting_packet.as_ref() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet))=>packet,
+            _=>anyhow::bail!("native_issuer_courier_packet_unvalidated"),
+        };
+        let actual=pidfs_data(packet.process.as_fd(),original)?;
+        ensure!(Some(&actual)==self.greeting_pidfs.as_ref(),"native_issuer_courier_packet_changed");
+        Ok(())
+    });
+    let capture_post: syn::Block=syn::parse_quote!({
+        if !self.capture_attempted && self.capture_packet.is_none() { return Ok(()); }
+        anyhow::bail!("native_issuer_courier_capture_unavailable")
+    });
+    let refuse: syn::Block=syn::parse_quote!({
+        self.greeting_receive.refuse(); self.capture_receive.refuse();
+        if let Some(sender)=&mut self.greeting_sender { sender.refuse(); }
+        if let Some(sender)=&mut self.capture_sender { sender.refuse(); }
+    });
+    for (name,expected) in [("post_greeting",greeting),("post_capture",capture_post),("refuse",refuse)] {
+        let actual=outer_selected_method(service,"CourierAttempt",name);
+        if canonical(actual.block.to_token_stream()).to_string()!=canonical(expected.to_token_stream()).to_string() { return false; }
+    }
+    let post_greeting:syn::Block=syn::parse_quote!({self.courier.post_greeting(&mut self.original)});
+    let post_capture:syn::Block=syn::parse_quote!({self.courier.post_capture()});
+    for (name,expected) in [("post_greeting",post_greeting),("post_capture",post_capture)] {
+        let actual=outer_selected_method(root,"IssuerRequestRoot < 'issuer >",name);
+        if canonical(actual.block.to_token_stream()).to_string()!=canonical(expected.to_token_stream()).to_string() { return false; }
+    }
+    true
+}
+
+#[test]
+fn actual_issuer_courier_holder_keeps_closed_resources_and_all_independent_posts() {
+    let root=include_str!("channel/issuer_request.rs");
+    let service=include_str!("service.rs");
+    assert!(courier_holder_contract(root,service));
+    for (method,from,to) in [
+        ("capture_socket","self.socket.is_none()","true"),
+        ("capture_socket","self.socket=Some(socket);",""),
+        ("capture_socket","self.greeting_sender=Some(PendingJobSender::capture(Rc::clone(socket)));",""),
+        ("capture_socket","self.capture_sender=Some(PendingJobSender::capture(Rc::clone(socket)));",""),
+        ("post_greeting","let actual=pidfs_data(packet.process.as_fd(),original)?;","let actual=unrelated()?;"),
+        ("post_greeting","Some(&actual)==self.greeting_pidfs.as_ref()","true"),
+        ("post_capture","anyhow::bail!(\"native_issuer_courier_capture_unavailable\")","Ok(())"),
+        ("post_greeting_sender","sender.post_retained(original.as_mut().context(\"native_issuer_request_not_entered\")?,)","Ok(())"),
+        ("post_capture_sender","sender.post_retained(original.as_mut().context(\"native_issuer_request_not_entered\")?,)","Ok(())"),
+        ("refuse","self.greeting_receive.refuse();",""),
+        ("refuse","self.capture_receive.refuse();",""),
+    ] {
+        let changed=outer_mutate_method(service,"CourierAttempt",method,from,to);
+        assert!(!courier_holder_contract(root,&changed),"holder mutation escaped {method}/{from}");
+    }
+    let mut file=syn::parse_file(service).unwrap();
+    let field=file.items.iter_mut().find_map(|item|match item {
+        syn::Item::Struct(item) if item.ident=="CourierAttempt"=>item.fields.iter_mut().next(),_=>None,
+    }).unwrap();
+    field.vis=syn::parse_quote!(pub(super));
+    assert!(!courier_holder_contract(root,&file.to_token_stream().to_string()));
+    let getter=format!("{service}\nimpl CourierAttempt {{ fn socket(&self)->&Rc<File> {{ self.socket.as_ref().unwrap() }} }}");
+    assert!(!courier_holder_contract(root,&getter));
 }

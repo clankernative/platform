@@ -5,13 +5,206 @@ use crate::security_epoch::native_enrollment::{
     birth::{self, IssuerOwner},
     channel::Channel,
     policy::{EnrollmentPolicy, decode_key},
-    process::{MessageProcess, SelfSnapshot, backup_anchor::ForwardedJobAnchors, pidfs_data},
-    protocol::{self, Packet, ProcessData, SignedStage, StageData},
+    process::{MessageProcess, SelfSnapshot, backup_anchor::{ForwardedJobAnchors, PendingJobSender}, pidfs_data},
+    protocol::{self, Packet, ProcessData, SignedStage, StageData, backup_handoff},
     runtime::{self, RuntimeBinding},
 };
 use crate::security_epoch::scheduled_backup::requester;
 use anyhow::{Context, Result, ensure};
-use std::{collections::BTreeMap, os::fd::AsFd};
+use std::{collections::BTreeMap, fs::File, io::IoSliceMut, os::fd::AsFd, rc::Rc};
+use rustix::{event::PollFlags, net};
+
+/// SAME whole greeting custody moved beside the issuer native attempt.
+/// No fields, DTO constructor, signer, socket getter or accepting result escape.
+pub(super) struct CourierAttempt {
+    socket: Option<Rc<File>>,
+    greeting_attempted: bool,
+    greeting_receive: net::PidfdReceiveAttempt,
+    greeting_packet: Option<net::ReceivedPidfdTransferPacket>,
+    greeting_wire: [u8; backup_handoff::MAX_DATA_BYTES],
+    greeting: Option<backup_handoff::CourierRequestData>,
+    greeting_pidfs: Option<protocol::PidfsComparisonData>,
+    greeting_sender: Option<PendingJobSender>,
+    capture_attempted: bool,
+    capture_receive: net::PidfdReceiveAttempt,
+    capture_packet: Option<net::ReceivedPidfdTransferPacket>,
+    // Reserved custody only. The unavailable ready producer cannot enter a
+    // FourRights wait or inspect private image/page inputs in this component.
+    _capture_wire: [u8; backup_handoff::MAX_DATA_BYTES],
+    capture_sender: Option<PendingJobSender>,
+}
+
+impl CourierAttempt {
+    pub(super) fn empty() -> Self {
+        Self {
+            socket: None,
+            greeting_attempted: false,
+            greeting_receive: net::PidfdReceiveAttempt::new(),
+            greeting_packet: None,
+            greeting_wire: [0; backup_handoff::MAX_DATA_BYTES],
+            greeting: None,
+            greeting_pidfs: None,
+            greeting_sender: None,
+            capture_attempted: false,
+            capture_receive: net::PidfdReceiveAttempt::new(),
+            capture_packet: None,
+            _capture_wire: [0; backup_handoff::MAX_DATA_BYTES],
+            capture_sender: None,
+        }
+    }
+
+    /// Custody only, installed by the actual root after its successful accept.
+    /// This neither accepts request DATA nor returns a socket/native witness.
+    pub(super) fn capture_socket(&mut self, socket: Rc<File>) -> Result<()> {
+        ensure!(
+            self.socket.is_none()
+                && self.greeting_sender.is_none()
+                && self.capture_sender.is_none()
+                && !self.greeting_attempted
+                && !self.capture_attempted,
+            "native_issuer_courier_socket_occupied"
+        );
+        self.socket = Some(socket);
+        let socket = self.socket.as_ref().expect("installed actual courier socket");
+        self.greeting_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
+        self.capture_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
+        Ok(())
+    }
+
+    pub(super) fn serve_closed(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut Option<NativeAcquisition>,
+        costs: &Costs,
+    ) -> Result<std::convert::Infallible> {
+        let original = original.as_mut()
+            .context("native_issuer_request_not_entered")?;
+        let socket = self
+            .socket
+            .as_ref()
+            .context("native_issuer_socket_missing")?;
+        let selected = issuer
+            .policy
+            .scheduled_backup
+            .as_ref()
+            .context("native_issuer_courier_disabled")?;
+        ensure!(
+            !std::mem::replace(&mut self.greeting_attempted, true),
+            "native_issuer_courier_greeting_spent"
+        );
+        super::channel::wait(socket, PollFlags::IN, original)?;
+        original.remaining()?;
+        self.greeting_receive.receive_once(
+            &**socket,
+            &mut [IoSliceMut::new(&mut self.greeting_wire)],
+            net::PidfdReceiveProfile::NoRights,
+        )?;
+        self.greeting_packet = self.greeting_receive.take_validated_data();
+        let packet = match self.greeting_packet.as_ref() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
+            _ => anyhow::bail!("native_issuer_courier_greeting_profile"),
+        };
+        self.greeting_pidfs = Some(pidfs_data(packet.process.as_fd(), original)?);
+        ensure!(
+            packet.bytes > 0 && packet.bytes <= self.greeting_wire.len(),
+            "native_issuer_courier_greeting_bound"
+        );
+        self.greeting = Some(backup_handoff::decode_courier_request_data(
+            &self.greeting_wire[..packet.bytes],
+        )?);
+        self
+            .greeting_sender
+            .as_mut()
+            .context("native_issuer_courier_sender_missing")?
+            .admit_courier_borrowed(packet, &selected.executable, original)?;
+        self
+            .greeting_sender
+            .as_mut()
+            .context("native_issuer_courier_sender_missing")?
+            .compare_issuer_self_borrowed(native, packet, original)?;
+        self
+            .greeting_sender
+            .as_mut()
+            .context("native_issuer_courier_sender_missing")?
+            .observe_before_source_borrowed(packet, &issuer.policy, original, costs)?;
+        // This local process/code/runtime DATA is NOT the missing protected Job,
+        // common-clock projection, CREATE or authenticated ready producer.
+        // Do not enter FourRights receive or sign/forward anything after it.
+        anyhow::bail!("native_backup_issuer_ready_unavailable")
+    }
+
+    pub(super) fn post_greeting(
+        &mut self,
+        original: &mut Option<NativeAcquisition>,
+    ) -> Result<()> {
+        if !self.greeting_attempted {
+            return Ok(());
+        }
+        let original = original.as_mut()
+            .context("native_issuer_request_not_entered")?;
+        let packet = match self.greeting_packet.as_ref() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
+            // The whole opaque attempt is retained through all posts/health;
+            // unknown partial descriptors are never extracted or called live.
+            _ => anyhow::bail!("native_issuer_courier_packet_unvalidated"),
+        };
+        let actual = pidfs_data(packet.process.as_fd(), original)?;
+        ensure!(
+            Some(&actual) == self.greeting_pidfs.as_ref(),
+            "native_issuer_courier_packet_changed"
+        );
+        Ok(())
+    }
+
+    pub(super) fn post_capture(&mut self) -> Result<()> {
+        if !self.capture_attempted && self.capture_packet.is_none() {
+            return Ok(());
+        }
+        // There is no producer that can reach this capture in this component.
+        // Retain and refuse, never reinterpret a packet or manufacture readiness.
+        anyhow::bail!("native_issuer_courier_capture_unavailable")
+    }
+
+    pub(super) fn post_greeting_sender(
+        &mut self,
+        original: &mut Option<NativeAcquisition>,
+    ) -> Result<()> {
+        match &mut self.greeting_sender {
+            Some(sender) => sender.post_retained(
+                original
+                    .as_mut()
+                    .context("native_issuer_request_not_entered")?,
+            ),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn post_capture_sender(
+        &mut self,
+        original: &mut Option<NativeAcquisition>,
+    ) -> Result<()> {
+        match &mut self.capture_sender {
+            Some(sender) => sender.post_retained(
+                original
+                    .as_mut()
+                    .context("native_issuer_request_not_entered")?,
+            ),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn refuse(&mut self) {
+        self.greeting_receive.refuse();
+        self.capture_receive.refuse();
+        if let Some(sender) = &mut self.greeting_sender {
+            sender.refuse();
+        }
+        if let Some(sender) = &mut self.capture_sender {
+            sender.refuse();
+        }
+    }
+}
 
 struct Enrollment {
     public_key: String,
