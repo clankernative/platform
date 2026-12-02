@@ -615,6 +615,52 @@ pub(in crate::security_epoch::native_enrollment) fn decode_controller_response_d
     })
 }
 
+/// Scalar interval comparison only. A decoded interval is NOT a clock,
+/// retained original, peer authenticity or permission. Native producers must
+/// derive it from their actual same-attempt original before freezing the wire.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(in crate::security_epoch::native_enrollment) struct CourierOriginalData {
+    pub origin_ns: u64,
+    pub sample_ns: u64,
+    pub deadline_ns: u64,
+}
+
+// This is the existing five-second authentication allowance expressed only as
+// a DATA shape bound. It starts no timer and never extends a native original.
+const COURIER_ORIGINAL_MAX_SPAN_NS: u64 = 5_000_000_000;
+
+impl CourierOriginalData {
+    pub(in crate::security_epoch::native_enrollment) fn validate_data(&self)->Result<()> {
+        ensure!(self.origin_ns<=self.sample_ns && self.sample_ns<self.deadline_ns
+            && self.deadline_ns.checked_sub(self.origin_ns)
+                .is_some_and(|span|span>0 && span<=COURIER_ORIGINAL_MAX_SPAN_NS),
+            "backup_courier_original_interval_data");
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for CourierOriginalData {
+    fn deserialize<D:serde::Deserializer<'de>>(deserializer:D)->std::result::Result<Self,D::Error> {
+        struct MapOnly;
+        impl<'de> serde::de::Visitor<'de> for MapOnly {
+            type Value=CourierOriginalData;
+            fn expecting(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+                f.write_str("a courier original interval map")
+            }
+            fn visit_map<M:serde::de::MapAccess<'de>>(self,map:M)->std::result::Result<Self::Value,M::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Wire {origin_ns:u64,sample_ns:u64,deadline_ns:u64}
+                let wire=Wire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let data=CourierOriginalData {origin_ns:wire.origin_ns,sample_ns:wire.sample_ns,deadline_ns:wire.deadline_ns};
+                data.validate_data().map_err(|_|serde::de::Error::custom("backup_courier_original_interval_data"))?;
+                Ok(data)
+            }
+        }
+        deserializer.deserialize_map(MapOnly)
+    }
+}
+
 /// Initial direct-courier comparison only. The real issuer must recover the
 /// complete intent and Pending from the SAME live Controller action and join
 /// their commitments before any image/page parsing. These digests and the
@@ -625,6 +671,7 @@ pub(in crate::security_epoch::native_enrollment) struct CourierRequestData {
     pub intent: Digest,
     pub pending: Digest,
     pub receiver_challenge: Digest,
+    pub original: CourierOriginalData,
 }
 
 // The closed enum consumes and validates the required tag in BOTH directions.
@@ -638,6 +685,7 @@ enum CourierRequestWire {
         intent: Digest,
         pending: Digest,
         receiver_challenge: Digest,
+        original: CourierOriginalData,
     },
 }
 
@@ -647,11 +695,13 @@ impl From<CourierRequestData> for CourierRequestWire {
             intent,
             pending,
             receiver_challenge,
+            original,
         } = value;
         Self::Request {
             intent,
             pending,
             receiver_challenge,
+            original,
         }
     }
 }
@@ -662,17 +712,20 @@ impl From<CourierRequestWire> for CourierRequestData {
             intent,
             pending,
             receiver_challenge,
+            original,
         } = value;
         Self {
             intent,
             pending,
             receiver_challenge,
+            original,
         }
     }
 }
 
 impl CourierRequestData {
     pub(in crate::security_epoch::native_enrollment) fn encode_data(&self) -> Result<Vec<u8>> {
+        self.original.validate_data()?;
         let bytes = serde_json::to_vec(self)?;
         ensure!(
             bytes.len() <= MAX_DATA_BYTES,
