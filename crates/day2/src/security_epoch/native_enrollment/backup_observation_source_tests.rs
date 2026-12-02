@@ -8532,15 +8532,25 @@ fn joined_challenge_commitment_contract(source: &str) -> bool {
 fn actual_receive_and_response_revalidation_share_the_same_key_and_whole_process_commitment() {
     let source=include_str!("channel/scheduled_backup.rs");
     assert!(joined_challenge_commitment_contract(source));
-    for method in ["receive_issuer_challenge_fixed","prepare_controller_source_data"] {
-        for (from,to) in [
-            ("super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?", "day2_capabilities::Digest::of(&identity.controller)?"),
-            ("super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?", "super::super::protocol::backup_handoff::controller_process_commitment_data(&foreign_key,&identity.controller)?"),
-            ("super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?", "super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&foreign_process)?"),
-            ("let identity=&self.observation.identity", "let identity=&foreign_identity"),
+    for method in ["receive_issuer_challenge_fixed", "prepare_controller_source_data"] {
+        let actual_call = outer_actual_call_target(
+            source,
+            "AdmittedScheduledBackupRequest",
+            method,
+            "super::super::protocol::backup_handoff::controller_process_commitment_data",
+        );
+        for replacement in [
+            "day2_capabilities::Digest::of(&identity.controller)",
+            "super::super::protocol::backup_handoff::controller_process_commitment_data(&foreign_key,&identity.controller)",
+            "super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&foreign_process)",
         ] {
-            let changed=outer_mutate_method(source,"AdmittedScheduledBackupRequest",method,from,to);
-            assert!(!joined_challenge_commitment_contract(&changed),"joined commitment mutation escaped");
+            let changed = outer_mutate_method(source, "AdmittedScheduledBackupRequest", method, &actual_call, replacement);
+            assert!(!joined_challenge_commitment_contract(&changed), "joined commitment mutation escaped");
         }
+        let changed = outer_mutate_method(
+            source, "AdmittedScheduledBackupRequest", method,
+            "let identity=&self.observation.identity", "let identity=&foreign_identity",
+        );
+        assert!(!joined_challenge_commitment_contract(&changed), "foreign held identity mutation escaped");
     }
 }
