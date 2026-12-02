@@ -188,6 +188,21 @@ pub(super) struct MessageProcess {
 }
 
 impl MessageProcess {
+    /// Fixed courier comparison only. The actual message/connector owner and
+    /// actual retained packet remain with the enclosing root. No FD/data getter.
+    pub(super) fn require_courier_packet_root(
+        &mut self, received:&rustix::net::ReceivedPidfdPacket, original:&mut NativeAcquisition,
+    )->Result<()> {
+        let checked=(|| {
+            ensure!(!self.refused,"native_enrollment_process_refused");
+            ensure!(pidfs_data(self.pidfd.as_fd(),original)?==pidfs_data(received.process.as_fd(),original)?,
+                "native_issuer_courier_actor_root_changed");
+            original.remaining().map(|_|())
+        })();
+        if checked.is_err(){self.refused=true;original.refuse();}
+        checked
+    }
+
     pub(super) fn receive(
         packet: ReceivedPidfdPacket,
         expected_code: &Digest,
