@@ -8770,3 +8770,97 @@ fn actual_receive_and_response_revalidation_share_the_same_key_and_whole_process
         );
     }
 }
+
+fn courier_two_packet_sender_contract(source: &str) -> bool {
+    let capture = outer_selected_method(source, "PendingJobSender", "admit_courier_capture_borrowed");
+    let join = outer_selected_method(source, "PendingJobSender", "check_same_courier_sender");
+    let expected_capture: syn::Signature = syn::parse_quote!(
+        fn admit_courier_capture_borrowed(&mut self,
+            received: &rustix::net::ReceivedPidfdTransferPacket,
+            expected_code: &Digest, original: &mut NativeAcquisition) -> Result<()>
+    );
+    let expected_join: syn::Signature = syn::parse_quote!(
+        fn check_same_courier_sender(&mut self, other: &mut Self,
+            original: &mut NativeAcquisition) -> Result<()>
+    );
+    if canonical(capture.sig.to_token_stream()).to_string() != canonical(expected_capture.to_token_stream()).to_string()
+        || canonical(join.sig.to_token_stream()).to_string() != canonical(expected_join.to_token_stream()).to_string() {
+        return false;
+    }
+    let expected_requested: syn::Expr = syn::parse_quote!({
+        let rustix::net::ReceivedPidfdTransferPacket::FourRights { packet, .. } = received else {
+            anyhow::bail!("backup_courier_capture_profile_changed");
+        };
+        self.admit_courier_borrowed(packet, expected_code, original)
+    });
+    let Some(requested) = capture.block.stmts.first().and_then(|s| outer_caught_expression(s, "requested")) else {return false;};
+    if canonical(requested.to_token_stream()).to_string() != canonical(expected_requested.to_token_stream()).to_string() {return false;}
+    for (method, index, name, expected) in [
+        (&capture, 1, "retained_post", "self.post_retained(original)"),
+        (&join, 1, "first_post", "self.post_retained(original)"),
+        (&join, 2, "second_post", "other.post_retained(original)"),
+    ] {
+        let Some(actual) = method.block.stmts.get(index).and_then(|s| outer_caught_expression(s, name)) else {return false;};
+        if canonical(outer_post_expression(actual).to_token_stream()).to_string() != fragment(expected) {return false;}
+    }
+    let expected_packet_post: syn::Expr = syn::parse_quote!({
+        let packet = match received {
+            rustix::net::ReceivedPidfdTransferPacket::NoRights(packet)
+            | rustix::net::ReceivedPidfdTransferPacket::FourRights { packet, .. } => packet,
+            rustix::net::ReceivedPidfdTransferPacket::Rights(received) => &received.packet,
+        };
+        pidfs_data(packet.process.as_fd(), original).map(|_| ())
+    });
+    let Some(packet_post) = capture.block.stmts.get(2).and_then(|s| outer_caught_expression(s, "original_packet_post")) else {return false;};
+    if canonical(packet_post.to_token_stream()).to_string() != canonical(expected_packet_post.to_token_stream()).to_string() {return false;}
+    let expected_joined: syn::Expr = syn::parse_quote!({
+        self.require_checked()?;
+        other.require_checked()?;
+        self.sender.as_mut().expect("checked first courier sender")
+            .check_same_submit_actor(other.sender.as_mut().expect("checked second courier sender"), original)
+    });
+    let Some(joined) = join.block.stmts.first().and_then(|s| outer_caught_expression(s, "requested")) else {return false;};
+    if canonical(joined.to_token_stream()).to_string() != canonical(expected_joined.to_token_stream()).to_string() {return false;}
+    for (method, names, refusal) in [
+        (&capture, ["requested", "retained_post", "original_packet_post"], "self.refuse();original.refuse();"),
+        (&join, ["requested", "first_post", "second_post"], "self.refuse();other.refuse();original.refuse();"),
+    ] {
+        let refusal: syn::Stmt = syn::parse_str(&format!(
+            "if !matches!(&{},Ok(Ok(()))) || !matches!(&{},Ok(Ok(()))) || !matches!(&{},Ok(Ok(()))) {{{refusal}}}", names[0], names[1], names[2],
+        )).unwrap();
+        if method.block.stmts.get(3).map(|s|canonical(s.to_token_stream()).to_string()) != Some(canonical(refusal.to_token_stream()).to_string()) {return false;}
+        let settled: syn::Expr = syn::parse_str(&format!(
+            "match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([{},{},{}]) {{Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result}}",names[0],names[1],names[2],
+        )).unwrap();
+        if method.block.stmts.len()!=5 || method.block.stmts.last().map(|s|canonical(s.to_token_stream()).to_string()) != Some(canonical(settled.to_token_stream()).to_string()) {return false;}
+    }
+    two_message_sender_contract(
+        &selected_method(source,"ScheduledJobSender","commitment_data"),
+        &selected_method(source,"ScheduledJobSender","check_same_submit_actor"),
+    )
+}
+
+#[test]
+fn actual_courier_capture_borrows_only_real_four_rights_and_keeps_both_sender_roots() {
+    let source=include_str!("process/backup_anchor.rs");
+    assert!(courier_two_packet_sender_contract(source));
+    for (method, from, to) in [
+        ("admit_courier_capture_borrowed", "ReceivedPidfdTransferPacket::FourRights {packet,..} = received", "ReceivedPidfdTransferPacket::NoRights(packet) = received"),
+        ("admit_courier_capture_borrowed", "self.admit_courier_borrowed(packet,expected_code,original)", "Ok(())"),
+        ("admit_courier_capture_borrowed", "self.post_retained(original)", "Ok(())"),
+        ("admit_courier_capture_borrowed", "pidfs_data(packet.process.as_fd(),original)", "unrelated()"),
+        ("admit_courier_capture_borrowed", "self.refuse();", ""),
+        ("admit_courier_capture_borrowed", "[requested,retained_post,original_packet_post,]", "[retained_post,requested,original_packet_post,]"),
+        ("check_same_courier_sender", "self.require_checked()?;", ""),
+        ("check_same_courier_sender", "other.require_checked()?;", ""),
+        ("check_same_courier_sender", "self.sender.as_mut()", "other.sender.as_mut()"),
+        ("check_same_courier_sender", "self.post_retained(original)", "Ok(())"),
+        ("check_same_courier_sender", "other.post_retained(original)", "Ok(())"),
+        ("check_same_courier_sender", "other.refuse();", ""),
+        ("check_same_courier_sender", "original.refuse();", ""),
+        ("check_same_courier_sender", "[requested,first_post,second_post,]", "[first_post,requested,second_post,]"),
+    ] {
+        let changed=outer_mutate_method(source,"PendingJobSender",method,from,to);
+        assert!(!courier_two_packet_sender_contract(&changed),"mutation escaped {method}/{from}");
+    }
+}
