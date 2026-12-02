@@ -10789,8 +10789,16 @@ fn actual_issuer_courier_holder_keeps_closed_resources_and_all_independent_posts
     let service = include_str!("service.rs");
     assert!(courier_holder_contract(root, service));
     for (method, from, to) in [
-        ("empty", "greeting_attempted: false", "greeting_attempted: true"),
-        ("empty", "capture_attempted: false", "capture_attempted: true"),
+        (
+            "empty",
+            "greeting_attempted: false",
+            "greeting_attempted: true",
+        ),
+        (
+            "empty",
+            "capture_attempted: false",
+            "capture_attempted: true",
+        ),
         ("empty", "socket: None", "socket: Some(unrelated())"),
         ("capture_socket", "self.socket.is_none()", "true"),
         ("capture_socket", "self.socket=Some(socket);", ""),
