@@ -22,7 +22,7 @@ use std::{
 const POLICY: &str = "/etc/day2/native-enrollment.json";
 const ISSUER: &str = "/usr/local/bin/day2-native-enrollment";
 
-use super::channel::issuer_request::IssuerCourierListener;
+use super::channel::IssuerCourierListener;
 
 pub(super) fn load_policy(acquisition: &mut NativeAcquisition) -> Result<EnrollmentPolicy> {
     let (policy, _file) = admit_policy(acquisition)?;

@@ -22,7 +22,8 @@ use rustix::{
 };
 use std::{fs::File, io::IoSliceMut, marker::PhantomData, rc::Rc};
 
-pub(super) mod issuer_request;
+mod issuer_request;
+pub(super) use issuer_request::{IssuerCourierListener, IssuerRequestRoot};
 mod protected_restore;
 mod scheduled_backup;
 pub(super) use scheduled_backup::{
