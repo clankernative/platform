@@ -302,10 +302,25 @@ mod tests {
                                 .filter(|(step, _)| *step <= cut)
                                 .map(|(_, id)| *id)
                                 .collect::<Vec<_>>();
-                            let held = expected
-                                .iter()
-                                .map(|id| Held(*id, Rc::clone(&trace)))
-                                .collect::<Vec<_>>();
+                            // Drive acquisition independently of the oracle's
+                            // cut table; do not allocate from expected output.
+                            let mut held = Vec::new();
+                            for step in 1..=cut.min(7) {
+                                let id = match step {
+                                    1 => Some(200), // policy
+                                    2 => Some(201), // process
+                                    3 => Some(202), // namespace
+                                    4 => None,      // inert same-owner snapshot move
+                                    5 => Some(203), // self PIDFD
+                                    6 => Some(204), // socket
+                                    7 => Some(205), // connection PIDFD
+                                    _ => unreachable!("closed model step"),
+                                };
+                                if let Some(id) = id {
+                                    held.push(Held(id, Rc::clone(&trace)));
+                                }
+                            }
+                            assert_eq!(held.iter().map(|held| held.0).collect::<Vec<_>>(), expected);
                             let value = BoundaryPrimary(replay * 100 + cut);
                             let error = anyhow::Error::new(value);
                             let error_pointer = std::ptr::from_ref(
