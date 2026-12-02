@@ -1525,6 +1525,47 @@ mod tests {
         )?)
     }
 
+    #[test]
+    fn borrowed_courier_refusal_keeps_original_packet_and_installed_duplicate_without_an_actor()
+    -> Result<()> {
+        // Actual kernel packet and sockets only. Deliberately wrong selected
+        // executable: this cannot create an admitted sender, Job or role.
+        let packet = self_packet()?;
+        let before = rustix::fs::fstat(&packet.process)?;
+        let (socket, _other) = pair()?;
+        let mut pending = PendingJobSender::capture(Rc::new(File::from(socket)));
+        let mut original = NativeAcquisition::begin(5)?;
+        let error = pending.admit_courier_borrowed(
+            &packet,
+            &Digest::new(b"deliberately unselected courier executable"),
+            &mut original,
+        ).unwrap_err();
+        assert!(matches!(pending.progress, SenderProgress::Refused));
+        assert!(pending.sender.is_none() && pending.process.is_none() && pending.connector.is_none());
+        if packet.credentials.user != 10001 || packet.credentials.group != 10001 {
+            // This fixed primary is before native admission. Even an original
+            // post refusal (e.g. an unsupported PIDFS) cannot replace it.
+            assert_eq!(error.to_string(), "backup_submit_sender_user");
+            let duplicate = pending.courier_message_input.as_ref().expect("retained actual duplicate");
+            let held = rustix::fs::fstat(duplicate)?;
+            assert_eq!((held.st_dev, held.st_ino), (before.st_dev, before.st_ino));
+            assert!(rustix::io::fcntl_getfd(duplicate)?.contains(rustix::io::FdFlags::CLOEXEC));
+            assert!(pending.courier_message_visibility == Some(packet.credentials.process));
+        }
+        let mut later = NativeAcquisition::begin(5)?;
+        assert!(pending.admit_courier_borrowed(
+            &packet,
+            &Digest::new(b"later code cannot repair a spent attempt"),
+            &mut later,
+        ).is_err());
+        drop(pending);
+        let after = rustix::fs::fstat(&packet.process)?;
+        assert_eq!((after.st_dev, after.st_ino), (before.st_dev, before.st_ino));
+        assert!(rustix::io::fcntl_getfd(&packet.process)?.contains(rustix::io::FdFlags::CLOEXEC));
+        // No stale numeric-FD probe after drop: another thread could reuse it.
+        Ok(())
+    }
+
     fn received(process: &File, socket: &File) -> Result<net::ReceivedPidfdRightsPacket> {
         let (recv, send) = pair()?;
         receiver(&recv)?;
