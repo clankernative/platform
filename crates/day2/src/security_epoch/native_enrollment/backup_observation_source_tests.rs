@@ -6705,7 +6705,7 @@ fn issuer_custody_contract(methods: &std::collections::BTreeMap<&str, String>) -
         "let mut issuer = IssuerOwner::born()?;",
         "let mut state = IssuerState::capture(&issuer);",
         "let mut recorder = Recorder::new(std::io::stderr());",
-        "super::channel::issuer_request::IssuerRequestRoot::capture(&mut issuer).run_once(&mut state, &mut recorder)?;",
+        "super::channel::IssuerRequestRoot::capture(&mut issuer).run_once(&mut state, &mut recorder)?;",
     ]) && !methods["run"].contains("NativeAcquisition")
     && methods["run"].matches("IssuerState").count()==1
     && methods["run"].matches("IssuerOwner").count()==1
