@@ -10828,7 +10828,7 @@
         "fn posts (& mut self , costs : & Costs) -> std :: thread :: Result < Result < () > >",
         "fn refuse (& mut self)",
         "pub (in crate :: security_epoch :: native_enrollment) fn run_once (mut self , state : & mut IssuerState , recorder : & mut Recorder < std :: io :: Stderr >) -> Result < () >",
-        "fn serve_courier_closed (& mut self) -> Result < std :: convert :: Infallible >",
+        "fn serve_courier_closed (& mut self , costs : & Costs) -> Result < std :: convert :: Infallible >",
         "fn serve_selected (& mut self , state : & mut IssuerState , costs : & Costs) -> Result < () >",
         "fn wait_select (& mut self) -> Result < Purpose >"
       ],
@@ -10869,7 +10869,7 @@
         },
         {
           "owner": "IssuerRequestRoot < 'issuer >",
-          "signature": "fn serve_courier_closed (& mut self) -> Result < std :: convert :: Infallible >"
+          "signature": "fn serve_courier_closed (& mut self , costs : & Costs) -> Result < std :: convert :: Infallible >"
         },
         {
           "owner": "IssuerRequestRoot < 'issuer >",
@@ -17952,6 +17952,7 @@
         "pub (in crate :: security_epoch :: native_enrollment) fn capture (socket : Rc < File >) -> Self",
         "pub (in crate :: security_epoch :: native_enrollment) fn check_same_courier_sender (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >",
         "fn move_checked (& mut self) -> ScheduledJobSender",
+        "pub (in crate :: security_epoch :: native_enrollment) fn observe_before_source_borrowed (& mut self , received : & rustix :: net :: ReceivedPidfdPacket , policy : & EnrollmentPolicy , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
         "fn post_connector (& mut self , original : & mut NativeAcquisition) -> Result < SenderPostData >",
         "fn post_connector_input (& mut self , original : & mut NativeAcquisition) -> Result < SenderPostData >",
         "fn post_proc (& mut self , original : & mut NativeAcquisition) -> Result < SenderPostData >",
@@ -18022,6 +18023,10 @@
         {
           "owner": "PendingJobSender",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check_same_courier_sender (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "PendingJobSender",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn observe_before_source_borrowed (& mut self , received : & rustix :: net :: ReceivedPidfdPacket , policy : & EnrollmentPolicy , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
         },
         {
           "owner": "PendingJobSender",

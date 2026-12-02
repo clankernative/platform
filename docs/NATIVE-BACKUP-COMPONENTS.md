@@ -179,3 +179,18 @@ export. Source guards and portable schedules do not qualify kernel resources
 or genuine owners: the five explicit isolated Linux listener cases and joined
 native F qualification are still required. No profile/deployment or cloud change
 is supplied here.
+
+Before the same unavailable courier boundary, a fixed native sender method can
+observe the existing BeforeSource runtime/workload algorithm on its actual
+checked sender. The received packet's PIDFS must match the held sender, the
+opportunity is spent once, and the historical comparison DATA is retained in
+that same holder before later work. Independent caught sender, packet and
+original posts run on error or unwind; failure permanently refuses. This holder
+cannot transfer through the ordinary sender factory after observation.
+
+The observation supplies no full six-namespace, self-PIDFS, issuer/Job common-clock
+or protected CREATE proof. It exposes no getter or new role, and the caller still
+cannot enter ready, FourRights, signing, forwarding, recipient admission or
+ACK/Known. It reuses the existing runtime algorithm; outer sender custody does
+not qualify that algorithm's internal acquisition retention. Native/F and timing
+qualification remain separate.
