@@ -5,14 +5,18 @@ use crate::security_epoch::native_enrollment::{
     birth::{self, IssuerOwner},
     channel::Channel,
     policy::{EnrollmentPolicy, decode_key},
-    process::{MessageProcess, SelfSnapshot, backup_anchor::{ForwardedJobAnchors, PendingJobSender}, pidfs_data},
+    process::{
+        MessageProcess, SelfSnapshot,
+        backup_anchor::{ForwardedJobAnchors, PendingJobSender},
+        pidfs_data,
+    },
     protocol::{self, Packet, ProcessData, SignedStage, StageData, backup_handoff},
     runtime::{self, RuntimeBinding},
 };
 use crate::security_epoch::scheduled_backup::requester;
 use anyhow::{Context, Result, ensure};
-use std::{collections::BTreeMap, fs::File, io::IoSliceMut, os::fd::AsFd, rc::Rc};
 use rustix::{event::PollFlags, net};
+use std::{collections::BTreeMap, fs::File, io::IoSliceMut, os::fd::AsFd, rc::Rc};
 
 /// SAME whole greeting custody moved beside the issuer native attempt.
 /// No fields, DTO constructor, signer, socket getter or accepting result escape.
@@ -65,7 +69,10 @@ impl CourierAttempt {
             "native_issuer_courier_socket_occupied"
         );
         self.socket = Some(socket);
-        let socket = self.socket.as_ref().expect("installed actual courier socket");
+        let socket = self
+            .socket
+            .as_ref()
+            .expect("installed actual courier socket");
         self.greeting_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
         self.capture_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
         Ok(())
@@ -78,7 +85,8 @@ impl CourierAttempt {
         original: &mut Option<NativeAcquisition>,
         costs: &Costs,
     ) -> Result<std::convert::Infallible> {
-        let original = original.as_mut()
+        let original = original
+            .as_mut()
             .context("native_issuer_request_not_entered")?;
         let socket = self
             .socket
@@ -113,18 +121,15 @@ impl CourierAttempt {
         self.greeting = Some(backup_handoff::decode_courier_request_data(
             &self.greeting_wire[..packet.bytes],
         )?);
-        self
-            .greeting_sender
+        self.greeting_sender
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
             .admit_courier_borrowed(packet, &selected.executable, original)?;
-        self
-            .greeting_sender
+        self.greeting_sender
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
             .compare_issuer_self_borrowed(native, packet, original)?;
-        self
-            .greeting_sender
+        self.greeting_sender
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
             .observe_before_source_borrowed(packet, &issuer.policy, original, costs)?;
@@ -134,14 +139,12 @@ impl CourierAttempt {
         anyhow::bail!("native_backup_issuer_ready_unavailable")
     }
 
-    pub(super) fn post_greeting(
-        &mut self,
-        original: &mut Option<NativeAcquisition>,
-    ) -> Result<()> {
+    pub(super) fn post_greeting(&mut self, original: &mut Option<NativeAcquisition>) -> Result<()> {
         if !self.greeting_attempted {
             return Ok(());
         }
-        let original = original.as_mut()
+        let original = original
+            .as_mut()
             .context("native_issuer_request_not_entered")?;
         let packet = match self.greeting_packet.as_ref() {
             Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
