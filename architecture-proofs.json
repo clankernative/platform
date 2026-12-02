@@ -17802,7 +17802,10 @@
       "consuming_methods": [],
       "owning_children": [],
       "methods": [
+        "pub (in crate :: security_epoch :: native_enrollment) fn admit_courier_borrowed (& mut self , received : & rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn admit_courier_capture_borrowed (& mut self , received : & rustix :: net :: ReceivedPidfdTransferPacket , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn capture (socket : Rc < File >) -> Self",
+        "pub (in crate :: security_epoch :: native_enrollment) fn check_same_courier_sender (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >",
         "fn move_checked (& mut self) -> ScheduledJobSender",
         "fn post_connector (& mut self , original : & mut NativeAcquisition) -> Result < SenderPostData >",
         "fn post_connector_input (& mut self , original : & mut NativeAcquisition) -> Result < SenderPostData >",
@@ -17811,6 +17814,8 @@
         "pub (in crate :: security_epoch :: native_enrollment) fn post_retained (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "fn post_socket (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "fn prepare (& mut self , received : rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >",
+        "fn prepare_actor (& mut self , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >",
+        "fn prepare_courier_borrowed (& mut self , received : & rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)",
         "fn require_checked (& self) -> Result < () >"
       ],
@@ -17851,7 +17856,27 @@
         },
         {
           "owner": "PendingJobSender",
+          "signature": "fn prepare_actor (& mut self , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "PendingJobSender",
+          "signature": "fn prepare_courier_borrowed (& mut self , received : & rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "PendingJobSender",
           "signature": "fn require_checked (& self) -> Result < () >"
+        },
+        {
+          "owner": "PendingJobSender",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn admit_courier_borrowed (& mut self , received : & rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "PendingJobSender",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn admit_courier_capture_borrowed (& mut self , received : & rustix :: net :: ReceivedPidfdTransferPacket , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "PendingJobSender",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check_same_courier_sender (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >"
         },
         {
           "owner": "PendingJobSender",
@@ -17891,7 +17916,7 @@
         },
         {
           "owner": "PendingJobSender",
-          "signature": "fn prepare (& mut self , received : rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >"
+          "signature": "fn prepare_actor (& mut self , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >"
         },
         {
           "owner": "ScheduledJobSender",
