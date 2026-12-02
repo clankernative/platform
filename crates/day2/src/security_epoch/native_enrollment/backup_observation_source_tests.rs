@@ -6707,6 +6707,9 @@ fn issuer_custody_contract(methods: &std::collections::BTreeMap<&str, String>) -
         "let mut recorder = Recorder::new(std::io::stderr());",
         "super::channel::issuer_request::IssuerRequestRoot::capture(&mut issuer).run_once(&mut state, &mut recorder)?;",
     ]) && !methods["run"].contains("NativeAcquisition")
+    && methods["run"].matches("IssuerState").count()==1
+    && methods["run"].matches("IssuerOwner").count()==1
+    && methods["run"].matches("IssuerRequestRoot").count()==1
     && ordered("run_once", &[
         "let setup = std::panic::catch_unwind",
         "self.accept_next()",
@@ -9887,6 +9890,10 @@ fn issuer_root_owner_contract(birth: &str, service: &str, root: &str) -> bool {
     for source in [birth, service, root] {
         sites.visit_file(&syn::parse_file(source).unwrap());
     }
+    let capture = outer_selected_method(root,"IssuerRequestRoot < 'issuer >","capture");
+    let captured: syn::Block = syn::parse_quote!({ Self { issuer, purpose:None, original:None,
+        accepted_file:None, accepted:None, channel:None,
+        native:IssuerConnectionAttempt::empty(), courier:CourierAttempt::empty(), } });
     let state = outer_selected_method(service, "IssuerState", "require_issuer");
     let expected: syn::Block = syn::parse_quote!({
         let checked = (|| {
@@ -9910,7 +9917,8 @@ fn issuer_root_owner_contract(birth: &str, service: &str, root: &str) -> bool {
         .iter()
         .filter(|f| matches!(&f.ident,Some(i) if i=="_born"))
         .collect::<Vec<_>>();
-    sites.0 == 1
+    canonical(capture.block.to_token_stream()).to_string()==canonical(captured.to_token_stream()).to_string()
+        && sites.0 == 1
         && seal.attrs.is_empty()
         && matches!(seal.vis, syn::Visibility::Inherited)
         && matches!(seal.fields, syn::Fields::Unit)
