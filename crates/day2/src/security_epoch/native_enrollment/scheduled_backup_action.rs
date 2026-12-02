@@ -987,7 +987,12 @@ mod requester_loan_source_tests {
         let issuer_challenge: syn::Block = syn::parse_quote!({
             #[cfg(target_os = "linux")]
             {
-                self.requester.receive_issuer_challenge_fixed(stage, self.original, pending, envelope)
+                self.requester.receive_issuer_challenge_fixed(
+                    stage,
+                    self.original,
+                    pending,
+                    envelope,
+                )
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -1058,8 +1063,14 @@ mod requester_loan_source_tests {
             .to_token_stream()
             .to_string();
         for (old, new) in [
-            ("self.requester.receive_issuer_challenge_fixed(stage,self.original,pending,envelope)", "Ok(())"),
-            ("self.requester.receive_issuer_challenge_fixed(stage,self.original,pending,envelope)", "self.requester.receive_issuer_challenge_fixed(stage,other,pending,envelope)"),
+            (
+                "self.requester.receive_issuer_challenge_fixed(stage,self.original,pending,envelope)",
+                "Ok(())",
+            ),
+            (
+                "self.requester.receive_issuer_challenge_fixed(stage,self.original,pending,envelope)",
+                "self.requester.receive_issuer_challenge_fixed(stage,other,pending,envelope)",
+            ),
             (
                 "self.requester.capture_ack_attempt_fixed(stage,self.original)",
                 "Ok(forged())",
