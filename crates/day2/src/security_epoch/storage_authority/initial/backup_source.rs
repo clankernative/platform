@@ -55,6 +55,31 @@ impl<'storage, 'role> CurrentControllerStoragePhase<'storage, 'role> {
 }
 
 impl ControllerBackupPhysical<'_, '_, '_> {
+    pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
+        &mut self,
+        guards: &mut ScheduledBackupSourceGuards<'_, '_, '_, '_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<std::convert::Infallible> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(guards)?;
+            guards.capture_ack_attempt_fixed(self.file.controller_stage_after_check()?, transfer)
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(guards)));
+        self.refuse();
+        guards.refuse();
+        transfer.refuse_data();
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(unavailable)) => {
+                // Uninhabited even if the fixed callee were accidentally
+                // replaced: there is no successful custody-only completion.
+                let _ = post;
+                match unavailable {}
+            }
+        }
+    }
+
     pub(in crate::security_epoch) fn announce_source_closed(
         &mut self,
         guards: &mut ScheduledBackupSourceGuards<'_, '_, '_, '_>,

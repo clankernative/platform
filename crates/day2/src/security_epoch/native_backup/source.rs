@@ -293,6 +293,34 @@ impl PendingPageBorrow<'_> {
 }
 
 impl PendingArchiveTransferState {
+    /// The actual fixed transfer selects its SAME retained requester. This is
+    /// untrusted ACK custody only and cannot return successful completion.
+    pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
+        &mut self,
+        requester: &mut crate::security_epoch::native_enrollment::ScheduledBackupRequesterLoan<'_>,
+        stage: &mut crate::security_epoch::native_enrollment::EnrolledRoleStage<'_>,
+    ) -> Result<std::convert::Infallible> {
+        let requested = catch_unwind(AssertUnwindSafe(|| {
+            ensure!(
+                !self.refused
+                    && self.capture_posts_complete
+                    && self.capture_sending_attempted
+                    && self.page_sending_attempted
+                    && self.signing_attempted
+                    && self.pending.is_some(),
+                "backup_ack_transfer_not_sent"
+            );
+            requester.capture_ack_attempt_fixed(stage)
+        }));
+        self.refuse_data();
+        requester.refuse();
+        stage.refuse_serving();
+        match requested {
+            Err(panic) => resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     // Infallible field moves only. Caller installs this whole result before
     // any independent post; the actual Source remains a separate fixed loan.
     fn capture_data(image: super::archive::ImmutableArchiveImage) -> Self {
@@ -496,7 +524,7 @@ impl CapturedNativeBackupArchive<'_, '_, '_, '_, '_, '_, '_> {
             let source = &mut *self.source;
             source.loan.send_page_fixed(self.transfer)?;
             self.check_source()?;
-            anyhow::bail!("native_backup_recipient_supplier_unavailable")
+            self.source.loan.capture_ack_attempt_fixed(self.transfer)
         }));
         // These posts run even when preparation/signing/requester checks fail
         // before either send. The separately reopened readonly File stays in

@@ -781,6 +781,8 @@ fn closed_admission_contract(source: &str) -> bool {
                 ("page_attempted", "bool"),
                 ("capture_completed", "bool"),
                 ("capture_attempted", "bool"),
+                ("ack_attempted", "bool"),
+                ("ack", "Option<PendingScheduledBackupAck>"),
             ],
         ),
     ] {
@@ -848,7 +850,7 @@ fn closed_admission_contract(source: &str) -> bool {
             "original.refuse();",
             "finish_checked(requested, checked)",
             "finish_checked(Ok(create), stage_checked)?",
-            "AdmittedScheduledBackupRequest { observation: self, create, refused: false, page_attempted: false, capture_completed: false, capture_attempted: false }",
+            "AdmittedScheduledBackupRequest { observation: self, create, refused: false, page_attempted: false, capture_completed: false, capture_attempted: false, ack_attempted: false, ack: None }",
         ],
     ) && admission_post(
         source,
@@ -885,11 +887,11 @@ fn closed_admission_contract(source: &str) -> bool {
         && !factory.contains(&fragment("identity_domain"))
         && selected_method(source, "AdmittedScheduledBackupRequest", "refuse")
             == fragment(
-                "pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) { self.refused = true; self.observation.refuse(); }",
+                "pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) { self.refused = true; self.observation.refuse(); if let Some(ack) = &mut self.ack { ack.refuse(); } }",
             )
         && selected_method(source, "AdmittedScheduledBackupRequest", "drop")
             == fragment(
-                "fn drop(&mut self) { self.refused=true; self.observation.refuse_on_abandonment(); }",
+                "fn drop(&mut self) { self.refused=true; self.observation.refuse_on_abandonment(); if let Some(ack) = &mut self.ack { ack.refuse(); } }",
             )
 }
 
@@ -914,6 +916,8 @@ fn actual_request_admission_has_an_uninhabited_create_gate_and_same_whole_observ
         ("page_attempted: false", "page_attempted: true"),
         ("capture_completed: false", "capture_completed: true"),
         ("capture_attempted: false", "capture_attempted: true"),
+        ("ack_attempted: false", "ack_attempted: true"),
+        ("ack: None", "ack: fabricated_ack()"),
     ] {
         assert_eq!(source.matches(old).count(), 1);
         assert!(!closed_admission_contract(&source.replacen(old, new, 1)));
@@ -3986,6 +3990,7 @@ fn actual_outer_backup_action_drop_refuses_real_shared_inputs_and_exposes_no_fin
         (
             "ScheduledBackupRequesterLoan < '_ >".to_owned(),
             vec![
+                "capture_ack_attempt_fixed".to_owned(),
                 "check".to_owned(),
                 "frozen_intent_data".to_owned(),
                 "refuse".to_owned(),
@@ -4672,7 +4677,7 @@ fn backup_disposal_contract(clock: &str, frame: &str, socket: &str) -> bool {
         && body(frame, "BackupSubmitOriginal", "refuse") == fragment("{self.original.refuse();}")
         && body(socket, "CompletedBackupObservationChannel", "drop") == fragment("{self.refuse_on_abandonment();}")
         && body(socket, "ObservedScheduledBackupSubmit", "drop") == fragment("{self.refuse_on_abandonment();}")
-        && body(socket, "AdmittedScheduledBackupRequest", "drop") == fragment("{self.refused=true; self.observation.refuse_on_abandonment();}")
+        && body(socket, "AdmittedScheduledBackupRequest", "drop") == fragment("{self.refused=true; self.observation.refuse_on_abandonment(); if let Some(ack)=&mut self.ack {ack.refuse();}}")
         && body(socket, "CompletedBackupObservationChannel", "refuse_on_abandonment") == fragment("{self.original.refuse_on_abandonment(); self.channel.refuse();}")
         && body(socket, "ObservedScheduledBackupSubmit", "refuse_on_abandonment") == fragment("{
             self.refused=true; self.submit.refused=true; self.submit.original.refuse_on_abandonment();
@@ -4682,7 +4687,7 @@ fn backup_disposal_contract(clock: &str, frame: &str, socket: &str) -> bool {
         // Explicit failure propagation is deliberately NOT retirement cleanup.
         && body(socket, "CompletedBackupObservationChannel", "refuse") == fragment("{self.original.refuse(); self.channel.refuse();}")
         && body(socket, "ObservedScheduledBackupSubmit", "refuse") == fragment("{self.refused=true; self.submit.refuse(); self.channel.refuse();}")
-        && body(socket, "AdmittedScheduledBackupRequest", "refuse") == fragment("{self.refused=true; self.observation.refuse();}")
+        && body(socket, "AdmittedScheduledBackupRequest", "refuse") == fragment("{self.refused=true; self.observation.refuse(); if let Some(ack)=&mut self.ack {ack.refuse();}}")
         && body(clock, "NativeOriginalRefusal", "refuse") == fragment("{self.observation.set(OriginalObservation {refused:true,..self.observation.get()}); if let Some(shared)=&self.connection_observation {shared.set(OriginalObservation {refused:true,..shared.get()});}}")
 }
 
@@ -4722,6 +4727,19 @@ fn actual_backup_destructors_use_only_negative_cleanup_and_never_weaken_explicit
         assert!(
             !backup_disposal_contract(clock, frame, &changed),
             "Drop mutant {owner}"
+        );
+    }
+    for method in ["drop", "refuse"] {
+        let changed = outer_mutate_method(
+            socket,
+            "AdmittedScheduledBackupRequest",
+            method,
+            "if let Some(ack)=&mut self.ack {ack.refuse();}",
+            "",
+        );
+        assert!(
+            !backup_disposal_contract(clock, frame, &changed),
+            "retained ACK negative duty: {method}"
         );
     }
     for (owner, from, to) in [
@@ -5309,6 +5327,410 @@ fn partial_sender_outer_post_histories_keep_custody_and_the_first_error_until_al
             closed.set(true);
             drop(held);
             assert_eq!(dropped.get(), installed);
+        }
+    }
+}
+
+fn ack_custody_contract(source: &str) -> bool {
+    let actual = outer_selected_method(
+        source,
+        "AdmittedScheduledBackupRequest",
+        "capture_ack_attempt_fixed",
+    );
+    let expected_signature: syn::Signature = syn::parse_quote! {
+        fn capture_ack_attempt_fixed(&mut self, stage: &mut EnrolledRoleStage<'_>, original: &mut NativeAcquisition) -> Result<std::convert::Infallible>
+    };
+    let Some(syn::Expr::Block(entry)) = actual
+        .block
+        .stmts
+        .first()
+        .and_then(|stmt| outer_caught_expression(stmt, "requested"))
+    else {
+        return false;
+    };
+    let expected_entry: syn::Block = syn::parse_quote!({
+        let spent = std::mem::replace(&mut self.ack_attempted, true);
+        ensure!(
+            !spent && self.ack.is_none() && self.capture_completed && self.page_attempted,
+            "backup_ack_attempt_spent"
+        );
+        self.ack = Some(PendingScheduledBackupAck::capture(
+            Rc::clone(&self.observation.submit.connection.socket),
+            original,
+        ));
+        self.check(stage, original)?;
+        let selected = stage.storage()?.scheduled_backup_root_selection()?;
+        self.ack
+            .as_mut()
+            .expect("installed actual ACK custody")
+            .receive_untrusted_data(&mut self.observation.submit, &selected.executable, original)?;
+        anyhow::bail!("native_backup_recipient_supplier_unavailable")
+    });
+    if canonical(actual.sig.to_token_stream()).to_string()
+        != canonical(expected_signature.to_token_stream()).to_string()
+        || canonical(entry.block.to_token_stream()).to_string()
+            != canonical(expected_entry.to_token_stream()).to_string()
+        || actual.block.stmts.len() != 9
+    {
+        return false;
+    }
+    let expected_posts: syn::Block = syn::parse_quote!({
+        let requester =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage, original)));
+        let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage.check_serving_acquisition(original)
+        }));
+        let ack = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.ack {
+            Some(ack) => ack.post_all(&mut self.observation.submit, original),
+            None => Ok(()),
+        }));
+    });
+    fn expression(mut value: &syn::Expr) -> String {
+        while let syn::Expr::Block(block) = value {
+            let [syn::Stmt::Expr(inner, None)] = block.block.stmts.as_slice() else {
+                break;
+            };
+            value = inner;
+        }
+        canonical(value.to_token_stream()).to_string()
+    }
+    for (index, name) in ["requester", "native", "ack"].into_iter().enumerate() {
+        let left = outer_caught_expression(&actual.block.stmts[index + 1], name);
+        let right = outer_caught_expression(&expected_posts.stmts[index], name);
+        if left.map(expression) != right.map(expression) {
+            return false;
+        }
+    }
+    let expected_tail: syn::Block = syn::parse_quote!({
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            requester, native, ack,
+        ]);
+        self.refuse();
+        stage.refuse_serving();
+        original.refuse();
+        finish_checked(requested, posts)
+    });
+    if actual.block.stmts[4..]
+        .iter()
+        .map(|stmt| canonical(stmt.to_token_stream()).to_string())
+        .collect::<Vec<_>>()
+        != expected_tail
+            .stmts
+            .iter()
+            .map(|stmt| canonical(stmt.to_token_stream()).to_string())
+            .collect::<Vec<_>>()
+    {
+        return false;
+    }
+    let receive = selected_method(
+        source,
+        "PendingScheduledBackupAck",
+        "receive_untrusted_data",
+    );
+    let post = selected_method(source, "PendingScheduledBackupAck", "post_all");
+    let expected_receive: syn::Block = syn::parse_quote!({
+        ensure!(
+            Rc::ptr_eq(&self.socket, &submit.connection.socket),
+            "backup_ack_connection_changed"
+        );
+        wait(&self.socket, PollFlags::IN, original)?;
+        original.remaining()?;
+        self.receive.receive_once(
+            &*self.socket,
+            &mut [IoSliceMut::new(&mut self.bytes)],
+            net::PidfdReceiveProfile::NoRights,
+        )?;
+        self.packet = self.receive.take_validated_data();
+        let count = match self.packet.as_ref() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet.bytes,
+            _ => anyhow::bail!("backup_ack_packet_profile"),
+        };
+        ensure!(
+            count > 0 && count <= self.bytes.len(),
+            "backup_ack_packet_bound"
+        );
+        let packet = match self.packet.take() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
+            other => {
+                self.packet = other;
+                anyhow::bail!("backup_ack_packet_profile");
+            }
+        };
+        self.sender = Some(ScheduledJobSender::receive(
+            packet,
+            expected_code,
+            original,
+            &mut self.sender_attempt,
+        )?);
+        let sender = self.sender.as_mut().expect("installed actual ACK sender");
+        sender.check_same_submit_actor(&mut submit.sender, original)?;
+        sender.check_same_submit_actor(&mut submit.hello_sender, original)?;
+        self.data = Some(super::super::protocol::backup_handoff::decode_data(
+            &self.bytes[..count],
+        )?);
+        Ok(())
+    });
+    let body = outer_selected_method(
+        source,
+        "PendingScheduledBackupAck",
+        "receive_untrusted_data",
+    )
+    .block;
+    if canonical(body.to_token_stream()).to_string()
+        != canonical(expected_receive.to_token_stream()).to_string()
+    {
+        return false;
+    }
+    for (name, call) in [
+        ("partial", "self.sender_attempt.post_retained(original)"),
+        ("sender", "sender.check(original)"),
+        (
+            "submitted",
+            "sender.check_same_submit_actor(&mut submit.sender, original)",
+        ),
+        (
+            "hello",
+            "sender.check_same_submit_actor(&mut submit.hello_sender, original)",
+        ),
+        ("socket", "submit.connection.check_resources()"),
+        ("clock", "original.remaining().map(|_| ())"),
+    ] {
+        if !post.contains(&fragment(&format!("let {name} = std::panic::catch_unwind")))
+            || post.matches(&fragment(call)).count() != 1
+        {
+            return false;
+        }
+    }
+    let drop = selected_method(source, "PendingScheduledBackupAck", "drop");
+    let refuse = selected_method(source, "PendingScheduledBackupAck", "refuse");
+    let capture = selected_method(source, "PendingScheduledBackupAck", "capture");
+    drop.contains(&fragment("self.refuse();"))
+        && refuse == fragment("fn refuse(&mut self) {
+            self.original.refuse();
+            self.receive.refuse();
+            self.sender_attempt.refuse();
+            if let Some(sender) = &mut self.sender { sender.refuse(); }
+        }")
+        && capture.contains(&fragment("receive: net::PidfdReceiveAttempt::new()"))
+        && capture.contains(&fragment("original: original.retained_refusal()"))
+        && post.contains(&fragment(
+            "settle_scheduled_backup_posts([partial, sender, submitted, hello, socket, clock])",
+        ))
+        && !receive.contains("NativeAcquisition :: begin")
+}
+
+#[test]
+fn actual_ack_custody_spends_the_request_before_receive_and_always_refuses_completion() {
+    let source = include_str!("channel/scheduled_backup.rs");
+    assert!(ack_custody_contract(source));
+    for (owner, method, from, to) in [
+        (
+            "AdmittedScheduledBackupRequest",
+            "capture_ack_attempt_fixed",
+            "std::mem::replace(&mut self.ack_attempted, true)",
+            "self.ack_attempted",
+        ),
+        (
+            "AdmittedScheduledBackupRequest",
+            "capture_ack_attempt_fixed",
+            "self.check(stage, original)?;",
+            "",
+        ),
+        (
+            "AdmittedScheduledBackupRequest",
+            "capture_ack_attempt_fixed",
+            "Result<std::convert::Infallible>",
+            "Result<()>",
+        ),
+        (
+            "AdmittedScheduledBackupRequest",
+            "capture_ack_attempt_fixed",
+            "self.refuse();",
+            "",
+        ),
+        (
+            "AdmittedScheduledBackupRequest",
+            "capture_ack_attempt_fixed",
+            "ack.post_all(&mut self.observation.submit, original)",
+            "Ok(())",
+        ),
+        (
+            "AdmittedScheduledBackupRequest",
+            "capture_ack_attempt_fixed",
+            "anyhow::bail!(\"native_backup_recipient_supplier_unavailable\")",
+            "Ok(())",
+        ),
+        (
+            "PendingScheduledBackupAck",
+            "receive_untrusted_data",
+            "net::PidfdReceiveProfile::NoRights",
+            "net::PidfdReceiveProfile::TwoRights",
+        ),
+        (
+            "PendingScheduledBackupAck",
+            "receive_untrusted_data",
+            "&*self.socket",
+            "&*foreign",
+        ),
+        (
+            "PendingScheduledBackupAck",
+            "receive_untrusted_data",
+            "sender.check_same_submit_actor(&mut submit.sender, original)?;",
+            "",
+        ),
+        (
+            "PendingScheduledBackupAck",
+            "receive_untrusted_data",
+            "sender.check_same_submit_actor(&mut submit.hello_sender, original)?;",
+            "",
+        ),
+        (
+            "PendingScheduledBackupAck",
+            "receive_untrusted_data",
+            "self.packet = self.receive.take_validated_data();",
+            "",
+        ),
+        (
+            "PendingScheduledBackupAck",
+            "post_all",
+            "self.sender_attempt.post_retained(original)",
+            "Ok(())",
+        ),
+        (
+            "PendingScheduledBackupAck",
+            "refuse",
+            "self.original.refuse();",
+            "self.original.refuse(); self.sender = None;",
+        ),
+        (
+            "PendingScheduledBackupAck",
+            "refuse",
+            "self.original.refuse();",
+            "self.original.refuse(); self.packet = None;",
+        ),
+        (
+            "PendingScheduledBackupAck",
+            "refuse",
+            "self.receive.refuse();",
+            "self.receive = net::PidfdReceiveAttempt::new(); self.receive.refuse();",
+        ),
+        (
+            "PendingScheduledBackupAck",
+            "refuse",
+            "self.sender_attempt.refuse();",
+            "self.sender_attempt = PendingJobSender::capture(Rc::clone(&self.socket)); self.sender_attempt.refuse();",
+        ),
+        ("PendingScheduledBackupAck", "drop", "self.refuse();", ""),
+    ] {
+        let changed = outer_mutate_method(source, owner, method, from, to);
+        assert!(!ack_custody_contract(&changed), "{owner}/{method}/{from}");
+    }
+}
+
+#[test]
+fn ack_custody_failure_histories_never_rearm_after_partial_receive_posts_or_holder_drop() {
+    // MODEL ONLY: no socket, PIDFD, native request/original or recipient exists.
+    // The actual source control above pins the same persistent request spend
+    // and the uninhabited completion result; this model checks failure history.
+    use crate::security_epoch::bootstrap::settle_scheduled_backup_posts;
+    use std::{cell::Cell, rc::Rc};
+    #[derive(Default)]
+    struct ModelRequest {
+        spent: bool,
+        receives: usize,
+    }
+    struct ModelHandle {
+        posts_done: Rc<Cell<bool>>,
+        closed: Rc<Cell<usize>>,
+    }
+    impl Drop for ModelHandle {
+        fn drop(&mut self) {
+            assert!(self.posts_done.get());
+            self.closed.set(self.closed.get() + 1);
+        }
+    }
+    for cut in 0..=7 {
+        for unwind in [false, true] {
+            let mut previous = None;
+            for _replay in 0..2 {
+                let mut request = ModelRequest::default();
+                assert!(!std::mem::replace(&mut request.spent, true));
+                let done = Rc::new(Cell::new(false));
+                let closed = Rc::new(Cell::new(0));
+                let mut held = Vec::new();
+                let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    || -> anyhow::Result<()> {
+                        for step in 0..=7 {
+                            if step == 2 {
+                                request.receives += 1;
+                            }
+                            if (2..=5).contains(&step) {
+                                held.push(ModelHandle {
+                                    posts_done: Rc::clone(&done),
+                                    closed: Rc::clone(&closed),
+                                });
+                            }
+                            if step == cut {
+                                if unwind {
+                                    std::panic::panic_any(cut);
+                                }
+                                return Err(std::io::Error::from_raw_os_error(200 + cut).into());
+                            }
+                        }
+                        unreachable!("the closed model always refuses");
+                    },
+                ));
+                let posted = Cell::new(0);
+                let posts: [_; 12] = std::array::from_fn(|index| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                        || -> anyhow::Result<()> {
+                            assert_eq!(closed.get(), 0);
+                            posted.set(posted.get() + 1);
+                            if index == 4 {
+                                anyhow::bail!("secondary_post_refusal");
+                            }
+                            Ok(())
+                        },
+                    ))
+                });
+                let posts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    || -> anyhow::Result<()> {
+                        settle_scheduled_backup_posts(posts)
+                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    },
+                ));
+                let result = settle_scheduled_backup_posts([requested, posts]);
+                if unwind {
+                    assert_eq!(*result.unwrap_err().downcast::<i32>().unwrap(), cut);
+                } else {
+                    assert_eq!(
+                        result
+                            .unwrap()
+                            .unwrap_err()
+                            .downcast_ref::<std::io::Error>()
+                            .unwrap()
+                            .raw_os_error(),
+                        Some(200 + cut)
+                    );
+                }
+                assert_eq!(posted.get(), 12);
+                done.set(true);
+                let expected_handles = (cut - 1).clamp(0, 4) as usize;
+                drop(held);
+                assert_eq!(closed.get(), expected_handles);
+                let received = request.receives;
+                assert_eq!(received, usize::from(cut >= 2));
+                // Removing/replacing the local holder cannot reset the actual
+                // request's spent opportunity. Neither an uncertain receive
+                // nor a later post failure may send or wait again.
+                assert!(std::mem::replace(&mut request.spent, true));
+                assert_eq!(request.receives, received);
+                let history = (request.spent, request.receives, posted.get(), closed.get());
+                if let Some(previous) = previous {
+                    assert_eq!(history, previous);
+                }
+                previous = Some(history);
+            }
         }
     }
 }

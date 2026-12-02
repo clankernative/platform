@@ -126,6 +126,146 @@ pub(in crate::security_epoch) struct AdmittedScheduledBackupRequest {
     page_attempted: bool,
     capture_completed: bool,
     capture_attempted: bool,
+    ack_attempted: bool,
+    ack: Option<PendingScheduledBackupAck>,
+}
+
+/// Untrusted ACK custody only. This can never settle Source, qualify an image
+/// or return a successful handoff. The actual request retains it through every
+/// enclosing post, including a consumed/truncated receive or partial sender.
+struct PendingScheduledBackupAck {
+    socket: Rc<File>,
+    receive: net::PidfdReceiveAttempt,
+    packet: Option<net::ReceivedPidfdTransferPacket>,
+    sender_attempt: PendingJobSender,
+    sender: Option<ScheduledJobSender>,
+    bytes: [u8; super::super::protocol::backup_handoff::MAX_DATA_BYTES],
+    data: Option<super::super::protocol::backup_handoff::PacketData>,
+    original: crate::security_epoch::native_clock::NativeOriginalRefusal,
+}
+
+impl PendingScheduledBackupAck {
+    fn capture(socket: Rc<File>, original: &NativeAcquisition) -> Self {
+        Self {
+            sender_attempt: PendingJobSender::capture(Rc::clone(&socket)),
+            socket,
+            receive: net::PidfdReceiveAttempt::new(),
+            packet: None,
+            sender: None,
+            bytes: [0; super::super::protocol::backup_handoff::MAX_DATA_BYTES],
+            data: None,
+            original: original.retained_refusal(),
+        }
+    }
+
+    fn receive_untrusted_data(
+        &mut self,
+        submit: &mut CapturedScheduledBackupSubmit,
+        expected_code: &day2_capabilities::Digest,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        ensure!(
+            Rc::ptr_eq(&self.socket, &submit.connection.socket),
+            "backup_ack_connection_changed"
+        );
+        wait(&self.socket, PollFlags::IN, original)?;
+        original.remaining()?;
+        // One strict nonblocking receive. Even malformed ancillary data and
+        // truncated payloads retain installed resources in this SAME attempt.
+        self.receive.receive_once(
+            &*self.socket,
+            &mut [IoSliceMut::new(&mut self.bytes)],
+            net::PidfdReceiveProfile::NoRights,
+        )?;
+        self.packet = self.receive.take_validated_data();
+        let count = match self.packet.as_ref() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet.bytes,
+            _ => anyhow::bail!("backup_ack_packet_profile"),
+        };
+        ensure!(
+            count > 0 && count <= self.bytes.len(),
+            "backup_ack_packet_bound"
+        );
+        let packet = match self.packet.take() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
+            other => {
+                self.packet = other;
+                anyhow::bail!("backup_ack_packet_profile");
+            }
+        };
+        self.sender = Some(ScheduledJobSender::receive(
+            packet,
+            expected_code,
+            original,
+            &mut self.sender_attempt,
+        )?);
+        let sender = self.sender.as_mut().expect("installed actual ACK sender");
+        sender.check_same_submit_actor(&mut submit.sender, original)?;
+        sender.check_same_submit_actor(&mut submit.hello_sender, original)?;
+        self.data = Some(super::super::protocol::backup_handoff::decode_data(
+            &self.bytes[..count],
+        )?);
+        // Only untrusted DATA was decoded. No recipient/image-completion or
+        // expected-tuple witness is produced, even on this private Ok path.
+        Ok(())
+    }
+
+    fn post_all(
+        &mut self,
+        submit: &mut CapturedScheduledBackupSubmit,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let partial = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.sender_attempt.post_retained(original)
+        }));
+        let sender =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.sender {
+                Some(sender) => sender.check(original),
+                None => Ok(()),
+            }));
+        let submitted =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.sender {
+                Some(sender) => sender.check_same_submit_actor(&mut submit.sender, original),
+                None => Ok(()),
+            }));
+        let hello =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.sender {
+                Some(sender) => sender.check_same_submit_actor(&mut submit.hello_sender, original),
+                None => Ok(()),
+            }));
+        let socket = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            submit.connection.check_resources()
+        }));
+        let clock = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            original.remaining().map(|_| ())
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            partial, sender, submitted, hello, socket, clock,
+        ]);
+        if !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            original.refuse();
+        }
+        match posts {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    fn refuse(&mut self) {
+        self.original.refuse();
+        self.receive.refuse();
+        self.sender_attempt.refuse();
+        if let Some(sender) = &mut self.sender {
+            sender.refuse();
+        }
+    }
+}
+
+impl Drop for PendingScheduledBackupAck {
+    fn drop(&mut self) {
+        self.refuse();
+    }
 }
 
 const _: () = {
@@ -163,6 +303,7 @@ const _: () = {
     opaque!(ObservedScheduledBackupSubmit);
     opaque!(ProtectedScheduledCreate);
     opaque!(AdmittedScheduledBackupRequest);
+    opaque!(PendingScheduledBackupAck);
 };
 
 impl ScheduledBackupSocketName {
@@ -1434,6 +1575,8 @@ impl ObservedScheduledBackupSubmit {
             page_attempted: false,
             capture_completed: false,
             capture_attempted: false,
+            ack_attempted: false,
+            ack: None,
         })
     }
 
@@ -1530,6 +1673,55 @@ impl ProtectedScheduledCreate {
 }
 
 impl AdmittedScheduledBackupRequest {
+    /// One custody-only ACK attempt on THIS request. The persistent opportunity
+    /// is spent before any check/wait/receive. It ALWAYS refuses: actor binding
+    /// and decoded DATA cannot supply the missing genuine recipient proof.
+    pub(in crate::security_epoch::native_enrollment) fn capture_ack_attempt_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        original: &mut NativeAcquisition,
+    ) -> Result<std::convert::Infallible> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let spent = std::mem::replace(&mut self.ack_attempted, true);
+            ensure!(
+                !spent && self.ack.is_none() && self.capture_completed && self.page_attempted,
+                "backup_ack_attempt_spent"
+            );
+            self.ack = Some(PendingScheduledBackupAck::capture(
+                Rc::clone(&self.observation.submit.connection.socket),
+                original,
+            ));
+            self.check(stage, original)?;
+            let selected = stage.storage()?.scheduled_backup_root_selection()?;
+            self.ack
+                .as_mut()
+                .expect("installed actual ACK custody")
+                .receive_untrusted_data(
+                    &mut self.observation.submit,
+                    &selected.executable,
+                    original,
+                )?;
+            anyhow::bail!("native_backup_recipient_supplier_unavailable")
+        }));
+        let requester =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage, original)));
+        let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage.check_serving_acquisition(original)
+        }));
+        let ack = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.ack {
+            Some(ack) => ack.post_all(&mut self.observation.submit, original),
+            None => Ok(()),
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            requester, native, ack,
+        ]);
+        // Custody is never a positive recipient, Source or completion result.
+        self.refuse();
+        stage.refuse_serving();
+        original.refuse();
+        finish_checked(requested, posts)
+    }
+
     /// Packet one on this actual accepted Submit: the signed Pending statement,
     /// actual readonly image and SAME held exclusion OFD. Page publication is
     /// packet two only after all source/requester/native/exclusion posts.
@@ -1697,6 +1889,9 @@ impl AdmittedScheduledBackupRequest {
     pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) {
         self.refused = true;
         self.observation.refuse();
+        if let Some(ack) = &mut self.ack {
+            ack.refuse();
+        }
     }
 }
 
@@ -1704,6 +1899,9 @@ impl Drop for AdmittedScheduledBackupRequest {
     fn drop(&mut self) {
         self.refused = true;
         self.observation.refuse_on_abandonment();
+        if let Some(ack) = &mut self.ack {
+            ack.refuse();
+        }
     }
 }
 

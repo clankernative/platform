@@ -62,6 +62,14 @@ pub(in crate::security_epoch) struct ScheduledBackupSourceGuards<
 }
 
 impl ScheduledBackupSourceGuards<'_, '_, '_, '_> {
+    pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<std::convert::Infallible> {
+        transfer.capture_ack_attempt_fixed(self.requester, stage)
+    }
+
     pub(in crate::security_epoch) fn check_archive_graph(
         &mut self,
         file: &mut CurrentPhysicalFilePhase<'_, '_>,
@@ -310,6 +318,22 @@ impl PendingScheduledBackupCapture<'_, '_, '_, '_, '_, '_> {
 }
 
 impl ControllerBackupSourceLoan<'_, '_, '_, '_, '_> {
+    pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
+        &mut self,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<std::convert::Infallible> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_closed_source()?;
+            self.physical
+                .capture_ack_attempt_fixed(&mut self.guards, transfer)
+        }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        self.refuse();
+        transfer.refuse_data();
+        settle_source_result(requested, post)
+    }
+
     /// The sole fixed caller is the captured source returned AFTER actual
     /// Connection close and all close/native/read/metadata posts succeeded.
     /// This packet cannot supply final source retirement or App disposal.
@@ -1618,7 +1642,7 @@ mod source_parent_tests {
                 let source = &mut *self.source;
                 source.loan.send_page_fixed(self.transfer)?;
                 self.check_source()?;
-                anyhow::bail!("native_backup_recipient_supplier_unavailable")
+                self.source.loan.capture_ack_attempt_fixed(self.transfer)
             }));
             let source = catch_unwind(AssertUnwindSafe(|| self.check_source()));
             let descriptor = catch_unwind(AssertUnwindSafe(|| {
