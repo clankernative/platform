@@ -131,7 +131,7 @@ pub(in crate::security_epoch) struct AdmittedScheduledBackupRequest {
     // every source/requester/native post and error/unwind.
     issuer_receive: net::PidfdReceiveAttempt,
     issuer_packet: Option<net::ReceivedPidfdTransferPacket>,
-    issuer_wire: [u8; 1024],
+    issuer_wire: [u8; super::super::protocol::backup_handoff::MAX_DATA_BYTES],
     issuer_challenge: Option<super::super::protocol::backup_handoff::SignedIssuerControllerChallengeData>,
     issuer_receive_attempted: bool,
     issuer_challenge_checked: bool,
@@ -1586,7 +1586,7 @@ impl ObservedScheduledBackupSubmit {
             capture_attempted: false,
             issuer_receive: net::PidfdReceiveAttempt::new(),
             issuer_packet: None,
-            issuer_wire: [0; 1024],
+            issuer_wire: [0; super::super::protocol::backup_handoff::MAX_DATA_BYTES],
             issuer_challenge: None,
             issuer_receive_attempted: false,
             issuer_challenge_checked: false,
