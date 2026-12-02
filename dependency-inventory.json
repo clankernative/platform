@@ -3064,7 +3064,7 @@
       "LICENSE-MIT"
     ],
     "repository": "https://github.com/bytecodealliance/rustix",
-    "source": "git+https://github.com/clankernative/rustix?rev=a7834e0edace258dc42f344f2401a2d21349460f#a7834e0edace258dc42f344f2401a2d21349460f",
+    "source": "git+https://github.com/clankernative/rustix?rev=65d749ac21104185c11ece69c947fbb1171a88ab#65d749ac21104185c11ece69c947fbb1171a88ab",
     "version": "1.1.5"
   },
   {
