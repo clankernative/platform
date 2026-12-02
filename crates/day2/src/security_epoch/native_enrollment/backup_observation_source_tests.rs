@@ -6624,7 +6624,11 @@ fn issuer_connection_sources() -> std::collections::BTreeMap<&'static str, Strin
     let service = include_str!("service.rs");
     let channel = include_str!("channel.rs");
     let process = include_str!("process.rs");
+    let root = include_str!("channel/issuer_request.rs");
     let mut result = std::collections::BTreeMap::new();
+    for name in ["capture", "wait_select", "accept_next", "parent_before", "serve_selected", "serve_courier_closed", "post_greeting", "post_capture", "post_resource", "posts", "refuse", "run_once"] {
+        result.insert(name, selected_method(root, "IssuerRequestRoot < 'issuer >", name));
+    }
     for name in ["run", "serve", "backup_observe"] {
         result.insert(name, issuer_source_function(service, name));
     }
@@ -6682,28 +6686,55 @@ fn issuer_custody_contract(methods: &std::collections::BTreeMap<&str, String>) -
         true
     };
     ordered("run", &[
-        "let mut attempt = IssuerConnectionAttempt::empty();",
+        "let mut issuer = IssuerOwner::born()?;",
+        "let mut state = IssuerState::capture(&issuer);",
+        "let mut recorder = Recorder::new(std::io::stderr());",
+        "super::channel::issuer_request::IssuerRequestRoot::capture(&mut issuer).run_once(&mut state, &mut recorder)?;",
+    ]) && !methods["run"].contains("NativeAcquisition")
+    && ordered("run_once", &[
+        "let setup = std::panic::catch_unwind",
+        "self.accept_next()",
+        "let costs = recorder.connection();",
+        "let before = std::panic::catch_unwind", "self.parent_before(&costs)",
         "let served = std::panic::catch_unwind",
-        "serve(&mut issuer, &mut enrolled, &mut issuance, &mut channel, &mut acquisition, &costs, &mut attempt)",
-        "let process_post = std::panic::catch_unwind", "attempt.post_process(&mut acquisition)",
-        "let namespace_post = std::panic::catch_unwind", "attempt.post_namespace(&mut acquisition)",
-        "let peer_post = std::panic::catch_unwind", "attempt.post_peer(&mut acquisition, &costs)",
-        "let anchors_post = std::panic::catch_unwind", "attempt.post_anchors(&mut acquisition, &costs)",
-        "let original_post = std::panic::catch_unwind", "attempt.post_original(&mut acquisition)",
-        "let resource_post = std::panic::catch_unwind", "channel.post_issuer_resource()",
-        "let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process_post, namespace_post, peer_post, anchors_post, original_post, resource_post]);",
+        "costs.measure(Operation::Serve, || self.serve_selected(state, &costs))",
+        "let posts = self.posts(&costs);",
         "let checked = std::panic::catch_unwind",
-        "let mut check = NativeAcquisition::begin(5)?;",
-        "issuer.parent.check_identity(&mut check, &costs.hashes(Subject::ParentAfter))",
+        "let mut health = NativeAcquisition::begin(5)?;",
+        "self.issuer.parent.check_identity(&mut health, &costs.hashes(Subject::ParentAfter))",
         "let health_failed = !matches!(&checked, Ok(Ok(())));",
         "let request_failed = !matches!(&served, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(())));",
-        "if request_failed || health_failed { attempt.refuse_exchange(&mut channel, &mut acquisition); }",
+        "if health_failed || request_failed { self.refuse(); }",
         "let settled = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([served, posts, checked]);",
-        "drop(attempt);", "drop(channel);", "drop(acquisition);",
-        "let result = match settled { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result, };",
-        "if health_failed || exported.is_err() { return preserve_error(result, exported); }",
-    ]) && methods["run"].matches(&fragment("NativeAcquisition::begin(5)?")).count() == 1
-    && !methods["run"][methods["run"].find(&fragment("let checked =")).unwrap_or(0)..].contains(&fragment("channel.send"))
+        "drop(self);", "let exported = recorder.emit(&costs, outcome);",
+        "let primary = match settled { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result, };",
+        "finish_request(if health_failed { LoopControl::Stop } else { LoopControl::Continue }, primary, exported)",
+    ])
+    && methods["run_once"].matches(&fragment("NativeAcquisition::begin(5)?")).count() == 1
+    && !methods["run_once"][methods["run_once"].find(&fragment("let checked =")).unwrap_or(0)..].contains(&fragment("channel.send"))
+    && ordered("posts", &[
+        "let process = std::panic::catch_unwind", "self.native.post_process",
+        "let namespace = std::panic::catch_unwind", "self.native.post_namespace",
+        "let peer = std::panic::catch_unwind", "self.native.post_peer",
+        "let anchors = std::panic::catch_unwind", "self.native.post_anchors",
+        "let saved = std::panic::catch_unwind", "self.native.post_original",
+        "let original = std::panic::catch_unwind", "remaining().map(|_| ())",
+        "let resource = std::panic::catch_unwind", "self.post_resource()",
+        "let greeting = std::panic::catch_unwind", "self.post_greeting().map(|_| ())",
+        "let capture = std::panic::catch_unwind", "self.post_capture().map(|_| ())",
+        "let greeting_sender = std::panic::catch_unwind", "sender.post_retained",
+        "let capture_sender = std::panic::catch_unwind", "sender.post_retained",
+        "let final_original = std::panic::catch_unwind", "remaining().map(|_| ())",
+        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process,namespace,peer,anchors,saved,original,resource,greeting,capture,greeting_sender,capture_sender,final_original])",
+    ])
+    && methods["post_resource"].contains(&fragment("return channel.post_issuer_resource();"))
+    && ordered("serve_selected", &[
+        "state.require_issuer(self.issuer)?;",
+        "self.native.admit_issuer_prefix(self.issuer, original, costs)?;",
+        "match self.purpose.context(\"native_issuer_purpose_missing\")?",
+        "Purpose::Enrollment => service::serve(self.issuer,state,self.channel.as_mut().context(\"native_issuer_channel_missing\")?,self.original.as_mut().expect(\"same request original\"),costs,&mut self.native)",
+    ])
+    && methods["serve_selected"].matches("admit_issuer_prefix").count() == 1
     && ordered("admit_issuer_prefix", &[
         "super::birth::load_policy(acquisition)? == issuer.policy",
         "SelfSnapshot::acquire_into(&issuer.policy.issuer_code, acquisition, &costs.hashes(Subject::Issuer), &mut self.process, &mut self.namespace, &mut self.current)",
@@ -6711,11 +6742,12 @@ fn issuer_custody_contract(methods: &std::collections::BTreeMap<&str, String>) -
         "current.data == issuer.certificate.data.process",
     ])
     && ordered("serve", &[
-        "attempt.admit_issuer_prefix(issuer, acquisition, costs)?;",
+        "state.require_issuer(issuer)?;",
+        "let IssuerState { enrolled, issuance, .. } = state;",
         "channel.receive_role_into(&issuer.policy, attempt, acquisition, &costs.hashes(Subject::Requester))",
         "let packet = attempt.hello_packet.take().context(\"native_issuer_hello_packet_missing\")?;",
     ])
-    && methods["serve"].matches(&fragment("attempt.admit_issuer_prefix(issuer, acquisition, costs)")).count() == 1
+    && !methods["serve"].contains("admit_issuer_prefix")
     && ordered("acquire", &[
         "let mut process = None;", "let mut namespace = None;", "let mut snapshot = None;",
         "let requested = std::panic::catch_unwind",
@@ -6779,7 +6811,7 @@ fn issuer_custody_contract(methods: &std::collections::BTreeMap<&str, String>) -
         "channel.send(&Packet::BackupObserveGrant { observation: Box::new(observation) }, original)?;",
     ])
     && methods["drop"] == fragment("fn drop(&mut self) { self.refused = true; }")
-    && methods["refuse_exchange"].contains(&fragment("self.refused = true; channel.refuse(); original.refuse();"))
+    && methods["refuse_exchange"].contains(&fragment("self.refused = true; if let Some(channel) = channel { channel.refuse(); } original.refuse();"))
     && !methods["refuse_exchange"].contains("parent")
     && ["receive_role_into", "receive_backup_anchors_into"].iter().all(|name| {
         let body = &methods[name];
@@ -6792,52 +6824,20 @@ fn actual_issuer_attempt_keeps_partial_owners_through_posts_and_separate_fatal_h
     let actual = issuer_connection_sources();
     assert!(issuer_custody_contract(&actual));
     for (name, before, after) in [
-        ("run", "attempt.post_process(&mut acquisition)", "Ok(())"),
-        ("run", "attempt.post_namespace(&mut acquisition)", "Ok(())"),
-        (
-            "run",
-            "attempt.post_peer(&mut acquisition, &costs)",
-            "Ok(())",
-        ),
-        (
-            "run",
-            "attempt.post_anchors(&mut acquisition, &costs)",
-            "Ok(())",
-        ),
-        ("run", "attempt.post_original(&mut acquisition)", "Ok(())"),
-        ("run", "channel.post_issuer_resource()", "Ok(())"),
-        (
-            "run",
-            "let checked = std::panic::catch_unwind",
-            "let checked = unrelated",
-        ),
-        (
-            "run",
-            "NativeAcquisition::begin(5)?",
-            "NativeAcquisition::begin(60)?",
-        ),
-        ("run", "!matches!(&checked, Ok(Ok(())))", "false"),
-        (
-            "run",
-            "if health_failed || exported.is_err()",
-            "if exported.is_err()",
-        ),
-        (
-            "run",
-            "[served, posts, checked]",
-            "[checked, posts, served]",
-        ),
-        ("run", "drop(attempt);", ""),
-        (
-            "serve",
-            "attempt.admit_issuer_prefix(issuer, acquisition, costs)?;",
-            "Ok::<(),anyhow::Error>(())?;",
-        ),
-        (
-            "serve",
-            "attempt.admit_issuer_prefix(issuer, acquisition, costs)?;",
-            "attempt.admit_issuer_prefix(issuer, acquisition, costs)?; attempt.admit_issuer_prefix(issuer, acquisition, costs)?;",
-        ),
+        ("posts", "self.native.post_process", "unrelated_process"),
+        ("posts", "self.native.post_namespace", "unrelated_namespace"),
+        ("posts", "self.native.post_peer", "unrelated_peer"),
+        ("posts", "self.native.post_anchors", "unrelated_anchors"),
+        ("posts", "self.native.post_original", "unrelated_original"),
+        ("post_resource", "return channel.post_issuer_resource();", "return Ok(());"),
+        ("run_once", "let checked = std::panic::catch_unwind", "let checked = unrelated"),
+        ("run_once", "NativeAcquisition::begin(5)?", "NativeAcquisition::begin(60)?"),
+        ("run_once", "!matches!(&checked, Ok(Ok(())))", "false"),
+        ("run_once", "if health_failed { LoopControl::Stop } else { LoopControl::Continue }", "LoopControl::Continue"),
+        ("run_once", "[served, posts, checked]", "[checked, posts, served]"),
+        ("run_once", "drop(self); let exported = recorder.emit(&costs, outcome);", "let exported = recorder.emit(&costs, outcome);"),
+        ("serve_selected", "self.native.admit_issuer_prefix(self.issuer, original, costs)?;", "Ok::<(),anyhow::Error>(())?;"),
+        ("serve_selected", "self.native.admit_issuer_prefix(self.issuer, original, costs)?;", "self.native.admit_issuer_prefix(self.issuer, original, costs)?; self.native.admit_issuer_prefix(self.issuer, original, costs)?;"),
         (
             "admit_issuer_prefix",
             "super::birth::load_policy(acquisition)? == issuer.policy",
@@ -9145,7 +9145,7 @@ fn actual_courier_capture_borrows_only_real_four_rights_and_keeps_both_sender_ro
     }
 }
 
-fn fixed_issuer_prefix_contract(service: &str) -> bool {
+fn fixed_issuer_prefix_contract(service: &str, root: &str) -> bool {
     let prefix = outer_selected_method(service, "IssuerConnectionAttempt", "admit_issuer_prefix");
     let signature: syn::Signature = syn::parse_quote!(
         fn admit_issuer_prefix(&mut self, issuer: &IssuerOwner,
@@ -9190,37 +9190,37 @@ fn fixed_issuer_prefix_contract(service: &str) -> bool {
         return false;
     }
     let serve = functions[0];
-    let first: syn::Stmt =
-        syn::parse_quote!(attempt.admit_issuer_prefix(issuer,acquisition,costs)?;);
-    matches!(prefix.vis, syn::Visibility::Inherited)
+    let selected = outer_selected_method(root, "IssuerRequestRoot < 'issuer >", "serve_selected");
+    let selected_body: syn::Block = syn::parse_quote!({
+        state.require_issuer(self.issuer)?;
+        {
+            let original = self.original.as_mut().context("native_issuer_request_not_entered")?;
+            self.native.admit_issuer_prefix(self.issuer, original, costs)?;
+        }
+        match self.purpose.context("native_issuer_purpose_missing")? {
+            Purpose::Enrollment => service::serve(self.issuer, state,
+                self.channel.as_mut().context("native_issuer_channel_missing")?,
+                self.original.as_mut().expect("same request original"), costs, &mut self.native),
+            Purpose::Courier => self.serve_courier_closed().map(|never| match never {}),
+        }
+    });
+    let visibility: syn::Visibility = syn::parse_quote!(pub(super));
+    prefix.vis.to_token_stream().to_string() == visibility.to_token_stream().to_string()
         && canonical(prefix.sig.to_token_stream()).to_string()
             == canonical(signature.to_token_stream()).to_string()
         && canonical(prefix.block.to_token_stream()).to_string()
             == canonical(expected.to_token_stream()).to_string()
-        && serve
-            .block
-            .stmts
-            .first()
-            .map(|s| canonical(s.to_token_stream()).to_string())
-            == Some(canonical(first.to_token_stream()).to_string())
-        && serve
-            .block
-            .to_token_stream()
-            .to_string()
-            .matches("admit_issuer_prefix")
-            .count()
-            == 1
-        && !serve
-            .block
-            .to_token_stream()
-            .to_string()
-            .contains(&fragment("NativeAcquisition::begin"))
+        && canonical(selected.block.to_token_stream()).to_string()
+            == canonical(selected_body.to_token_stream()).to_string()
+        && !serve.block.to_token_stream().to_string().contains("admit_issuer_prefix")
+        && !serve.block.to_token_stream().to_string().contains(&fragment("NativeAcquisition::begin"))
 }
 
 #[test]
 fn actual_issuer_prefix_keeps_all_native_checks_in_one_held_attempt_before_role_receive() {
     let service = include_str!("service.rs");
-    assert!(fixed_issuer_prefix_contract(service));
+    let root = include_str!("channel/issuer_request.rs");
+    assert!(fixed_issuer_prefix_contract(service, root));
     for (from, to) in [
         (
             "super::birth::load_policy(acquisition)? == issuer.policy",
@@ -9241,41 +9241,20 @@ fn actual_issuer_prefix_keeps_all_native_checks_in_one_held_attempt_before_role_
             to,
         );
         assert!(
-            !fixed_issuer_prefix_contract(&changed),
+            !fixed_issuer_prefix_contract(&changed, root),
             "prefix mutation escaped {from}"
         );
     }
-    let mut file = syn::parse_file(service).unwrap();
-    let function = file
-        .items
-        .iter_mut()
-        .find_map(|item| match item {
-            syn::Item::Fn(f) if f.sig.ident == "serve" => Some(f),
-            _ => None,
-        })
-        .unwrap();
-    // Any work before the fixed first statement invalidates this exact seam.
-    function
-        .block
-        .stmts
-        .insert(0, syn::parse_quote!(side_effect()?;));
-    assert!(!fixed_issuer_prefix_contract(
-        &file.to_token_stream().to_string()
-    ));
-    let mut file = syn::parse_file(service).unwrap();
-    let function = file
-        .items
-        .iter_mut()
-        .find_map(|item| match item {
-            syn::Item::Fn(f) if f.sig.ident == "serve" => Some(f),
-            _ => None,
-        })
-        .unwrap();
-    let first = function.block.stmts[0].clone();
-    function.block.stmts.insert(1, first);
-    assert!(!fixed_issuer_prefix_contract(
-        &file.to_token_stream().to_string()
-    ));
+    for (from,to) in [
+        ("state.require_issuer(self.issuer)?;", ""),
+        ("self.native.admit_issuer_prefix(self.issuer, original, costs)?;", ""),
+        ("self.native.admit_issuer_prefix(self.issuer, original, costs)?;", "self.native.admit_issuer_prefix(self.issuer, original, costs)?; self.native.admit_issuer_prefix(self.issuer, original, costs)?;"),
+        ("state.require_issuer(self.issuer)?;", "side_effect()?; state.require_issuer(self.issuer)?;"),
+        ("Purpose::Courier => self.serve_courier_closed().map(|never| match never {})", "Purpose::Courier => Ok(())"),
+    ] {
+        let changed = outer_mutate_method(root,"IssuerRequestRoot < 'issuer >","serve_selected",from,to);
+        assert!(!fixed_issuer_prefix_contract(service,&changed),"common entry mutation escaped {from}");
+    }
 }
 
 fn issuer_endpoint_birth_contract(birth: &str, endpoint: &str) -> bool {
@@ -9304,7 +9283,8 @@ fn issuer_endpoint_birth_contract(birth: &str, endpoint: &str) -> bool {
             certificate,
             parent,
             listener,
-            _courier: courier,
+            courier,
+            _born: BornIssuer,
         })
     });
     let source = canonical(born.block.to_token_stream()).to_string();
@@ -9329,7 +9309,7 @@ fn issuer_endpoint_birth_contract(birth: &str, endpoint: &str) -> bool {
                 canonical(a.to_token_stream()).to_string()
                     == canonical(b.to_token_stream()).to_string()
             })
-        && source.contains(&fragment("_courier:courier"))
+        && source.contains(&fragment("courier,_born:BornIssuer"))
         && source
             .matches(&fragment("NativeAcquisition::begin"))
             .count()
@@ -9358,7 +9338,7 @@ fn actual_issuer_endpoint_is_installed_before_birth_observations_and_keeps_the_s
     for (from, to) in [
         ("listener.prepare(&mut acquisition)?;", ""),
         ("listener.check(&mut acquisition)?;", ""),
-        ("_courier:courier", "_courier:None"),
+        ("courier,_born:BornIssuer", "courier:None,_born:BornIssuer"),
         (
             "NativeAcquisition::begin(5)?",
             "NativeAcquisition::begin(10)?",
@@ -9544,4 +9524,275 @@ fn actual_issuer_endpoint_requires_the_exact_five_explicit_isolated_resource_cas
     assert!(!issuer_endpoint_isolated_tests_contract(
         &file.to_token_stream().to_string()
     ));
+}
+
+
+fn issuer_root_method(source: &str, name: &str) -> String {
+    canonical(outer_selected_method(source,"IssuerRequestRoot < 'issuer >",name).block.to_token_stream()).to_string()
+}
+
+fn issuer_root_accept_contract(source: &str) -> bool {
+    let method = outer_selected_method(source,"IssuerRequestRoot < 'issuer >","accept_next");
+    let expected: syn::Block = syn::parse_quote!({
+        ensure!(self.purpose.is_none() && self.original.is_none()
+            && self.accepted_file.is_none() && self.accepted.is_none(), "native_issuer_accept_spent");
+        self.purpose = Some(self.wait_select()?);
+        self.original = Some(NativeAcquisition::begin(5)?);
+        let original = self.original.as_mut().expect("installed request original");
+        let listener = match self.purpose.expect("actual selected listener") {
+            Purpose::Enrollment => &self.issuer.listener.socket,
+            Purpose::Courier => {
+                let listener = self.issuer.courier.as_mut().context("native_issuer_courier_disabled")?;
+                listener.check(original)?;
+                listener.socket.as_ref().context("backup_issuer_socket_missing")?
+            }
+        };
+        self.accepted_file = Some(File::from(net::accept_with(listener,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK)?));
+        ensure!(self.accepted_file.is_some() && self.accepted.is_none(), "native_issuer_accepted_destination_changed");
+        let raw = &mut self.accepted_file;
+        self.accepted = Some(Rc::new_cyclic(|_| raw.take().expect("prevalidated accepted file")));
+        let socket = self.accepted.as_ref().expect("installed accepted resource");
+        configure(&**socket)?;
+        original.remaining()?;
+        match self.purpose.expect("actual selected listener") {
+            Purpose::Enrollment => {
+                self.channel = Some(Channel { socket: Rc::clone(socket),
+                    refused: Rc::new(std::cell::Cell::new(false)),
+                    transcript: Some(super::Transcript::new(super::Protocol::Enrollment,super::Actor::Issuer)),
+                    unprivileged_sender:None, local:PhantomData, })
+            }
+            Purpose::Courier => {
+                self.courier.greeting_sender=Some(PendingJobSender::capture(Rc::clone(socket)));
+                self.courier.capture_sender=Some(PendingJobSender::capture(Rc::clone(socket)));
+            }
+        }
+        Ok(())
+    });
+    let post: syn::Block = syn::parse_quote!({
+        if let Some(channel) = &mut self.channel { return channel.post_issuer_resource(); }
+        match (&self.accepted_file,&self.accepted) {
+            (Some(socket),None)=>super::idle_open(socket),
+            (None,Some(socket))=>super::idle_open(socket),
+            _=>anyhow::bail!("native_issuer_resource_destination_changed"),
+        }
+    });
+    canonical(method.block.to_token_stream()).to_string()==canonical(expected.to_token_stream()).to_string()
+        && issuer_root_method(source,"post_resource")==canonical(post.to_token_stream()).to_string()
+}
+
+#[test]
+fn actual_issuer_root_installs_raw_accept_before_allocation_and_all_partial_resource_posts() {
+    let source=include_str!("channel/issuer_request.rs");
+    assert!(issuer_root_accept_contract(source));
+    for (method,from,to) in [
+        ("accept_next","self.purpose = Some(self.wait_select()?);","self.purpose = Some(Purpose::Enrollment);"),
+        ("accept_next","NativeAcquisition::begin(5)?","NativeAcquisition::begin(60)?"),
+        ("accept_next","self.accepted_file = Some(File::from(net::accept_with(listener,SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,)?));","let accepted_file = Some(File::from(net::accept_with(listener,SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,)?));"),
+        ("accept_next","self.accepted_file.is_some() && self.accepted.is_none()","true"),
+        ("accept_next","Rc::new_cyclic(|_| raw.take().expect(\"prevalidated accepted file\"))","Rc::new(raw.take().expect(\"prevalidated accepted file\"))"),
+        ("accept_next","raw.take().expect(\"prevalidated accepted file\")","{ side_effect(); raw.take().expect(\"prevalidated accepted file\") }"),
+        ("accept_next","configure(&**socket)?;",""),
+        ("accept_next","original.remaining()?;",""),
+        ("accept_next","self.courier.capture_sender=Some(PendingJobSender::capture(Rc::clone(socket)));",""),
+        ("post_resource","(Some(socket),None)=>super::idle_open(socket)","(Some(socket),None)=>Ok(())"),
+        ("post_resource","(None,Some(socket))=>super::idle_open(socket)","(None,Some(socket))=>Ok(())"),
+        ("post_resource","_=>anyhow::bail!(\"native_issuer_resource_destination_changed\")","_=>Ok(())"),
+    ] {
+        let changed=outer_mutate_method(source,"IssuerRequestRoot < 'issuer >",method,from,to);
+        assert!(!issuer_root_accept_contract(&changed),"custody mutation escaped {method}/{from}");
+    }
+}
+
+fn issuer_root_fatal_contract(source: &str) -> bool {
+    let body=issuer_root_method(source,"run_once");
+    let setup: syn::Expr = syn::parse_quote!(if !matches!(&setup, Ok(Ok(()))) {
+        let posts=self.posts(&costs);
+        self.refuse();
+        let settled=crate::security_epoch::bootstrap::settle_scheduled_backup_posts([setup,posts]);
+        drop(self);
+        let primary=match settled { Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result, };
+        return finish_request(LoopControl::Stop,primary,Ok(()));
+    });
+    let before: syn::Expr = syn::parse_quote!(if !matches!(&before, Ok(Ok(()))) {
+        let posts=self.posts(&costs);
+        self.refuse();
+        work.finish(false);
+        let settled=crate::security_epoch::bootstrap::settle_scheduled_backup_posts([before,posts]);
+        drop(self);
+        let exported=recorder.emit(&costs,Outcome::ParentBeforeError);
+        let primary=match settled { Err(panic)=>std::panic::resume_unwind(panic),Ok(result)=>result, };
+        return finish_request(LoopControl::Stop,primary,exported);
+    });
+    [setup,before].iter().all(|expected|body.matches(&canonical(expected.to_token_stream()).to_string()).count()==1)
+        && body.matches("self . posts").count()==3
+        && body.matches(&fragment("Operation::ParentAfter")).count()==1
+        && body.matches(&fragment("Subject::ParentAfter")).count()==1
+        && body.matches("begin").count()==2
+        && !body.contains("retry")
+}
+
+#[test]
+fn actual_issuer_root_setup_and_before_failures_are_fatal_after_posts_without_fresh_health() {
+    let source=include_str!("channel/issuer_request.rs");
+    assert!(issuer_root_fatal_contract(source));
+    for (from,to) in [
+        ("[setup,posts]","[setup]"),
+        ("[before,posts]","[before]"),
+        ("LoopControl::Stop,primary,Ok(())","LoopControl::Continue,primary,Ok(())"),
+        ("LoopControl::Stop,primary,exported","LoopControl::Continue,primary,exported"),
+        ("work.finish(false);",""),
+        ("Outcome::ParentBeforeError","Outcome::RequestError"),
+    ] {
+        let changed=outer_mutate_method(source,"IssuerRequestRoot < 'issuer >","run_once",from,to);
+        assert!(!issuer_root_fatal_contract(&changed),"fatal mutation escaped {from}");
+    }
+}
+
+fn issuer_root_owner_contract(birth:&str,service:&str,root:&str)->bool {
+    use syn::visit::Visit;
+    struct Construction(usize);
+    impl<'ast> Visit<'ast> for Construction {
+        fn visit_expr_struct(&mut self,value:&'ast syn::ExprStruct) {
+            if value.fields.iter().any(|f|f.member==syn::Member::Named(syn::Ident::new("_born",proc_macro2::Span::call_site()))) {self.0+=1;}
+            syn::visit::visit_expr_struct(self,value);
+        }
+    }
+    let birth_file=syn::parse_file(birth).unwrap();
+    let owner=birth_file.items.iter().find_map(|item|match item {syn::Item::Struct(s) if s.ident=="IssuerOwner"=>Some(s),_=>None}).unwrap();
+    let seal=birth_file.items.iter().find_map(|item|match item {syn::Item::Struct(s) if s.ident=="BornIssuer"=>Some(s),_=>None}).unwrap();
+    let root_file=syn::parse_file(root).unwrap();
+    let root_item=root_file.items.iter().find_map(|item|match item {syn::Item::Struct(s) if s.ident=="IssuerRequestRoot"=>Some(s),_=>None}).unwrap();
+    let held: syn::Field=syn::parse_quote!(issuer:&'issuer mut IssuerOwner);
+    let sealed: syn::Field=syn::parse_quote!(_born:BornIssuer);
+    let mut sites=Construction(0);
+    for source in [birth,service,root] {sites.visit_file(&syn::parse_file(source).unwrap());}
+    let state=outer_selected_method(service,"IssuerState","require_issuer");
+    let expected:syn::Block=syn::parse_quote!({
+        let checked=(|| { ensure!(!self.refused
+            && std::ptr::eq(self.issuer,std::ptr::from_ref(issuer))
+            && self.policy==issuer.policy && self.certificate==issuer.certificate,
+            "native_issuer_service_owner_changed"); Ok(()) })();
+        if checked.is_err() {self.refused=true;}
+        checked
+    });
+    // Field selection is explicit; equal DATA cannot replace this pointer check.
+    let seal_fields=owner.fields.iter().filter(|f|matches!(&f.ident,Some(i) if i=="_born")).collect::<Vec<_>>();
+    sites.0==1 && seal.attrs.is_empty() && matches!(seal.vis,syn::Visibility::Inherited)
+        && matches!(seal.fields,syn::Fields::Unit)
+        && seal_fields.len()==1
+        && seal_fields[0].to_token_stream().to_string()==sealed.to_token_stream().to_string()
+        && root_item.fields.iter().any(|f|f.to_token_stream().to_string()==held.to_token_stream().to_string())
+        && root_item.fields.iter().all(|f|matches!(f.vis,syn::Visibility::Inherited))
+        && canonical(state.block.to_token_stream()).to_string()==canonical(expected.to_token_stream()).to_string()
+}
+
+#[test]
+fn actual_issuer_root_borrows_the_whole_born_generation_and_never_adopts_equal_looking_state() {
+    let birth=include_str!("birth.rs");let service=include_str!("service.rs");let root=include_str!("channel/issuer_request.rs");
+    assert!(issuer_root_owner_contract(birth,service,root));
+    for(from,to)in[
+        ("std::ptr::eq(self.issuer,std::ptr::from_ref(issuer))","true"),
+        ("!self.refused","true"),
+        ("self.policy==issuer.policy","true"),
+        ("self.certificate==issuer.certificate","true"),
+        ("self.refused=true;",""),
+    ]{
+        let changed=outer_mutate_method(service,"IssuerState","require_issuer",from,to);
+        assert!(!issuer_root_owner_contract(birth,&changed,root),"state substitution escaped {from}");
+    }
+    for(from,to)in[("struct BornIssuer;","#[derive(Default)] struct BornIssuer;"),("    _born: BornIssuer,\n}","    pub(super) _born: BornIssuer,\n}" )]{
+        assert_eq!(birth.matches(from).count(),1);let changed=birth.replacen(from,to,1);
+        assert!(!issuer_root_owner_contract(&changed,service,root));
+    }
+    let changed=root.replacen("issuer: &'issuer mut IssuerOwner,","issuer: &'issuer IssuerOwner,",1);
+    assert_ne!(changed,root);assert!(!issuer_root_owner_contract(birth,service,&changed));
+}
+
+
+fn issuer_root_selector_contract(source:&str)->bool {
+    let body=issuer_root_method(source,"wait_select");
+    let expected=[
+        "PollFd::new(&self.issuer.listener.socket, PollFlags::IN)",
+        "PollFd::new(courier, PollFlags::IN)",
+        "flags.iter().all(|flags| *flags == PollFlags::empty() || *flags == PollFlags::IN)",
+        "(flags[0] == PollFlags::IN, flags[1] == PollFlags::IN)",
+        "fds[0].revents() == PollFlags::IN",
+        "super::super::issuer_ingress::select_ready(enrollment,courier,preferred)?",
+        "courier.preferred = next;", "return Ok(selected);",
+    ];
+    expected.iter().all(|value|body.contains(&fragment(value)))
+        && body.matches(&fragment("rustix::event::poll(&mut fds,None)")).count()==2
+        && body.matches(&fragment("Err(rustix::io::Errno::INTR)=>continue")).count()==2
+        && !body.contains("NativeAcquisition")
+        && !body.contains("accept_with")
+        && !body.contains("configure")
+        && !body.contains("receive")
+}
+
+#[test]
+fn actual_issuer_selector_is_physical_fair_and_has_no_request_clock_or_data_purpose_input() {
+    let source=include_str!("channel/issuer_request.rs");
+    assert!(issuer_root_selector_contract(source));
+    for(from,to)in[
+        ("PollFd::new(courier, PollFlags::IN)","PollFd::new(courier, PollFlags::OUT)"),
+        ("*flags == PollFlags::empty() || *flags == PollFlags::IN","true"),
+        ("(flags[0] == PollFlags::IN, flags[1] == PollFlags::IN)","(true, false)"),
+        ("fds[0].revents() == PollFlags::IN","true"),
+        ("super::super::issuer_ingress::select_ready(enrollment,courier,preferred)?","super::super::issuer_ingress::select_ready(enrollment,courier,Purpose::Enrollment)?"),
+        ("courier.preferred = next;",""),
+        ("return Ok(selected);","let _clock=NativeAcquisition::begin(5)?;return Ok(selected);"),
+    ]{
+        let changed=outer_mutate_method(source,"IssuerRequestRoot < 'issuer >","wait_select",from,to);
+        assert!(!issuer_root_selector_contract(&changed),"selector mutation escaped {from}");
+    }
+}
+
+fn issuer_courier_closed_contract(source:&str)->bool {
+    let body=issuer_root_method(source,"serve_courier_closed");
+    let selected=outer_selected_method(source,"IssuerRequestRoot < 'issuer >","serve_courier_closed");
+    let expected:syn::Block=syn::parse_quote!({
+        let original=self.original.as_mut().context("native_issuer_request_not_entered")?;
+        let socket=self.accepted.as_ref().context("native_issuer_socket_missing")?;
+        let selected=self.issuer.policy.scheduled_backup.as_ref().context("native_issuer_courier_disabled")?;
+        ensure!(!std::mem::replace(&mut self.courier.greeting_attempted,true),"native_issuer_courier_greeting_spent");
+        wait(socket,PollFlags::IN,original)?;
+        original.remaining()?;
+        self.courier.greeting_receive.receive_once(&**socket,
+            &mut[IoSliceMut::new(&mut self.courier.greeting_wire)],net::PidfdReceiveProfile::NoRights)?;
+        self.courier.greeting_packet=self.courier.greeting_receive.take_validated_data();
+        let packet=match self.courier.greeting_packet.as_ref(){
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet))=>packet,
+            _=>anyhow::bail!("native_issuer_courier_greeting_profile"),
+        };
+        self.courier.greeting_pidfs=Some(pidfs_data(packet.process.as_fd(),original)?);
+        ensure!(packet.bytes>0 && packet.bytes<=self.courier.greeting_wire.len(),"native_issuer_courier_greeting_bound");
+        self.courier.greeting=Some(backup_handoff::decode_courier_request_data(&self.courier.greeting_wire[..packet.bytes])?);
+        self.courier.greeting_sender.as_mut().context("native_issuer_courier_sender_missing")?
+            .admit_courier_borrowed(packet,&selected.executable,original)?;
+        anyhow::bail!("native_backup_issuer_ready_unavailable")
+    });
+    let output:syn::ReturnType=syn::parse_quote!(-> Result<std::convert::Infallible>);
+    body==canonical(expected.to_token_stream()).to_string()
+        && selected.sig.output.to_token_stream().to_string()==output.to_token_stream().to_string()
+        && !body.contains("FourRights")
+        && !body.contains("NativeAcquisition")
+        && !body.contains(". send")
+}
+
+#[test]
+fn actual_issuer_courier_captures_only_real_greeting_then_refuses_before_ready_create_and_capture() {
+    let source=include_str!("channel/issuer_request.rs");
+    assert!(issuer_courier_closed_contract(source));
+    for(from,to)in[
+        ("net::PidfdReceiveProfile::NoRights","net::PidfdReceiveProfile::FourRights"),
+        ("self.courier.greeting_packet=self.courier.greeting_receive.take_validated_data();","let packet=self.courier.greeting_receive.take_validated_data();"),
+        ("&selected.executable","&caller_code"),
+        ("pidfs_data(packet.process.as_fd(),original)?","pidfs_data(packet.process.as_fd(),&mut fresh)?"),
+        ("original.remaining()?;",""),
+        ("anyhow::bail!(\"native_backup_issuer_ready_unavailable\")","Ok(())"),
+    ]{
+        let changed=outer_mutate_method(source,"IssuerRequestRoot < 'issuer >","serve_courier_closed",from,to);
+        assert!(!issuer_courier_closed_contract(&changed),"closed courier mutation escaped {from}");
+    }
 }

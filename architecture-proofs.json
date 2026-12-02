@@ -10655,15 +10655,7 @@
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/birth.rs",
       "type_name": "PolicyFileOwner",
-      "owning_children": [
-        {
-          "source": "crates/day2/src/security_epoch/native_enrollment/birth/issuer_courier_listener.rs",
-          "registration": {
-            "source": "crates/day2/src/security_epoch/native_enrollment/birth.rs",
-            "module": "issuer_courier_listener"
-          }
-        }
-      ],
+      "owning_children": [],
       "methods": [
         "pub (super) fn check (& mut self , acquisition : & mut NativeAcquisition) -> Result < () >",
         "fn check_file (& mut self , path : & 'static str , acquisition : & mut NativeAcquisition) -> Result < () >"
@@ -10694,49 +10686,16 @@
       "consuming_methods": []
     },
     {
-      "source": "crates/day2/src/security_epoch/native_enrollment/birth/issuer_courier_listener.rs",
-      "type_name": "IssuerCourierListener",
-      "kind": "private_material",
-      "owning_children": [],
-      "methods": [
-        "pub (super) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >",
-        "fn check_retained (& self , original : & mut NativeAcquisition) -> Result < () >",
-        "pub (super) fn empty () -> Self",
-        "pub (super) fn prepare (& mut self , original : & mut NativeAcquisition) -> Result < () >",
-        "fn prepare_at (& mut self , parent : & Path , original : & mut NativeAcquisition) -> Result < () >"
-      ],
-      "factories": [
-        {
-          "owner": "IssuerCourierListener",
-          "signature": "pub (super) fn empty () -> Self"
-        }
-      ],
-      "material_uses": [
-        {
-          "owner": "IssuerCourierListener",
-          "signature": "fn check_retained (& self , original : & mut NativeAcquisition) -> Result < () >"
-        },
-        {
-          "owner": "IssuerCourierListener",
-          "signature": "fn prepare_at (& mut self , parent : & Path , original : & mut NativeAcquisition) -> Result < () >"
-        },
-        {
-          "owner": "IssuerCourierListener",
-          "signature": "pub (super) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >"
-        },
-        {
-          "owner": "IssuerCourierListener",
-          "signature": "pub (super) fn prepare (& mut self , original : & mut NativeAcquisition) -> Result < () >"
-        }
-      ],
-      "proof_uses": [],
-      "consuming_methods": [],
-      "destructor": "sha256:3b5c0c013c99ad5f2445d8a77856480af8b90ec8b78432c95baa05cefa181bec"
-    },
-    {
       "source": "crates/day2/src/security_epoch/native_enrollment/channel.rs",
       "type_name": "FrozenBackupAppDisposedPacket",
       "owning_children": [
+        {
+          "source": "crates/day2/src/security_epoch/native_enrollment/channel/issuer_request.rs",
+          "registration": {
+            "source": "crates/day2/src/security_epoch/native_enrollment/channel.rs",
+            "module": "issuer_request"
+          }
+        },
         {
           "source": "crates/day2/src/security_epoch/native_enrollment/channel/protected_restore.rs",
           "registration": {
@@ -10788,6 +10747,68 @@
       ],
       "proof_uses": [],
       "kind": "private_material",
+      "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/channel/issuer_request.rs",
+      "type_name": "CourierAttempt",
+      "kind": "private_material",
+      "owning_children": [],
+      "methods": [],
+      "factories": [],
+      "material_uses": [],
+      "proof_uses": [],
+      "consuming_methods": []
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/channel/issuer_request.rs",
+      "type_name": "IssuerCourierListener",
+      "kind": "private_material",
+      "owning_children": [],
+      "methods": [
+        "pub (super) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "fn check_retained (& self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (super) fn empty () -> Self",
+        "pub (super) fn prepare (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "fn prepare_at (& mut self , parent : & Path , original : & mut NativeAcquisition) -> Result < () >"
+      ],
+      "factories": [
+        {
+          "owner": "IssuerCourierListener",
+          "signature": "pub (super) fn empty () -> Self"
+        }
+      ],
+      "material_uses": [
+        {
+          "owner": "IssuerCourierListener",
+          "signature": "fn check_retained (& self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerCourierListener",
+          "signature": "fn prepare_at (& mut self , parent : & Path , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerCourierListener",
+          "signature": "pub (super) fn check (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerCourierListener",
+          "signature": "pub (super) fn prepare (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        }
+      ],
+      "proof_uses": [],
+      "consuming_methods": [],
+      "destructor": "sha256:3b5c0c013c99ad5f2445d8a77856480af8b90ec8b78432c95baa05cefa181bec"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/channel/issuer_request.rs",
+      "type_name": "IssuerRequestRoot",
+      "kind": "private_material",
+      "owning_children": [],
+      "methods": [],
+      "factories": [],
+      "material_uses": [],
+      "proof_uses": [],
       "consuming_methods": []
     },
     {
@@ -23272,6 +23293,17 @@
       ],
       "proof_uses": [],
       "destructor": "sha256:40de5cb964a67f778a033a549617d69dd35d590419f2e00f3ed0c8a6aff1c5f1"
+    },
+    {
+      "source": "crates/day2/src/security_epoch/native_enrollment/service.rs",
+      "type_name": "IssuerState",
+      "kind": "private_material",
+      "owning_children": [],
+      "methods": [],
+      "factories": [],
+      "material_uses": [],
+      "proof_uses": [],
+      "consuming_methods": []
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/serving_peer.rs",
