@@ -10660,6 +10660,32 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
     if names.len() != expected.len() || unique != expected.into_iter().collect() {
         return false;
     }
+    let empty: syn::Block = syn::parse_quote!({
+        Self {
+            socket: None,
+            greeting_attempted: false,
+            greeting_receive: net::PidfdReceiveAttempt::new(),
+            greeting_packet: None,
+            greeting_wire: [0; backup_handoff::MAX_DATA_BYTES],
+            greeting: None,
+            greeting_pidfs: None,
+            greeting_sender: None,
+            capture_attempted: false,
+            capture_receive: net::PidfdReceiveAttempt::new(),
+            capture_packet: None,
+            _capture_wire: [0; backup_handoff::MAX_DATA_BYTES],
+            capture_sender: None,
+        }
+    });
+    let actual_empty = outer_selected_method(service, "CourierAttempt", "empty");
+    let empty_signature: syn::Signature = syn::parse_quote!(fn empty() -> Self);
+    if canonical(actual_empty.block.to_token_stream()).to_string()
+        != canonical(empty.to_token_stream()).to_string()
+        || canonical(actual_empty.sig.to_token_stream()).to_string()
+            != canonical(empty_signature.to_token_stream()).to_string()
+    {
+        return false;
+    }
     let capture: syn::Block = syn::parse_quote!({
         ensure!(
             self.socket.is_none()
@@ -10763,6 +10789,9 @@ fn actual_issuer_courier_holder_keeps_closed_resources_and_all_independent_posts
     let service = include_str!("service.rs");
     assert!(courier_holder_contract(root, service));
     for (method, from, to) in [
+        ("empty", "greeting_attempted: false", "greeting_attempted: true"),
+        ("empty", "capture_attempted: false", "capture_attempted: true"),
+        ("empty", "socket: None", "socket: Some(unrelated())"),
         ("capture_socket", "self.socket.is_none()", "true"),
         ("capture_socket", "self.socket=Some(socket);", ""),
         (
