@@ -9919,8 +9919,10 @@
       "methods": [
         "pub (in crate :: security_epoch) fn capture_ack_attempt_fixed (& mut self , requester : & mut crate :: security_epoch :: native_enrollment :: ScheduledBackupRequesterLoan < '_ > , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ >) -> Result < std :: convert :: Infallible >",
         "fn capture_data (image : super :: archive :: ImmutableArchiveImage) -> Self",
+        "fn prepare_publication_fixed (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch) fn refuse_data (& mut self)",
         "pub (in crate :: security_epoch) fn retain_pending_data (& mut self , pending : crate :: security_epoch :: native_enrollment :: ScheduledBackupPendingData) -> Result < () >",
+        "fn retain_publication_preparation (& mut self , requested : std :: thread :: Result < Result < () > >) -> Result < () >",
         "pub (in crate :: security_epoch) fn send_capture_fixed (& mut self , requester : & mut crate :: security_epoch :: native_enrollment :: ScheduledBackupRequesterLoan < '_ > , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ > , exclusion : & mut crate :: security_epoch :: storage_authority :: PendingBackupOperationLock) -> Result < () >",
         "pub (in crate :: security_epoch) fn send_page_fixed (& mut self , requester : & mut crate :: security_epoch :: native_enrollment :: ScheduledBackupRequesterLoan < '_ > , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn signing_envelope_data (& mut self , frozen_intent : & [u8]) -> Result < [u8 ; day2_completion_page :: FRAME_BYTES] >"
@@ -9932,6 +9934,14 @@
         }
       ],
       "material_uses": [
+        {
+          "owner": "PendingArchiveTransferState",
+          "signature": "fn prepare_publication_fixed (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "PendingArchiveTransferState",
+          "signature": "fn retain_publication_preparation (& mut self , requested : std :: thread :: Result < Result < () > >) -> Result < () >"
+        },
         {
           "owner": "PendingArchiveTransferState",
           "signature": "pub (in crate :: security_epoch) fn capture_ack_attempt_fixed (& mut self , requester : & mut crate :: security_epoch :: native_enrollment :: ScheduledBackupRequesterLoan < '_ > , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ >) -> Result < std :: convert :: Infallible >"
