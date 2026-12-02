@@ -1052,6 +1052,11 @@ mod requester_loan_source_tests {
             .map(|method| method.sig.ident.to_string())
             .collect::<Vec<_>>()
             != [
+                "send_controller_response_fixed",
+                "post_issuer_challenge_actor",
+                "sign_controller_source_fixed",
+                "prepare_controller_source_data",
+                "retain_controller_source_data",
                 "capture_ack_attempt_fixed",
                 "send_capture_fixed",
                 "send_page_fixed",
@@ -1064,6 +1069,54 @@ mod requester_loan_source_tests {
         {
             return false;
         }
+        let controller_response: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            { self.requester.send_controller_response_fixed(stage, self.original) }
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
+        let issuer_actor: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            { self.requester.check_issuer_challenge_actor(self.original) }
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.refuse();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
+        let controller_signing: syn::Block = syn::parse_quote!({
+            super::owner::sign_scheduled_backup_controller_source(stage, self, transfer)
+        });
+        let prepare_source: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            {
+                self.requester.prepare_controller_source_data(
+                    stage, self.original, pending, wire, envelope,
+                )
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (pending, wire, envelope);
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
+        let retain_source: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            { self.requester.retain_controller_source_data(stage, self.original, signed, pending_wire) }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (signed, pending_wire);
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
         let mut ack_signature: syn::Signature = syn::parse_quote!(
             fn capture_ack_attempt_fixed(&mut self, stage: &mut super::EnrolledRoleStage<'_>)
                 -> Result<std::convert::Infallible>
@@ -1178,6 +1231,11 @@ mod requester_loan_source_tests {
             self.requester.refuse();
         });
         [
+            ("send_controller_response_fixed", controller_response),
+            ("post_issuer_challenge_actor", issuer_actor),
+            ("sign_controller_source_fixed", controller_signing),
+            ("prepare_controller_source_data", prepare_source),
+            ("retain_controller_source_data", retain_source),
             ("capture_ack_attempt_fixed", ack),
             ("send_capture_fixed", image),
             ("send_page_fixed", pending),
@@ -1207,6 +1265,16 @@ mod requester_loan_source_tests {
             .to_token_stream()
             .to_string();
         for (old, new) in [
+            ("self.requester.send_controller_response_fixed(stage,self.original)", "Ok(())"),
+            ("self.requester.send_controller_response_fixed(stage,self.original)", "self.requester.send_controller_response_fixed(stage,other)"),
+            ("self.requester.check_issuer_challenge_actor(self.original)", "Ok(())"),
+            ("self.requester.check_issuer_challenge_actor(self.original)", "self.requester.check_issuer_challenge_actor(other)"),
+            ("super::owner::sign_scheduled_backup_controller_source(stage,self,transfer)", "Ok(())"),
+            ("super::owner::sign_scheduled_backup_controller_source(stage,self,transfer)", "super::owner::sign_scheduled_backup_controller_source(stage,other,transfer)"),
+            ("self.requester.prepare_controller_source_data(stage,self.original,pending,wire,envelope,)", "Ok(forged())"),
+            ("self.requester.prepare_controller_source_data(stage,self.original,pending,wire,envelope,)", "self.requester.prepare_controller_source_data(stage,other,pending,wire,envelope,)"),
+            ("self.requester.retain_controller_source_data(stage,self.original,signed,pending_wire)", "Ok(())"),
+            ("self.requester.retain_controller_source_data(stage,self.original,signed,pending_wire)", "self.requester.retain_controller_source_data(stage,other,signed,pending_wire)"),
             (
                 "self.requester.receive_issuer_challenge_fixed(stage,self.original,pending,envelope)",
                 "Ok(())",
@@ -1366,6 +1434,11 @@ mod requester_loan_source_tests {
         assert_eq!(
             names,
             [
+                "send_controller_response_fixed",
+                "post_issuer_challenge_actor",
+                "sign_controller_source_fixed",
+                "prepare_controller_source_data",
+                "retain_controller_source_data",
                 "capture_ack_attempt_fixed",
                 "send_capture_fixed",
                 "send_page_fixed",
