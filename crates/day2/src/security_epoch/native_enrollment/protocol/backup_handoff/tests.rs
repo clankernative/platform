@@ -2857,8 +2857,8 @@ fn courier_ready_full_width_profile_fits_without_truncation() -> Result<()> {
 }
 
 #[test]
-fn courier_ready_generated_shape_cases_replay_twice_against_independent_expectations()
--> Result<()> {
+fn courier_ready_generated_shape_cases_replay_twice_against_independent_expectations() -> Result<()>
+{
     let (f, initial, request) = courier_ready_fixture()?;
     let generation = f.certificate.digest()?;
     let replay = |seed: u64| -> Result<Vec<(u8, bool, Vec<u8>)>> {
