@@ -10497,7 +10497,7 @@ fn courier_self_native_contract(service: &str, root: &str, anchor: &str, process
         )
         && moved.contains(&fragment("!self.issuer_comparison_attempted"))
         && fixed_issuer_prefix_contract(service, root)
-        && issuer_courier_closed_contract(root)
+        && issuer_courier_closed_contract(root, service)
 }
 
 #[test]
