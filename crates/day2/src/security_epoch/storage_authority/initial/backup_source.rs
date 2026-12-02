@@ -209,7 +209,8 @@ impl ControllerBackupPhysical<'_, '_, '_> {
     ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check(guards)?;
-            guards.receive_issuer_challenge_fixed(self.file.controller_stage_after_check()?, transfer)
+            guards
+                .receive_issuer_challenge_fixed(self.file.controller_stage_after_check()?, transfer)
         }));
         let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(guards)));
         if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {

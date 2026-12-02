@@ -420,7 +420,8 @@ impl ControllerBackupSourceLoan<'_, '_, '_, '_, '_> {
     ) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check_closed_source()?;
-            self.physical.receive_issuer_challenge_fixed(&mut self.guards, transfer)
+            self.physical
+                .receive_issuer_challenge_fixed(&mut self.guards, transfer)
         }));
         let post =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));

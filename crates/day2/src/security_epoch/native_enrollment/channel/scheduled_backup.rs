@@ -132,7 +132,8 @@ pub(in crate::security_epoch) struct AdmittedScheduledBackupRequest {
     issuer_receive: net::PidfdReceiveAttempt,
     issuer_packet: Option<net::ReceivedPidfdTransferPacket>,
     issuer_wire: [u8; super::super::protocol::backup_handoff::MAX_DATA_BYTES],
-    issuer_challenge: Option<super::super::protocol::backup_handoff::SignedIssuerControllerChallengeData>,
+    issuer_challenge:
+        Option<super::super::protocol::backup_handoff::SignedIssuerControllerChallengeData>,
     issuer_receive_attempted: bool,
     issuer_challenge_checked: bool,
     ack_attempted: bool,
@@ -1707,7 +1708,11 @@ impl AdmittedScheduledBackupRequest {
             );
             self.check(stage, original)?;
             stage.require_scheduled_backup_pending_data(pending, envelope)?;
-            wait(&self.observation.submit.connection.socket, PollFlags::IN, original)?;
+            wait(
+                &self.observation.submit.connection.socket,
+                PollFlags::IN,
+                original,
+            )?;
             self.check(stage, original)?;
             original.remaining()?;
             // No retry, generic Channel receiver or temporary packet owner.
@@ -1736,7 +1741,11 @@ impl AdmittedScheduledBackupRequest {
             );
             let identity = &self.observation.identity;
             let local = super::super::protocol::backup_handoff::ControllerChallengeLocalData {
-                controller_process: super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key, &identity.controller)?,
+                controller_process:
+                    super::super::protocol::backup_handoff::controller_process_commitment_data(
+                        &identity.public_key,
+                        &identity.controller,
+                    )?,
                 intent: day2_capabilities::Digest::new(&self.observation.submit.intent),
                 pending: pending.digest_data()?,
             };
@@ -1787,12 +1796,18 @@ impl AdmittedScheduledBackupRequest {
         let identity = &self.observation.identity;
         let nonce = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.observation.nonce_peer.check_retained_packet(
-                packet, &identity.certificate, &identity.policy, original,
+                packet,
+                &identity.certificate,
+                &identity.policy,
+                original,
             )
         }));
         let grant = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.observation.grant_peer.check_retained_packet(
-                packet, &identity.certificate, &identity.policy, original,
+                packet,
+                &identity.certificate,
+                &identity.policy,
+                original,
             )
         }));
         crate::security_epoch::bootstrap::settle_scheduled_backup_posts([nonce, grant])

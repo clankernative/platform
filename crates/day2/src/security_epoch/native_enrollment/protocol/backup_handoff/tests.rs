@@ -1986,25 +1986,43 @@ fn capture_packet_binary_bound_order_reserved_flags_lengths_and_no_tail_are_clos
     Ok(())
 }
 
-
 #[test]
-fn live_controller_commitment_uses_the_existing_domain_actual_key_and_whole_incarnation() -> Result<()> {
+fn live_controller_commitment_uses_the_existing_domain_actual_key_and_whole_incarnation()
+-> Result<()> {
     let f = fixture()?;
     let process = f.certificate.data.process.clone();
     let key = f.controller.public();
     let expected = Digest::of(&("day2-scheduled-backup-controller-v1", &key, &process))?;
-    assert_eq!(controller_process_commitment_data(&key, &process)?, expected);
-    assert_ne!(controller_process_commitment_data(&f.issuer.public(), &process)?, expected);
+    assert_eq!(
+        controller_process_commitment_data(&key, &process)?,
+        expected
+    );
+    assert_ne!(
+        controller_process_commitment_data(&f.issuer.public(), &process)?,
+        expected
+    );
     let mut changed = process.clone();
     changed.start_ticks += 1;
-    assert_ne!(controller_process_commitment_data(&key, &changed)?, expected);
+    assert_ne!(
+        controller_process_commitment_data(&key, &changed)?,
+        expected
+    );
     let mut changed = process.clone();
     changed.process += 1;
-    assert_ne!(controller_process_commitment_data(&key, &changed)?, expected);
+    assert_ne!(
+        controller_process_commitment_data(&key, &changed)?,
+        expected
+    );
     let mut changed = process.clone();
     changed.code = Digest::new(b"changed synthetic Controller executable");
-    assert_ne!(controller_process_commitment_data(&key, &changed)?, expected);
-    assert_ne!(Digest::of(&("day2-scheduled-backup-process-v1", &key, &process))?, expected);
+    assert_ne!(
+        controller_process_commitment_data(&key, &changed)?,
+        expected
+    );
+    assert_ne!(
+        Digest::of(&("day2-scheduled-backup-process-v1", &key, &process))?,
+        expected
+    );
     assert_ne!(Digest::of(&process)?, expected);
     Ok(())
 }
