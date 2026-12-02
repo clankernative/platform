@@ -9277,3 +9277,104 @@ fn actual_issuer_prefix_keeps_all_native_checks_in_one_held_attempt_before_role_
         &file.to_token_stream().to_string()
     ));
 }
+
+fn issuer_endpoint_birth_contract(birth: &str, endpoint: &str) -> bool {
+    let born = outer_selected_method(birth, "IssuerOwner", "born");
+    let prefix: syn::Block = syn::parse_quote!({
+        let mut acquisition = NativeAcquisition::begin(5)?;
+        let policy = load_policy(&mut acquisition)?;
+        let mut courier = policy.scheduled_backup.as_ref().map(|_| IssuerCourierListener::empty());
+        if let Some(listener) = &mut courier { listener.prepare(&mut acquisition)?; }
+    });
+    let final_check: syn::Stmt = syn::parse_quote!(
+        if let Some(listener) = &mut courier { listener.check(&mut acquisition)?; }
+    );
+    let source = canonical(born.block.to_token_stream()).to_string();
+    let prepare = outer_selected_method(endpoint,"IssuerCourierListener","prepare");
+    let fixed:syn::Block=syn::parse_quote!({self.prepare_at(Path::new(ROOT),original)});
+    let root:syn::ItemConst=syn::parse_quote!(const ROOT:&str="/run/day2-native-enrollment";);
+    let child:syn::ItemConst=syn::parse_quote!(const CHILD:&str="backup-issuer.sock";);
+    let file=syn::parse_file(endpoint).unwrap();
+    born.block.stmts.len() > prefix.stmts.len()+2
+        && prefix.stmts.iter().zip(&born.block.stmts).all(|(a,b)|canonical(a.to_token_stream()).to_string()==canonical(b.to_token_stream()).to_string())
+        && canonical(born.block.stmts[born.block.stmts.len()-2].to_token_stream()).to_string()==canonical(final_check.to_token_stream()).to_string()
+        && source.contains(&fragment("_courier:courier"))
+        && source.matches(&fragment("NativeAcquisition::begin")).count()==1
+        && source.matches(&fragment("listener.prepare")).count()==1
+        && source.matches(&fragment("listener.check")).count()==1
+        && canonical(prepare.block.to_token_stream()).to_string()==canonical(fixed.to_token_stream()).to_string()
+        && [root,child].iter().all(|expected|file.items.iter().filter(|item|canonical(item.to_token_stream()).to_string()==canonical(expected.to_token_stream()).to_string()).count()==1)
+}
+
+#[test]
+fn actual_issuer_endpoint_is_installed_before_birth_observations_and_keeps_the_same_original() {
+    let birth=include_str!("birth.rs");
+    let endpoint=include_str!("birth/issuer_courier_listener.rs");
+    assert!(issuer_endpoint_birth_contract(birth,endpoint));
+    for (from,to) in [
+        ("listener.prepare(&mut acquisition)?;",""),
+        ("listener.check(&mut acquisition)?;",""),
+        ("_courier:courier","_courier:None"),
+        ("NativeAcquisition::begin(5)?","NativeAcquisition::begin(10)?"),
+        ("policy.scheduled_backup.as_ref()","Some(&policy)"),
+    ] {
+        let changed=outer_mutate_method(birth,"IssuerOwner","born",from,to);
+        assert!(!issuer_endpoint_birth_contract(&changed,endpoint),"birth mutation escaped: {from}");
+    }
+    let changed=outer_mutate_method(endpoint,"IssuerCourierListener","prepare","Path::new(ROOT)","Path::new(\"/tmp/alternate\")");
+    assert!(!issuer_endpoint_birth_contract(birth,&changed));
+}
+
+fn issuer_endpoint_custody_contract(endpoint:&str)->bool {
+    let prepare=outer_selected_method(endpoint,"IssuerCourierListener","prepare_at");
+    let source=canonical(prepare.block.to_token_stream()).to_string();
+    let ordered=[
+        "self.state=Setup::Started;",
+        "self.root=Some(File::from(fs::openat2(",
+        "let root=self.root.as_ref()",
+        "require_root(&stamp)?;",
+        "self.root_identity=Some(identity(&stamp)?);",
+        "self.socket=Some(File::from(net::socket_with(",
+        "let socket=self.socket.as_ref()",
+        "super::super::channel::configure(socket)?;",
+        "net::bind(socket,&net::SocketAddrUnix::new(&self.path)?)?;",
+        "let node=named_node(root)?;",
+        "self.node=Some(identity(&node)?);",
+        "fs::chownat(","fs::chmodat(","net::listen(socket,128)?;",
+        "self.cookie=Some(net::sockopt::socket_cookie(socket)?);",
+        "self.check_retained(original)?;","self.state=Setup::Ready;",
+    ];
+    // Tokenize complete expressions where possible, and the exact open-call
+    // prefixes separately (unbalanced token input is never a trusted predicate).
+    let normalized=|text:&str|text.chars().filter(|c|!c.is_whitespace() && *c!=',').collect::<String>();
+    let mut cursor=0;let compact=normalized(&source);
+    let in_order=ordered.iter().all(|text|{
+        let needle=normalized(text);
+        let Some(at)=compact[cursor..].find(&needle) else{return false;};
+        cursor+=at+needle.len();true
+    });
+    in_order
+        && source.contains(&fragment("ensure!(self.state==Setup::Fresh,\"backup_issuer_listener_spent\")"))
+        && source.contains(&fragment("self.state=Setup::Refused;"))
+        && source.contains(&fragment("original.refuse();"))
+        && !source.contains(&fragment("unlinkat"))
+        && !source.contains(&fragment("NativeAcquisition::begin"))
+}
+
+#[test]
+fn actual_issuer_endpoint_retains_each_partial_resource_and_never_replaces_an_existing_path() {
+    let endpoint=include_str!("birth/issuer_courier_listener.rs");
+    assert!(issuer_endpoint_custody_contract(endpoint));
+    for(from,to)in[
+        ("require_root(&stamp)?;",""),
+        ("self.root_identity=Some(identity(&stamp)?);",""),
+        ("self.node=Some(identity(&node)?);",""),
+        ("super::super::channel::configure(socket)?;",""),
+        ("self.check_retained(original)?;",""),
+        ("self.state=Setup::Refused;",""),
+        ("original.refuse();",""),
+    ] {
+        let changed=outer_mutate_method(endpoint,"IssuerCourierListener","prepare_at",from,to);
+        assert!(!issuer_endpoint_custody_contract(&changed),"custody mutation escaped: {from}");
+    }
+}

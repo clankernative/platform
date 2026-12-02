@@ -560,6 +560,7 @@
     "crates/day2/src/security_epoch/native_enrollment.rs",
     "crates/day2/src/security_epoch/native_enrollment/backup_observation_source_tests.rs",
     "crates/day2/src/security_epoch/native_enrollment/birth.rs",
+    "crates/day2/src/security_epoch/native_enrollment/birth/issuer_courier_listener.rs",
     "crates/day2/src/security_epoch/native_enrollment/channel.rs",
     "crates/day2/src/security_epoch/native_enrollment/channel/protected_restore.rs",
     "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",

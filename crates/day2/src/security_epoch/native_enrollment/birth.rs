@@ -22,6 +22,9 @@ use std::{
 const POLICY: &str = "/etc/day2/native-enrollment.json";
 const ISSUER: &str = "/usr/local/bin/day2-native-enrollment";
 
+mod issuer_courier_listener;
+use issuer_courier_listener::IssuerCourierListener;
+
 pub(super) fn load_policy(acquisition: &mut NativeAcquisition) -> Result<EnrollmentPolicy> {
     let (policy, _file) = admit_policy(acquisition)?;
     Ok(policy)
@@ -429,12 +432,25 @@ pub(super) struct IssuerOwner {
     pub certificate: IssuerCertificate,
     pub parent: MessageProcess,
     pub listener: Listener,
+    // A raw resource owner only. Courier selection/admission is a separate
+    // closed supplier; this field exposes no listener or descriptor getter.
+    _courier: Option<IssuerCourierListener>,
 }
 
 impl IssuerOwner {
     pub(super) fn born() -> Result<Self> {
         let mut acquisition = NativeAcquisition::begin(5)?;
         let policy = load_policy(&mut acquisition)?;
+        // Install the whole pending destination BEFORE any setup or admitted
+        // self/parent observation. Every partial descriptor survives until this
+        // birth attempt closes, including a later native Err or unwind.
+        let mut courier = policy
+            .scheduled_backup
+            .as_ref()
+            .map(|_| IssuerCourierListener::empty());
+        if let Some(listener) = &mut courier {
+            listener.prepare(&mut acquisition)?;
+        }
         let mut current = SelfSnapshot::acquire(
             &policy.issuer_code,
             &mut acquisition,
@@ -493,12 +509,16 @@ impl IssuerOwner {
         current.check(&mut acquisition)?;
         parent.check_identity(&mut acquisition, &HashCosts::disabled())?;
         grant_parent.check_identity(&mut acquisition, &HashCosts::disabled())?;
+        if let Some(listener) = &mut courier {
+            listener.check(&mut acquisition)?;
+        }
         Ok(Self {
             policy,
             key,
             certificate,
             parent,
             listener,
+            _courier: courier,
         })
     }
 }
