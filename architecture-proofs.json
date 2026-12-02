@@ -11502,6 +11502,7 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
+        "fn capture_reviewed_self (& mut self) -> Result < () >",
         "fn check_connection_root (& mut self) -> Result < () >",
         "fn check_offer_packet (& mut self) -> Result < () >",
         "fn check_self_root (& mut self) -> Result < () >",
@@ -11509,6 +11510,7 @@
         "fn check_window (& mut self) -> Result < () >",
         "fn connect_and_send_hello (& mut self) -> Result < () >",
         "pub (super) fn connect_hello () -> Result < Self >",
+        "fn post_reviewed_self (& mut self) -> std :: thread :: Result < Result < () > >",
         "pub (super) fn receive_offer_data (& mut self) -> Result < () >",
         "fn receive_offer_once (& mut self) -> Result < () >",
         "fn refuse (& mut self)"
@@ -11520,6 +11522,10 @@
         }
       ],
       "material_uses": [
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn capture_reviewed_self (& mut self) -> Result < () >"
+        },
         {
           "owner": "UnadmittedScheduledBackupClient",
           "signature": "fn check_connection_root (& mut self) -> Result < () >"
@@ -11543,6 +11549,10 @@
         {
           "owner": "UnadmittedScheduledBackupClient",
           "signature": "fn connect_and_send_hello (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_reviewed_self (& mut self) -> std :: thread :: Result < Result < () > >"
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
