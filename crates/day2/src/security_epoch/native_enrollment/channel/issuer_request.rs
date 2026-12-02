@@ -158,8 +158,10 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
 
     fn accept_next(&mut self) -> Result<()> {
         ensure!(
-            self.purpose.is_none() && self.original.is_none()
-                && self.accepted_file.is_none() && self.accepted.is_none(),
+            self.purpose.is_none()
+                && self.original.is_none()
+                && self.accepted_file.is_none()
+                && self.accepted.is_none(),
             "native_issuer_accept_spent"
         );
         self.purpose = Some(self.wait_select()?);
@@ -186,12 +188,17 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
             listener,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
         )?));
-        ensure!(self.accepted_file.is_some() && self.accepted.is_none(), "native_issuer_accepted_destination_changed");
+        ensure!(
+            self.accepted_file.is_some() && self.accepted.is_none(),
+            "native_issuer_accepted_destination_changed"
+        );
         // Rc allocates before calling this fixed initializer. Until then the
         // actual File stays in the raw root. The initializer ignores Weak and
         // performs only the prevalidated inert move, with no fallible work.
         let raw = &mut self.accepted_file;
-        self.accepted = Some(Rc::new_cyclic(|_| raw.take().expect("prevalidated accepted file")));
+        self.accepted = Some(Rc::new_cyclic(|_| {
+            raw.take().expect("prevalidated accepted file")
+        }));
         let socket = self.accepted.as_ref().expect("installed accepted resource");
         configure(&**socket)?;
         original.remaining()?;
@@ -338,10 +345,10 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
         if let Some(channel) = &mut self.channel {
             return channel.post_issuer_resource();
         }
-        match (&self.accepted_file,&self.accepted) {
-            (Some(socket),None)=>super::idle_open(socket),
-            (None,Some(socket))=>super::idle_open(socket),
-            _=>anyhow::bail!("native_issuer_resource_destination_changed"),
+        match (&self.accepted_file, &self.accepted) {
+            (Some(socket), None) => super::idle_open(socket),
+            (None, Some(socket)) => super::idle_open(socket),
+            _ => anyhow::bail!("native_issuer_resource_destination_changed"),
         }
     }
 
