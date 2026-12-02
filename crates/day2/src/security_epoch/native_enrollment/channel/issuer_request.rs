@@ -31,6 +31,7 @@ pub(in crate::security_epoch::native_enrollment) struct IssuerRequestRoot<'issue
     issuer: &'issuer mut IssuerOwner,
     purpose: Option<Purpose>,
     original: Option<NativeAcquisition>,
+    accepted_file: Option<File>,
     accepted: Option<Rc<File>>,
     channel: Option<Channel>,
     native: IssuerConnectionAttempt,
@@ -92,6 +93,7 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
             issuer,
             purpose: None,
             original: None,
+            accepted_file: None,
             accepted: None,
             channel: None,
             native: IssuerConnectionAttempt::empty(),
@@ -156,7 +158,8 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
 
     fn accept_next(&mut self) -> Result<()> {
         ensure!(
-            self.purpose.is_none() && self.original.is_none() && self.accepted.is_none(),
+            self.purpose.is_none() && self.original.is_none()
+                && self.accepted_file.is_none() && self.accepted.is_none(),
             "native_issuer_accept_spent"
         );
         self.purpose = Some(self.wait_select()?);
@@ -179,10 +182,16 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
                     .context("backup_issuer_socket_missing")?
             }
         };
-        self.accepted = Some(Rc::new(File::from(net::accept_with(
+        self.accepted_file = Some(File::from(net::accept_with(
             listener,
             SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-        )?)));
+        )?));
+        ensure!(self.accepted_file.is_some() && self.accepted.is_none(), "native_issuer_accepted_destination_changed");
+        // Rc allocates before calling this fixed initializer. Until then the
+        // actual File stays in the raw root. The initializer ignores Weak and
+        // performs only the prevalidated inert move, with no fallible work.
+        let raw = &mut self.accepted_file;
+        self.accepted = Some(Rc::new_cyclic(|_| raw.take().expect("prevalidated accepted file")));
         let socket = self.accepted.as_ref().expect("installed accepted resource");
         configure(&**socket)?;
         original.remaining()?;
@@ -240,10 +249,7 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
                 costs,
                 &mut self.native,
             ),
-            Purpose::Courier => {
-                let never = self.serve_courier_closed()?;
-                match never {}
-            }
+            Purpose::Courier => self.serve_courier_closed().map(|never| match never {}),
         }
     }
 
@@ -332,11 +338,11 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
         if let Some(channel) = &mut self.channel {
             return channel.post_issuer_resource();
         }
-        let socket = self
-            .accepted
-            .as_ref()
-            .context("native_issuer_resource_not_entered")?;
-        super::idle_open(socket)
+        match (&self.accepted_file,&self.accepted) {
+            (Some(socket),None)=>super::idle_open(socket),
+            (None,Some(socket))=>super::idle_open(socket),
+            _=>anyhow::bail!("native_issuer_resource_destination_changed"),
+        }
     }
 
     fn posts(&mut self, costs: &Costs) -> std::thread::Result<Result<()>> {
