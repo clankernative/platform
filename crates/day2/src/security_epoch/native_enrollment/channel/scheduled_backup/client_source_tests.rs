@@ -54,7 +54,7 @@ fn shared_root_binding(source: &str) -> bool {
 #[test]
 fn actual_client_reuses_the_single_shared_held_file_inspector_without_a_shadow() {
     assert!(shared_root_binding(SOURCE));
-    let alias = "process::pidfs_data as root_data";
+    let alias = "pidfs_data as root_data";
     assert_eq!(SOURCE.matches(alias).count(), 1);
     assert!(!shared_root_binding(&SOURCE.replacen(
         alias,
@@ -228,8 +228,6 @@ fn fixed_hello(source: &str) -> bool {
         "self.socket=Some(File::from(socket))",
         "self.progress=Progress::SocketHeld",
         "self.progress=Progress::Connected",
-        "self.self_root=Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty(),)?))",
-        "self.self_root_data=Some(root_data(self.self_root.as_ref().expect(\"installed actual self root\").as_fd(),&mut self.original,)?)",
         "self.connection_root=Some(File::from(nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"),nix::sys::socket::sockopt::PeerPidfd,)?))",
         "self.connection_root_data=Some(root_data(self.connection_root.as_ref().expect(\"installed actual connection root\").as_fd(),&mut self.original,)?)",
         "self.progress=Progress::HelloAttempted",
@@ -424,7 +422,7 @@ fn retained_factory(source: &str) -> bool {
     };
     let e = events(&function);
     let producers = [
-        ("requested", "client.connect_and_send_hello()"),
+        ("requested", "{client.capture_reviewed_self()?;client.connect_and_send_hello()}"),
         ("socket_post", "client.check_socket()"),
         ("self_post", "client.check_self_root()"),
         ("connection_post", "client.check_connection_root()"),
@@ -441,7 +439,8 @@ fn retained_factory(source: &str) -> bool {
         previous = Some(at);
     }
     function.sig.inputs.is_empty()
-        && e.tries == 2
+        && function.block.to_token_stream().to_string().contains(&syn::parse_str::<syn::Stmt>("let native_post=client.post_reviewed_self();").unwrap().to_token_stream().to_string())
+        && e.tries == 3
         && e.returns == 0
         && e.assignments.is_empty()
         && e.functions.iter().all(|f| {
@@ -459,6 +458,8 @@ fn retained_factory(source: &str) -> bool {
         && e.methods.iter().all(|m| {
             [
                 "id",
+                "capture_reviewed_self",
+                "post_reviewed_self",
                 "connect_and_send_hello",
                 "check_socket",
                 "check_self_root",
@@ -488,12 +489,14 @@ fn retained_factory(source: &str) -> bool {
             &e.ordered,
             &[
                 "NativeAcquisition::begin(5)",
+                "client.capture_reviewed_self()",
                 "client.connect_and_send_hello()",
                 "client.check_socket()",
                 "client.check_self_root()",
                 "client.check_connection_root()",
+                "client.post_reviewed_self()",
                 "client.original.remaining()",
-                "settle(requested, socket_post, self_post, connection_post, clock_post)",
+                "settle(requested, socket_post, self_post, connection_post, native_post, clock_post)",
                 "Ok(client)",
             ],
         )
@@ -599,6 +602,7 @@ fn retained_offer_posts(source: &str) -> bool {
             || !matches!(&packet_post, Ok(Ok(())))
             || !matches!(&self_post, Ok(Ok(())))
             || !matches!(&connection_post, Ok(Ok(())))
+            || !matches!(&native_post, Ok(Ok(())))
             || !matches!(&clock_post, Ok(Ok(())))
         {
             self.refuse();
@@ -610,12 +614,14 @@ fn retained_offer_posts(source: &str) -> bool {
         packet_post,
         self_post,
         connection_post,
+        native_post,
         clock_post
     ));
     function.sig.inputs.len() == 1
-        && function.block.stmts.len() == 8
-        && matches!(&function.block.stmts[6], syn::Stmt::Expr(actual, None) if actual.to_token_stream().to_string() == refusal.to_token_stream().to_string())
-        && matches!((&function.block.stmts[7], &terminal),
+        && function.block.to_token_stream().to_string().contains(&syn::parse_str::<syn::Stmt>("let native_post=self.post_reviewed_self();").unwrap().to_token_stream().to_string())
+        && function.block.stmts.len() == 9
+        && matches!(&function.block.stmts[7], syn::Stmt::Expr(actual, None) if actual.to_token_stream().to_string() == refusal.to_token_stream().to_string())
+        && matches!((&function.block.stmts[8], &terminal),
             (syn::Stmt::Expr(syn::Expr::Call(actual), None), syn::Expr::Call(expected))
             if call_text(actual) == call_text(expected))
         && e.tries == 0
@@ -633,6 +639,7 @@ fn retained_offer_posts(source: &str) -> bool {
         && e.methods.iter().all(|name| {
             [
                 "receive_offer_once",
+                "post_reviewed_self",
                 "check_socket",
                 "check_offer_packet",
                 "check_self_root",
@@ -657,8 +664,9 @@ fn retained_offer_posts(source: &str) -> bool {
                 "self.check_offer_packet()",
                 "self.check_self_root()",
                 "self.check_connection_root()",
+                "self.post_reviewed_self()",
                 "self.original.remaining()",
-                "settle_offer(requested,socket_post,packet_post,self_post,connection_post,clock_post)",
+                "settle_offer(requested,socket_post,packet_post,self_post,connection_post,native_post,clock_post)",
             ],
         )
 }
@@ -934,6 +942,7 @@ fn actual_public_offer_keeps_packet_and_socket_through_every_error_or_unwind_pos
         "packet_post",
         "self_post",
         "connection_post",
+        "native_post",
         "clock_post",
     ] {
         let old = expr(&format!("!matches!(&{name}, Ok(Ok(())))"));
@@ -952,11 +961,10 @@ fn actual_public_offer_keeps_packet_and_socket_through_every_error_or_unwind_pos
         &actual.replacen(old, "", 1)
     )));
     let mut removed = method(SOURCE, "receive_offer_data").unwrap();
-    assert!(matches!(
-        &removed.block.stmts[6],
-        syn::Stmt::Expr(syn::Expr::If(_), None)
-    ));
-    removed.block.stmts.remove(6);
+    let refusals=removed.block.stmts.iter().enumerate().filter_map(|(at,stmt)|
+        matches!(stmt,syn::Stmt::Expr(syn::Expr::If(_),None)).then_some(at)).collect::<Vec<_>>();
+    assert_eq!(refusals.len(),1,"actual unique refusal statement");
+    removed.block.stmts.remove(refusals[0]);
     assert!(!retained_offer_posts(&replace_body(
         SOURCE,
         "receive_offer_data",
@@ -1015,6 +1023,9 @@ fn same_local_original(source: &str) -> bool {
                 && self.thread == std::thread::current().id(),
             "backup_client_owner_changed_or_refused"
         );
+        ensure!(self.self_attempted && self.policy.is_some(),"backup_client_self_unentered");
+        self.policy_file.as_mut().ok_or_else(||anyhow::anyhow!("backup_client_policy_owner_missing"))?.check(&mut self.original)?;
+        self.self_current.as_mut().ok_or_else(||anyhow::anyhow!("backup_client_snapshot_missing"))?.check(&mut self.original)?;
         self.original.remaining().map(|_| ())
     });
     let Some(refuse) = method(source, "refuse") else {
@@ -1247,6 +1258,12 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
         struct Expected {
             socket: Option<File>,
             original: NativeAcquisition,
+            self_attempted: bool,
+            policy: Option<EnrollmentPolicy>,
+            policy_file: Option<PolicyFileOwner>,
+            self_process: Option<crate::security_epoch::NativeProcessObservation>,
+            self_namespace: Option<crate::security_epoch::NativeNamespaceObservation>,
+            self_current: Option<SelfSnapshot>,
             self_root: Option<File>,
             self_root_data: Option<PidfsComparisonData>,
             connection_root: Option<File>,
@@ -1291,6 +1308,8 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
             "receive_offer_data",
             "receive_offer_once",
             "check_offer_packet",
+            "capture_reviewed_self",
+            "post_reviewed_self",
             "connect_and_send_hello",
             "check_self_root",
             "check_connection_root",
@@ -1419,13 +1438,14 @@ fn independent_root_post(source: &str, selected: &str) -> bool {
     let Some(actual) = method(source, &format!("check_{selected}_root")) else {
         return false;
     };
+    let entry = if selected == "self" { "!self.self_attempted &&" } else { "" };
     let body = format!(
         r#"{{
         if let Some(root) = &self.{selected}_root {{
             let actual = root_data(root.as_fd(), &mut self.original)?;
             ensure!(self.{selected}_root_data.as_ref() == Some(&actual), "backup_client_{selected}_root_changed");
         }} else {{
-            ensure!(self.{selected}_root_data.is_none()
+            ensure!({entry} self.{selected}_root_data.is_none()
                 && matches!(self.progress, Progress::Captured | Progress::SocketHeld | Progress::Connected | Progress::Refused),
                 "backup_client_{selected}_root_missing");
         }}
@@ -1552,29 +1572,16 @@ fn actual_each_partial_root_is_observed_before_its_saved_data_and_posts_independ
 #[test]
 fn actual_new_roots_come_only_from_current_process_and_actual_connected_socket() {
     assert!(fixed_hello(SOURCE));
-    let actual = method(SOURCE, "connect_and_send_hello")
-        .unwrap()
-        .block
-        .to_token_stream()
-        .to_string();
-    let whole = syn::parse_file(SOURCE)
-        .unwrap()
-        .to_token_stream()
-        .to_string();
-    assert_eq!(whole.matches(&actual).count(), 1);
-    for (from, to) in [
-        ("rustix::process::getpid()", "rustix::process::getppid()"),
-        (
-            "nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"),nix::sys::socket::sockopt::PeerPidfd,)?",
-            "rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty())?",
-        ),
+    assert!(reviewed_self_capture(SOURCE));
+    for (name,from,to) in [
+        ("capture_reviewed_self","rustix::process::getpid()","rustix::process::getppid()"),
+        ("connect_and_send_hello","nix::sys::socket::getsockopt(self.socket.as_ref().expect(\"installed actual socket\"),nix::sys::socket::sockopt::PeerPidfd,)?","rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty())?"),
     ] {
-        let from: syn::Expr = syn::parse_str(from).unwrap();
-        let to: syn::Expr = syn::parse_str(to).unwrap();
-        let from = from.to_token_stream().to_string();
-        assert_eq!(actual.matches(&from).count(), 1);
-        let changed = actual.replacen(&from, &to.to_token_stream().to_string(), 1);
-        assert!(!fixed_hello(&whole.replacen(&actual, &changed, 1)));
+        let actual=method(SOURCE,name).unwrap().block.to_token_stream().to_string();
+        let from:syn::Expr=syn::parse_str(from).unwrap();let to:syn::Expr=syn::parse_str(to).unwrap();
+        let from=from.to_token_stream().to_string();assert_eq!(actual.matches(&from).count(),1);
+        let changed=replace_body(SOURCE,name,&actual.replacen(&from,&to.to_token_stream().to_string(),1));
+        assert!(!(fixed_hello(&changed)&&reviewed_self_capture(&changed)));
     }
 }
 
@@ -1618,4 +1625,106 @@ fn reorder_actual_call(
         selected,
         &body.replacen(&from, &changed.to_token_stream().to_string(), 1),
     )
+}
+
+fn reviewed_self_capture(source:&str)->bool {
+    let Some(actual)=method(source,"capture_reviewed_self")else{return false};
+    let e=events(&actual);
+    let assignments=[
+        "self.policy_file=Some(file)","self.policy=Some(policy)",
+        "self.self_root=Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty(),)?))",
+        "self.self_root_data=Some(root_data(self.self_root.as_ref().expect(\"installed actual self root\").as_fd(),&mut self.original,)?)",
+    ].map(expr);
+    actual.sig.inputs.len()==1 && actual.attrs.iter().all(|a|a.path().is_ident("doc")) && matches!(actual.vis,syn::Visibility::Inherited)
+        && e.assignments==assignments && e.returns==0 && !e.bad_macro
+        && e.functions.iter().all(|f|["std :: mem :: replace","birth :: admit_policy","Some","SelfSnapshot :: acquire_into","HashCosts :: disabled","File :: from","rustix :: process :: pidfd_open","rustix :: process :: getpid","rustix :: process :: PidfdFlags :: empty","root_data"].contains(&f.as_str()))
+        && e.methods.iter().all(|m|["is_none","as_ref","expect","ok_or_else","clone","as_fd","check_window","check_self_root"].contains(&m.as_str()))
+        && e.macros.iter().all(|m|["ensure","anyhow :: anyhow"].contains(&m.as_str()))
+        && ordered(&e.ordered,&[
+            "std::mem::replace(&mut self.self_attempted,true)",
+            "birth::admit_policy(&mut self.original)",
+            "self.policy_file=Some(file)","self.policy=Some(policy)",
+            "SelfSnapshot::acquire_into(&code,&mut self.original,&HashCosts::disabled(),&mut self.self_process,&mut self.self_namespace,&mut self.self_current)",
+            "self.self_root=Some(File::from(rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty(),)?))",
+            "self.self_root_data=Some(root_data(self.self_root.as_ref().expect(\"installed actual self root\").as_fd(),&mut self.original,)?)",
+            "self.check_window()","self.check_self_root()",
+        ])
+        && actual.block.to_token_stream().to_string().contains(&expr("self.policy.as_ref().expect(\"installed actual policy\").scheduled_backup.as_ref().ok_or_else(||anyhow::anyhow!(\"backup_client_policy_disabled\"))?.executable.clone()"))
+}
+
+fn reviewed_self_posts(source:&str)->bool {
+    let Some(actual)=method(source,"post_reviewed_self")else{return false};
+    let bodies=[
+        ("policy","match &mut self.policy_file {Some(file)=>file.check(&mut self.original),None=>Ok(()),}"),
+        ("process","if let Some(snapshot)=&mut self.self_current {snapshot.process.check(&mut self.original)}else if let Some(process)=&mut self.self_process {process.check(&mut self.original)}else {Ok(())}"),
+        ("namespace","if let Some(snapshot)=&mut self.self_current {snapshot.namespace.check(&mut self.original)}else if let Some(namespace)=&mut self.self_namespace {namespace.check(&mut self.original)}else {Ok(())}"),
+        ("original","self.original.remaining().map(|_|())"),
+    ];
+    let e=events(&actual);let mut previous=None;
+    for (name,body) in bodies {
+        let Some(at)=caught_producer(&actual,name,body)else{return false};
+        if previous.is_some_and(|p|p>=at){return false;}previous=Some(at);
+    }
+    let expected:syn::Block=syn::parse_quote!({
+        let policy=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||match &mut self.policy_file {Some(file)=>file.check(&mut self.original),None=>Ok(()),}));
+        let process=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(snapshot)=&mut self.self_current {snapshot.process.check(&mut self.original)}
+            else if let Some(process)=&mut self.self_process {process.check(&mut self.original)}else {Ok(())}
+        }));
+        let namespace=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(snapshot)=&mut self.self_current {snapshot.namespace.check(&mut self.original)}
+            else if let Some(namespace)=&mut self.self_namespace {namespace.check(&mut self.original)}else {Ok(())}
+        }));
+        let original=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.original.remaining().map(|_|())));
+        if [&policy,&process,&namespace,&original].iter().any(|r|!matches!(r,Ok(Ok(())))){self.refuse();}
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([policy,process,namespace,original])
+    });
+    actual.sig.inputs.len()==1 && actual.attrs.is_empty() && matches!(actual.vis,syn::Visibility::Inherited)
+        && e.assignments.is_empty() && e.returns==0 && !e.bad_macro
+        && actual.block.to_token_stream().to_string()==expected.to_token_stream().to_string()
+}
+
+#[test]
+fn actual_job_self_uses_only_its_retained_reviewed_policy_before_socket_and_entropy() {
+    assert!(reviewed_self_capture(SOURCE));assert!(retained_factory(SOURCE));assert!(same_local_original(SOURCE));
+    let actual=method(SOURCE,"capture_reviewed_self").unwrap().block.to_token_stream().to_string();
+    for (from,to) in [
+        ("birth::admit_policy(&mut self.original)","birth::load_policy(&mut self.original)"),
+        ("self.policy_file=Some(file)","let file=Some(file)"),
+        ("SelfSnapshot::acquire_into","unrelated"),
+        ("&code","&foreign_code"),
+        ("&mut self.self_process","&mut foreign"),
+        ("rustix::process::getpid()","rustix::process::getppid()"),
+        ("self.check_window()","Ok(())"),
+    ] {
+        let from:proc_macro2::TokenStream=from.parse().unwrap();let to:proc_macro2::TokenStream=to.parse().unwrap();
+        let from=from.to_string();assert_eq!(actual.matches(&from).count(),1,"{from}");
+        let changed=replace_body(SOURCE,"capture_reviewed_self",&actual.replacen(&from,&to.to_string(),1));
+        assert!(!reviewed_self_capture(&changed),"{from}");
+    }
+    let capture=SOURCE.replacen("client.capture_reviewed_self()?;","",1);
+    assert_ne!(capture,SOURCE);assert!(!retained_factory(&capture));
+}
+
+#[test]
+fn actual_job_self_posts_partial_native_owners_independently_and_keeps_first_primary() {
+    assert!(reviewed_self_posts(SOURCE));
+    let actual=method(SOURCE,"post_reviewed_self").unwrap().block.to_token_stream().to_string();
+    for from in ["file.check(&mut self.original)","snapshot.process.check(&mut self.original)","snapshot.namespace.check(&mut self.original)","self.original.remaining().map(|_|())"] {
+        let from:syn::Expr=syn::parse_str(from).unwrap();let from=from.to_token_stream().to_string();
+        assert_eq!(actual.matches(&from).count(),1,"{from}");
+        assert!(!reviewed_self_posts(&replace_body(SOURCE,"post_reviewed_self",&actual.replacen(&from,"Ok(())",1))));
+    }
+    for kind in ["process","namespace"] {
+        let from=expr(&format!("if let Some({kind})=&mut self.self_{kind} {{{kind}.check(&mut self.original)}} else {{Ok(())}}"));
+        let to=expr(&format!("if let Some({kind})=&mut self.self_{kind} {{Ok(())}} else {{Ok(())}}"));
+        assert_eq!(actual.matches(&from).count(),1,"actual partial {kind} branch");
+        assert!(!reviewed_self_posts(&replace_body(SOURCE,"post_reviewed_self",&actual.replacen(&from,&to,1))));
+    }
+    for (name,owner) in [("connect_hello","client"),("receive_offer_data","self")] {
+        let actual=method(SOURCE,name).unwrap().block.to_token_stream().to_string();
+        let from=expr(&format!("{owner}.post_reviewed_self()"));assert_eq!(actual.matches(&from).count(),1);
+        let changed=replace_body(SOURCE,name,&actual.replacen(&from,"Ok(Ok(()))",1));
+        assert!(!if name=="connect_hello"{retained_factory(&changed)}else{retained_offer_posts(&changed)});
+    }
 }

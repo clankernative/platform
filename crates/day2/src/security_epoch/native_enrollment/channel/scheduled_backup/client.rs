@@ -7,7 +7,10 @@ use super::{PATH, configure, idle_open, require_idle_socket_profile, wait};
 use crate::security_epoch::{
     native_clock::NativeAcquisition,
     native_enrollment::{
-        process::pidfs_data as root_data,
+        birth::{self, PolicyFileOwner},
+        issuer_costs::HashCosts,
+        policy::EnrollmentPolicy,
+        process::{SelfSnapshot, pidfs_data as root_data},
         protocol::{self, PidfsComparisonData, backup_handoff},
         scheduled_backup_client_result::{settle, settle_offer},
     },
@@ -41,6 +44,12 @@ enum Progress {
 pub(super) struct UnadmittedScheduledBackupClient {
     socket: Option<File>,
     original: NativeAcquisition,
+    self_attempted: bool,
+    policy: Option<EnrollmentPolicy>,
+    policy_file: Option<PolicyFileOwner>,
+    self_process: Option<crate::security_epoch::NativeProcessObservation>,
+    self_namespace: Option<crate::security_epoch::NativeNamespaceObservation>,
+    self_current: Option<SelfSnapshot>,
     // Actual kernel resources, not receiving or requester authority.
     self_root: Option<File>,
     self_root_data: Option<PidfsComparisonData>,
@@ -66,6 +75,12 @@ impl UnadmittedScheduledBackupClient {
         let mut client = Self {
             socket: None,
             original,
+            self_attempted: false,
+            policy: None,
+            policy_file: None,
+            self_process: None,
+            self_namespace: None,
+            self_current: None,
             self_root: None,
             self_root_data: None,
             connection_root: None,
@@ -80,6 +95,7 @@ impl UnadmittedScheduledBackupClient {
             local: PhantomData,
         };
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.capture_reviewed_self()?;
             client.connect_and_send_hello()
         }));
         // Retain the actual socket while BOTH independent posts are attempted,
@@ -92,6 +108,7 @@ impl UnadmittedScheduledBackupClient {
         let connection_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.check_connection_root()
         }));
+        let native_post = client.post_reviewed_self();
         let clock_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             client.original.remaining().map(|_| ())
         }));
@@ -99,17 +116,12 @@ impl UnadmittedScheduledBackupClient {
             || !matches!(&socket_post, Ok(Ok(())))
             || !matches!(&self_post, Ok(Ok(())))
             || !matches!(&connection_post, Ok(Ok(())))
+            || !matches!(&native_post, Ok(Ok(())))
             || !matches!(&clock_post, Ok(Ok(())))
         {
             client.refuse();
         }
-        settle(
-            requested,
-            socket_post,
-            self_post,
-            connection_post,
-            clock_post,
-        )?;
+        settle(requested, socket_post, self_post, connection_post, native_post, clock_post)?;
         Ok(client)
     }
 
@@ -128,6 +140,7 @@ impl UnadmittedScheduledBackupClient {
         let connection_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check_connection_root()
         }));
+        let native_post = self.post_reviewed_self();
         let clock_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.original.remaining().map(|_| ())
         }));
@@ -136,6 +149,7 @@ impl UnadmittedScheduledBackupClient {
             || !matches!(&packet_post, Ok(Ok(())))
             || !matches!(&self_post, Ok(Ok(())))
             || !matches!(&connection_post, Ok(Ok(())))
+            || !matches!(&native_post, Ok(Ok(())))
             || !matches!(&clock_post, Ok(Ok(())))
         {
             self.refuse();
@@ -146,6 +160,7 @@ impl UnadmittedScheduledBackupClient {
             packet_post,
             self_post,
             connection_post,
+            native_post,
             clock_post,
         )
     }
@@ -241,6 +256,60 @@ impl UnadmittedScheduledBackupClient {
         Ok(())
     }
 
+    /// Fixed protected selection and real own-process facts only. Holding this
+    /// trust file or self snapshot grants no requester, CREATE or role.
+    fn capture_reviewed_self(&mut self) -> Result<()> {
+        ensure!(
+            !std::mem::replace(&mut self.self_attempted,true)
+                && self.progress == Progress::Captured && self.socket.is_none()
+                && self.policy.is_none() && self.policy_file.is_none()
+                && self.self_process.is_none() && self.self_namespace.is_none()
+                && self.self_current.is_none() && self.self_root.is_none()
+                && self.self_root_data.is_none(),
+            "backup_client_self_spent"
+        );
+        let (policy, file) = birth::admit_policy(&mut self.original)?;
+        // Inert installation of BOTH actual results before selection or any
+        // later fallible snapshot operation. Posts never reload another file.
+        self.policy_file = Some(file);
+        self.policy = Some(policy);
+        let code = self.policy.as_ref().expect("installed actual policy")
+            .scheduled_backup.as_ref().ok_or_else(||anyhow::anyhow!("backup_client_policy_disabled"))?
+            .executable.clone();
+        SelfSnapshot::acquire_into(&code,&mut self.original,&HashCosts::disabled(),
+            &mut self.self_process,&mut self.self_namespace,&mut self.self_current)?;
+        self.self_root = Some(File::from(rustix::process::pidfd_open(
+            rustix::process::getpid(),rustix::process::PidfdFlags::empty(),
+        )?));
+        self.self_root_data=Some(root_data(
+            self.self_root.as_ref().expect("installed actual self root").as_fd(),
+            &mut self.original,
+        )?);
+        self.check_window()?;
+        self.check_self_root()
+    }
+
+    // Entered owners are checked independently, including a partial snapshot.
+    // This is already-evaluated result DATA, never an ownership projection.
+    fn post_reviewed_self(&mut self) -> std::thread::Result<Result<()>> {
+        let policy=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||match &mut self.policy_file {
+            Some(file)=>file.check(&mut self.original),None=>Ok(()),
+        }));
+        let process=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(snapshot)=&mut self.self_current {snapshot.process.check(&mut self.original)}
+            else if let Some(process)=&mut self.self_process {process.check(&mut self.original)}
+            else {Ok(())}
+        }));
+        let namespace=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(snapshot)=&mut self.self_current {snapshot.namespace.check(&mut self.original)}
+            else if let Some(namespace)=&mut self.self_namespace {namespace.check(&mut self.original)}
+            else {Ok(())}
+        }));
+        let original=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.original.remaining().map(|_|())));
+        if [&policy,&process,&namespace,&original].iter().any(|r|!matches!(r,Ok(Ok(())))) {self.refuse();}
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([policy,process,namespace,original])
+    }
+
     fn connect_and_send_hello(&mut self) -> Result<()> {
         self.check_window()?;
         ensure!(
@@ -268,19 +337,8 @@ impl UnadmittedScheduledBackupClient {
         self.progress = Progress::Connected;
         self.check_socket()?;
         self.check_window()?;
-        // Current process only, never a foreign numeric-PID reconstruction.
-        // Install each returned owner BEFORE its first fallible inspection.
-        self.self_root = Some(File::from(rustix::process::pidfd_open(
-            rustix::process::getpid(),
-            rustix::process::PidfdFlags::empty(),
-        )?));
-        self.self_root_data = Some(root_data(
-            self.self_root
-                .as_ref()
-                .expect("installed actual self root")
-                .as_fd(),
-            &mut self.original,
-        )?);
+        // This actual peer is acquired only after connect, independently of
+        // the retained self root captured before any socket work.
         self.connection_root = Some(File::from(nix::sys::socket::getsockopt(
             self.socket.as_ref().expect("installed actual socket"),
             nix::sys::socket::sockopt::PeerPidfd,
@@ -347,7 +405,7 @@ impl UnadmittedScheduledBackupClient {
             );
         } else {
             ensure!(
-                self.self_root_data.is_none()
+                !self.self_attempted && self.self_root_data.is_none()
                     && matches!(
                         self.progress,
                         Progress::Captured
@@ -391,6 +449,11 @@ impl UnadmittedScheduledBackupClient {
                 && self.thread == std::thread::current().id(),
             "backup_client_owner_changed_or_refused"
         );
+        ensure!(self.self_attempted && self.policy.is_some(),"backup_client_self_unentered");
+        self.policy_file.as_mut().ok_or_else(||anyhow::anyhow!("backup_client_policy_owner_missing"))?
+            .check(&mut self.original)?;
+        self.self_current.as_mut().ok_or_else(||anyhow::anyhow!("backup_client_snapshot_missing"))?
+            .check(&mut self.original)?;
         self.original.remaining().map(|_| ())
     }
 

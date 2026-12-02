@@ -7,9 +7,10 @@ pub(super) fn settle(
     socket: std::thread::Result<Result<()>>,
     self_root: std::thread::Result<Result<()>>,
     connection_root: std::thread::Result<Result<()>>,
+    native_self: std::thread::Result<Result<()>>,
     clock: std::thread::Result<Result<()>>,
 ) -> Result<()> {
-    settle_all([requested, socket, self_root, connection_root, clock])
+    settle_all([requested, socket, self_root, connection_root, native_self, clock])
 }
 
 pub(super) fn settle_offer(
@@ -18,9 +19,10 @@ pub(super) fn settle_offer(
     packet: std::thread::Result<Result<()>>,
     self_root: std::thread::Result<Result<()>>,
     connection_root: std::thread::Result<Result<()>>,
+    native_self: std::thread::Result<Result<()>>,
     clock: std::thread::Result<Result<()>>,
 ) -> Result<()> {
-    settle_all([requested, socket, packet, self_root, connection_root, clock])
+    settle_all([requested, socket, packet, self_root, connection_root, native_self, clock])
 }
 
 // Only already-evaluated fixed callsite arrays enter this DATA helper. It
@@ -49,8 +51,8 @@ mod tests {
     impl std::error::Error for Primary {}
 
     #[test]
-    fn actual_offer_join_preserves_each_first_error_after_all_six_results_exist() {
-        for failed in 0..6 {
+    fn actual_offer_join_preserves_each_first_error_after_all_seven_results_exist() {
+        for failed in 0..7 {
             let primary = anyhow::Error::new(Primary);
             let pointer = std::ptr::from_ref(primary.downcast_ref::<Primary>().unwrap());
             let mut results = [
@@ -60,13 +62,14 @@ mod tests {
                 Ok(Ok(())),
                 Ok(Ok(())),
                 Ok(Ok(())),
+                Ok(Ok(())),
             ];
             results[failed] = Ok(Err(primary));
-            if failed < 5 {
-                results[5] = Err(Box::new(7_usize) as Box<dyn std::any::Any + Send>);
+            if failed < 6 {
+                results[6] = Err(Box::new(7_usize) as Box<dyn std::any::Any + Send>);
             }
-            let [requested, socket, packet, self_root, connection_root, clock] = results;
-            let error = settle_offer(requested, socket, packet, self_root, connection_root, clock)
+            let [requested, socket, packet, self_root, connection_root, native_self, clock] = results;
+            let error = settle_offer(requested, socket, packet, self_root, connection_root, native_self, clock)
                 .unwrap_err();
             assert_eq!(
                 std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()),
@@ -80,13 +83,14 @@ mod tests {
             Ok(Ok(())),
             Ok(Ok(())),
             Ok(Ok(())),
+            Ok(Ok(())),
         )
         .unwrap();
     }
 
     #[test]
     fn actual_offer_join_keeps_the_actual_first_unwind_without_post_promotion() {
-        for failed in 0..6 {
+        for failed in 0..7 {
             let marker = Box::new(failed);
             let pointer = std::ptr::from_ref(&*marker);
             let mut results = [
@@ -96,14 +100,15 @@ mod tests {
                 Ok(Ok(())),
                 Ok(Ok(())),
                 Ok(Ok(())),
+                Ok(Ok(())),
             ];
             results[failed] = Err(marker as Box<dyn std::any::Any + Send>);
-            if failed < 5 {
-                results[5] = Ok(Err(anyhow::Error::new(Primary)));
+            if failed < 6 {
+                results[6] = Ok(Err(anyhow::Error::new(Primary)));
             }
-            let [requested, socket, packet, self_root, connection_root, clock] = results;
+            let [requested, socket, packet, self_root, connection_root, native_self, clock] = results;
             let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                settle_offer(requested, socket, packet, self_root, connection_root, clock)
+                settle_offer(requested, socket, packet, self_root, connection_root, native_self, clock)
             }))
             .unwrap_err();
             assert_eq!(
@@ -115,37 +120,37 @@ mod tests {
 
     #[test]
     fn actual_result_join_preserves_the_first_typed_error_without_formatting() {
-        for failed in 0..5 {
+        for failed in 0..6 {
             let primary = anyhow::Error::new(Primary);
             let pointer = std::ptr::from_ref(primary.downcast_ref::<Primary>().unwrap());
-            let mut results = [Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))];
+            let mut results = [Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))];
             results[failed] = Ok(Err(primary));
-            if failed < 4 {
-                results[4] = Ok(Err(anyhow::anyhow!("later_clock_post")));
+            if failed < 5 {
+                results[5] = Ok(Err(anyhow::anyhow!("later_clock_post")));
             }
-            let [requested, socket, self_root, connection_root, clock] = results;
-            let error = settle(requested, socket, self_root, connection_root, clock).unwrap_err();
+            let [requested, socket, self_root, connection_root, native_self, clock] = results;
+            let error = settle(requested, socket, self_root, connection_root, native_self, clock).unwrap_err();
             assert_eq!(
                 std::ptr::from_ref(error.downcast_ref::<Primary>().unwrap()),
                 pointer
             );
         }
-        settle(Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))).unwrap();
+        settle(Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))).unwrap();
     }
 
     #[test]
     fn actual_result_join_preserves_the_first_unwind_and_does_not_promote_a_post() {
-        for failed in 0..5 {
+        for failed in 0..6 {
             let marker = Box::new(failed);
             let pointer = std::ptr::from_ref(&*marker);
-            let mut results = [Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))];
+            let mut results = [Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(())), Ok(Ok(()))];
             results[failed] = Err(marker as Box<dyn std::any::Any + Send>);
-            if failed < 4 {
-                results[4] = Ok(Err(anyhow::anyhow!("later_clock_post")));
+            if failed < 5 {
+                results[5] = Ok(Err(anyhow::anyhow!("later_clock_post")));
             }
-            let [requested, socket, self_root, connection_root, clock] = results;
+            let [requested, socket, self_root, connection_root, native_self, clock] = results;
             let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                settle(requested, socket, self_root, connection_root, clock)
+                settle(requested, socket, self_root, connection_root, native_self, clock)
             }))
             .unwrap_err();
             assert_eq!(
@@ -160,85 +165,91 @@ mod tests {
             Ok(Ok(())),
             Ok(Ok(())),
             Ok(Ok(())),
+            Ok(Ok(())),
         )
         .unwrap_err();
         assert!(error.downcast_ref::<Primary>().is_some());
     }
 
     #[test]
-    fn partial_root_schedule_keeps_every_acquired_slot_until_independent_posts_and_preserves_primary()
-     {
-        use std::{cell::RefCell, rc::Rc};
-        struct Held(&'static str, Rc<RefCell<Vec<String>>>);
-        impl Drop for Held {
-            fn drop(&mut self) {
-                self.1.borrow_mut().push(format!("drop:{}", self.0));
-            }
+    fn partial_root_schedule_keeps_every_acquired_slot_until_independent_posts_and_preserves_primary() {
+        use std::{cell::RefCell,rc::Rc};
+        #[derive(Debug)]
+        struct BoundaryPrimary(usize);
+        impl std::fmt::Display for BoundaryPrimary {
+            fn fmt(&self,_:&mut std::fmt::Formatter<'_>)->std::fmt::Result {panic!("do not format native errors")}
         }
-        // This independent table describes DATA-only cuts, never a real Job,
-        // descriptor, native owner or clock. The real source controls bind the
-        // actual slot-install/post order; the production settlement runs here.
-        let expected_slots: [&[&str]; 6] = [
-            &[],
-            &["socket"],
-            &["socket", "self"],
-            &["socket", "self"],
-            &["socket", "self", "connection"],
-            &["socket", "self", "connection"],
-        ];
-        for (cut, expected) in expected_slots.into_iter().enumerate() {
-            for panic_primary in [false, true] {
-                for failed_post in 0..5 {
-                    let trace = Rc::new(RefCell::new(Vec::new()));
-                    let mut held = Vec::new();
-                    let requested =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
-                            for (step, slot) in [(1, "socket"), (2, "self"), (4, "connection")] {
-                                if step > cut {
-                                    break;
-                                }
-                                held.push(Held(slot, Rc::clone(&trace)));
-                                trace.borrow_mut().push(format!("install:{slot}"));
+        impl std::error::Error for BoundaryPrimary {}
+        struct Held(usize,Rc<RefCell<Vec<usize>>>);
+        impl Drop for Held {fn drop(&mut self){self.1.borrow_mut().push(self.0);}}
+        // Native ownership is NEVER constructed here. These marker resources
+        // model policy, partial process+namespace (inert snapshot move at4),
+        // selfPIDFD, socket and actual connectionPIDFD in production order.
+        let acquisitions=[(1,200),(2,201),(3,202),(5,203),(6,204),(7,205)];
+        for replay in 0..2 {
+            for cut in 0..=8 {
+                for unwind in [false,true] {
+                    for failed_post in 0..=8 {
+                        for post_panic in [false,true] {
+                            let trace=Rc::new(RefCell::new(Vec::new()));
+                            let expected=acquisitions.iter().filter(|(step,_)|*step<=cut)
+                                .map(|(_,id)|*id).collect::<Vec<_>>();
+                            let held=expected.iter().map(|id|Held(*id,Rc::clone(&trace))).collect::<Vec<_>>();
+                            let value=BoundaryPrimary(replay*100+cut);
+                            let error=anyhow::Error::new(value);
+                            let error_pointer=std::ptr::from_ref(error.downcast_ref::<BoundaryPrimary>().unwrap());
+                            let panic=Box::new(BoundaryPrimary(replay*100+cut));
+                            let panic_pointer=std::ptr::from_ref(&*panic);
+                            let requested:std::thread::Result<Result<()>>=if unwind {
+                                Err(panic as Box<dyn std::any::Any+Send>)
+                            } else {Ok(Err(error))};
+                            let post=|index:usize| {
+                                trace.borrow_mut().push(20+index);
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<()> {
+                                    if index==failed_post {
+                                        if post_panic {std::panic::panic_any(index);}
+                                        anyhow::bail!("secondary_post");
+                                    }
+                                    Ok(())
+                                }))
+                            };
+                            let socket=post(0);let self_root=post(1);let connection=post(2);
+                            let policy=post(3);let process=post(4);let namespace=post(5);let original=post(6);
+                            let native=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                                settle_all([policy,process,namespace,original])));
+                            let clock=post(7);
+                            let actual=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                                settle(requested,socket,self_root,connection,native,clock)));
+                            if unwind {
+                                let primary=actual.unwrap_err();let actual=primary.downcast_ref::<BoundaryPrimary>().unwrap();
+                                assert_eq!(std::ptr::from_ref(actual),panic_pointer);assert_eq!(actual.0,replay*100+cut);
+                            } else {
+                                let primary=actual.unwrap().unwrap_err();let actual=primary.downcast_ref::<BoundaryPrimary>().unwrap();
+                                assert_eq!(std::ptr::from_ref(actual),error_pointer);assert_eq!(actual.0,replay*100+cut);
                             }
-                            if panic_primary {
-                                std::panic::panic_any(Primary);
+                            assert_eq!(*trace.borrow(),(20..28).collect::<Vec<_>>());
+                            drop(held);trace.borrow_mut().push(300);
+                            let admitted=|events:&[usize]| {
+                                let Some(boundary)=events.iter().position(|id|*id==27)else{return false};
+                                let Some(export)=events.iter().position(|id|*id==300)else{return false};
+                                let mut dropped=events.iter().enumerate().filter(|(_,id)|(200..300).contains(*id))
+                                    .map(|(at,id)|(at,*id)).collect::<Vec<_>>();
+                                if dropped.iter().any(|(at,_)|*at<=boundary||*at>=export){return false;}
+                                dropped.sort_by_key(|(_,id)|*id);
+                                dropped.iter().map(|(_,id)|*id).collect::<Vec<_>>()==expected
+                            };
+                            let trace=trace.borrow();assert!(admitted(&trace));
+                            if let Some(first)=expected.first() {
+                                let omitted=trace.iter().copied().filter(|id|id!=first).collect::<Vec<_>>();
+                                assert!(!admitted(&omitted),"omission before automatic field Drop");
+                                let mut early=omitted.clone();let last=early.iter().position(|id|*id==27).unwrap();early.insert(last,*first);
+                                assert!(!admitted(&early),"disposal before actual final post");
+                                let mut late=omitted;late.push(*first);assert!(!admitted(&late),"disposal after exporter");
+                                let mut duplicate=trace.to_vec();let export=duplicate.iter().position(|id|*id==300).unwrap();duplicate.insert(export,*first);
+                                assert!(!admitted(&duplicate),"duplicate or lost owner");
                             }
-                            Err(anyhow::Error::new(Primary))
-                        }));
-                    assert_eq!(held.iter().map(|r| r.0).collect::<Vec<_>>(), expected);
-                    let post = |index, name| -> std::thread::Result<Result<()>> {
-                        trace.borrow_mut().push(format!("post:{name}"));
-                        assert!(!trace.borrow().iter().any(|e| e.starts_with("drop:")));
-                        if index == failed_post {
-                            Ok(Err(anyhow::anyhow!("secondary_post")))
-                        } else {
-                            Ok(Ok(()))
                         }
-                    };
-                    let socket = post(0, "socket");
-                    let self_root = post(1, "self");
-                    let connection_root = post(2, "connection");
-                    let clock = post(3, "clock");
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        settle(requested, socket, self_root, connection_root, clock)
-                    }));
-                    if panic_primary {
-                        assert!(result.unwrap_err().is::<Primary>());
-                    } else {
-                        assert!(result.unwrap().unwrap_err().is::<Primary>());
                     }
-                    drop(held);
-                    let actual = trace.borrow();
-                    let mut oracle = expected
-                        .iter()
-                        .map(|name| format!("install:{name}"))
-                        .collect::<Vec<_>>();
-                    oracle.extend(
-                        ["post:socket", "post:self", "post:connection", "post:clock"]
-                            .map(str::to_owned),
-                    );
-                    oracle.extend(expected.iter().map(|name| format!("drop:{name}")));
-                    assert_eq!(*actual, oracle);
                 }
             }
         }
