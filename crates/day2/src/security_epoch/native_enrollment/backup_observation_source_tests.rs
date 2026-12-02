@@ -781,6 +781,12 @@ fn closed_admission_contract(source: &str) -> bool {
                 ("page_attempted", "bool"),
                 ("capture_completed", "bool"),
                 ("capture_attempted", "bool"),
+                ("issuer_receive", "net::PidfdReceiveAttempt"),
+                ("issuer_packet", "Option<net::ReceivedPidfdTransferPacket>"),
+                ("issuer_wire", "[u8; super::super::protocol::backup_handoff::MAX_DATA_BYTES]"),
+                ("issuer_challenge", "Option<super::super::protocol::backup_handoff::SignedIssuerControllerChallengeData>"),
+                ("issuer_receive_attempted", "bool"),
+                ("issuer_challenge_checked", "bool"),
                 ("ack_attempted", "bool"),
                 ("ack", "Option<PendingScheduledBackupAck>"),
             ],
@@ -850,7 +856,7 @@ fn closed_admission_contract(source: &str) -> bool {
             "original.refuse();",
             "finish_checked(requested, checked)",
             "finish_checked(Ok(create), stage_checked)?",
-            "AdmittedScheduledBackupRequest { observation: self, create, refused: false, page_attempted: false, capture_completed: false, capture_attempted: false, ack_attempted: false, ack: None }",
+            "AdmittedScheduledBackupRequest { observation: self, create, refused: false, page_attempted: false, capture_completed: false, capture_attempted: false, issuer_receive: net::PidfdReceiveAttempt::new(), issuer_packet: None, issuer_wire: [0; super::super::protocol::backup_handoff::MAX_DATA_BYTES], issuer_challenge: None, issuer_receive_attempted: false, issuer_challenge_checked: false, ack_attempted: false, ack: None }",
         ],
     ) && admission_post(
         source,
@@ -887,11 +893,11 @@ fn closed_admission_contract(source: &str) -> bool {
         && !factory.contains(&fragment("identity_domain"))
         && selected_method(source, "AdmittedScheduledBackupRequest", "refuse")
             == fragment(
-                "pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) { self.refused = true; self.observation.refuse(); if let Some(ack) = &mut self.ack { ack.refuse(); } }",
+                "pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) { self.refused = true; self.issuer_receive.refuse(); self.observation.refuse(); if let Some(ack) = &mut self.ack { ack.refuse(); } }",
             )
         && selected_method(source, "AdmittedScheduledBackupRequest", "drop")
             == fragment(
-                "fn drop(&mut self) { self.refused=true; self.observation.refuse_on_abandonment(); if let Some(ack) = &mut self.ack { ack.refuse(); } }",
+                "fn drop(&mut self) { self.refused=true; self.issuer_receive.refuse(); self.observation.refuse_on_abandonment(); if let Some(ack) = &mut self.ack { ack.refuse(); } }",
             )
 }
 
@@ -916,6 +922,11 @@ fn actual_request_admission_has_an_uninhabited_create_gate_and_same_whole_observ
         ("page_attempted: false", "page_attempted: true"),
         ("capture_completed: false", "capture_completed: true"),
         ("capture_attempted: false", "capture_attempted: true"),
+        ("issuer_receive: net::PidfdReceiveAttempt::new()", "issuer_receive: fabricated_receiver()"),
+        ("issuer_packet: None", "issuer_packet: Some(fabricated_packet())"),
+        ("issuer_challenge: None", "issuer_challenge: Some(fabricated_challenge())"),
+        ("issuer_receive_attempted: false", "issuer_receive_attempted: true"),
+        ("issuer_challenge_checked: false", "issuer_challenge_checked: true"),
         ("ack_attempted: false", "ack_attempted: true"),
         ("ack: None", "ack: fabricated_ack()"),
     ] {
@@ -4678,7 +4689,7 @@ fn backup_disposal_contract(clock: &str, frame: &str, socket: &str) -> bool {
         && body(frame, "BackupSubmitOriginal", "refuse") == fragment("{self.original.refuse();}")
         && body(socket, "CompletedBackupObservationChannel", "drop") == fragment("{self.refuse_on_abandonment();}")
         && body(socket, "ObservedScheduledBackupSubmit", "drop") == fragment("{self.refuse_on_abandonment();}")
-        && body(socket, "AdmittedScheduledBackupRequest", "drop") == fragment("{self.refused=true; self.observation.refuse_on_abandonment(); if let Some(ack)=&mut self.ack {ack.refuse();}}")
+        && body(socket, "AdmittedScheduledBackupRequest", "drop") == fragment("{self.refused=true; self.issuer_receive.refuse(); self.observation.refuse_on_abandonment(); if let Some(ack)=&mut self.ack {ack.refuse();}}")
         && body(socket, "CompletedBackupObservationChannel", "refuse_on_abandonment") == fragment("{self.original.refuse_on_abandonment(); self.channel.refuse();}")
         && body(socket, "ObservedScheduledBackupSubmit", "refuse_on_abandonment") == fragment("{
             self.refused=true; self.submit.refused=true; self.submit.original.refuse_on_abandonment();
@@ -4688,7 +4699,7 @@ fn backup_disposal_contract(clock: &str, frame: &str, socket: &str) -> bool {
         // Explicit failure propagation is deliberately NOT retirement cleanup.
         && body(socket, "CompletedBackupObservationChannel", "refuse") == fragment("{self.original.refuse(); self.channel.refuse();}")
         && body(socket, "ObservedScheduledBackupSubmit", "refuse") == fragment("{self.refused=true; self.submit.refuse(); self.channel.refuse();}")
-        && body(socket, "AdmittedScheduledBackupRequest", "refuse") == fragment("{self.refused=true; self.observation.refuse(); if let Some(ack)=&mut self.ack {ack.refuse();}}")
+        && body(socket, "AdmittedScheduledBackupRequest", "refuse") == fragment("{self.refused=true; self.issuer_receive.refuse(); self.observation.refuse(); if let Some(ack)=&mut self.ack {ack.refuse();}}")
         && body(clock, "NativeOriginalRefusal", "refuse") == fragment("{self.observation.set(OriginalObservation {refused:true,..self.observation.get()}); if let Some(shared)=&self.connection_observation {shared.set(OriginalObservation {refused:true,..shared.get()});}}")
 }
 
