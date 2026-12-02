@@ -321,14 +321,12 @@ fn run_with_runner(
     let instance = text(&session.instance)?.to_owned();
     let app = session.app.clone();
     let output = text(&session.output)?.to_owned();
-    let mode = if session.upload.is_some() {
-        "with-upload"
-    } else {
-        "local-only"
-    };
-    let outcome = automation::run(
+    let outcome = automation::run_scheduled_backup(
         &runner,
-        &["scheduled-backup", &instance, &app, &output, mode],
+        &instance,
+        &app,
+        &output,
+        session.upload.is_some(),
         |request| session.handle(request),
     );
     session.finish(outcome)
@@ -388,6 +386,7 @@ mod tests {
                 "backup::take_with_companion_state(",
                 "OperationLease::",
                 "automation::run(",
+                "automation::run_scheduled_backup(",
                 "backup::verify(",
                 "offsite::upload_gcs(",
                 "automation::runner(",
@@ -420,6 +419,7 @@ mod tests {
             "backup::take_with_companion_state(",
             "OperationLease::for_instance(",
             "automation::run(",
+            "automation::run_scheduled_backup(",
         ] {
             // Keep the genuine broker call; reject an added parallel sequence.
             let changed = binary.replacen(
@@ -816,7 +816,9 @@ mod tests {
             return false;
         };
         let run: String = run.chars().filter(|c| !c.is_whitespace()).collect();
-        run.matches("letoutcome=automation::run(").count() == 1
+        run.matches("letoutcome=automation::run_scheduled_backup(").count() == 1
+            && !run.contains("automation::run(")
+            && run.contains("&runner,&instance,&app,&output,session.upload.is_some(),")
             && run.matches("session.finish(outcome)").count() == 1
             && run.ends_with("|request|session.handle(request),);session.finish(outcome)}")
     }
@@ -853,10 +855,11 @@ mod tests {
                 "        })();\n        Err::<(), anyhow::Error>(anyhow::anyhow!(\"bypass\"))?;\n        // automation::run",
             ),
             ("session.finish(outcome)", "outcome"),
+            ("automation::run_scheduled_backup(", "automation::run("),
             ("} = &self.stage", "} = self.stage"),
             ("summary.to_value()", "serde_json::to_value(_manifest)"),
         ] {
-            let changed = if old == "session.finish(outcome)" {
+            let changed = if matches!(old, "session.finish(outcome)" | "automation::run_scheduled_backup(") {
                 assert_eq!(suffix.matches(old).count(), 1);
                 format!(
                     "{prefix}{marker}{finish}\n}}\n\n/// Execute the installed compiled recipe{}",
