@@ -1515,7 +1515,7 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
     #[test]
     fn real_prepared_page_stays_pending_without_known_and_spends_once() -> Result<()> {
-        let (mut state, mut observed) = real_mechanical_preparation_fixture()?;
+        let (mut state, observed) = real_mechanical_preparation_fixture()?;
         state.prepare_publication_fixed()?;
         assert!(
             state.publication_preparation_attempted
@@ -1545,7 +1545,7 @@ mod tests {
     fn real_failed_or_panicked_preparation_keeps_both_outcomes_and_original_failure() -> Result<()>
     {
         for panic in [false, true] {
-            let (mut state, mut observed) = real_mechanical_preparation_fixture()?;
+            let (mut state, observed) = real_mechanical_preparation_fixture()?;
             state.sending.as_mut().unwrap().prepare()?;
             if panic {
                 state.publication_preparation_attempted = true;

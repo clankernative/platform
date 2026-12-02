@@ -1642,6 +1642,8 @@ mod source_parent_tests {
                 let source = &mut *self.source;
                 source.loan.send_page_fixed(self.transfer)?;
                 self.check_source()?;
+                self.transfer.prepare_publication_fixed()?;
+                self.check_source()?;
                 self.source.loan.capture_ack_attempt_fixed(self.transfer)
             }));
             let source = catch_unwind(AssertUnwindSafe(|| self.check_source()));
@@ -1662,6 +1664,7 @@ mod source_parent_tests {
             "source.loan.sign_pending(transfer)?;",
             "source.loan.send_capture_fixed(transfer)?;",
             "source.loan.send_page_fixed(self.transfer)?;",
+            "self.transfer.prepare_publication_fixed()?;",
         ] {
             let removed: syn::Stmt = syn::parse_str(removed).unwrap();
             let target = removed.layout_tokens();
