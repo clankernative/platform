@@ -121,7 +121,14 @@ impl UnadmittedScheduledBackupClient {
         {
             client.refuse();
         }
-        settle(requested, socket_post, self_post, connection_post, native_post, clock_post)?;
+        settle(
+            requested,
+            socket_post,
+            self_post,
+            connection_post,
+            native_post,
+            clock_post,
+        )?;
         Ok(client)
     }
 
@@ -260,11 +267,15 @@ impl UnadmittedScheduledBackupClient {
     /// trust file or self snapshot grants no requester, CREATE or role.
     fn capture_reviewed_self(&mut self) -> Result<()> {
         ensure!(
-            !std::mem::replace(&mut self.self_attempted,true)
-                && self.progress == Progress::Captured && self.socket.is_none()
-                && self.policy.is_none() && self.policy_file.is_none()
-                && self.self_process.is_none() && self.self_namespace.is_none()
-                && self.self_current.is_none() && self.self_root.is_none()
+            !std::mem::replace(&mut self.self_attempted, true)
+                && self.progress == Progress::Captured
+                && self.socket.is_none()
+                && self.policy.is_none()
+                && self.policy_file.is_none()
+                && self.self_process.is_none()
+                && self.self_namespace.is_none()
+                && self.self_current.is_none()
+                && self.self_root.is_none()
                 && self.self_root_data.is_none(),
             "backup_client_self_spent"
         );
@@ -273,16 +284,32 @@ impl UnadmittedScheduledBackupClient {
         // later fallible snapshot operation. Posts never reload another file.
         self.policy_file = Some(file);
         self.policy = Some(policy);
-        let code = self.policy.as_ref().expect("installed actual policy")
-            .scheduled_backup.as_ref().ok_or_else(||anyhow::anyhow!("backup_client_policy_disabled"))?
-            .executable.clone();
-        SelfSnapshot::acquire_into(&code,&mut self.original,&HashCosts::disabled(),
-            &mut self.self_process,&mut self.self_namespace,&mut self.self_current)?;
+        let code = self
+            .policy
+            .as_ref()
+            .expect("installed actual policy")
+            .scheduled_backup
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("backup_client_policy_disabled"))?
+            .executable
+            .clone();
+        SelfSnapshot::acquire_into(
+            &code,
+            &mut self.original,
+            &HashCosts::disabled(),
+            &mut self.self_process,
+            &mut self.self_namespace,
+            &mut self.self_current,
+        )?;
         self.self_root = Some(File::from(rustix::process::pidfd_open(
-            rustix::process::getpid(),rustix::process::PidfdFlags::empty(),
+            rustix::process::getpid(),
+            rustix::process::PidfdFlags::empty(),
         )?));
-        self.self_root_data=Some(root_data(
-            self.self_root.as_ref().expect("installed actual self root").as_fd(),
+        self.self_root_data = Some(root_data(
+            self.self_root
+                .as_ref()
+                .expect("installed actual self root")
+                .as_fd(),
             &mut self.original,
         )?);
         self.check_window()?;
@@ -292,22 +319,42 @@ impl UnadmittedScheduledBackupClient {
     // Entered owners are checked independently, including a partial snapshot.
     // This is already-evaluated result DATA, never an ownership projection.
     fn post_reviewed_self(&mut self) -> std::thread::Result<Result<()>> {
-        let policy=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||match &mut self.policy_file {
-            Some(file)=>file.check(&mut self.original),None=>Ok(()),
+        let policy = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match &mut self.policy_file {
+                Some(file) => file.check(&mut self.original),
+                None => Ok(()),
+            }
         }));
-        let process=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(snapshot)=&mut self.self_current {snapshot.process.check(&mut self.original)}
-            else if let Some(process)=&mut self.self_process {process.check(&mut self.original)}
-            else {Ok(())}
+        let process = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(snapshot) = &mut self.self_current {
+                snapshot.process.check(&mut self.original)
+            } else if let Some(process) = &mut self.self_process {
+                process.check(&mut self.original)
+            } else {
+                Ok(())
+            }
         }));
-        let namespace=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(snapshot)=&mut self.self_current {snapshot.namespace.check(&mut self.original)}
-            else if let Some(namespace)=&mut self.self_namespace {namespace.check(&mut self.original)}
-            else {Ok(())}
+        let namespace = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(snapshot) = &mut self.self_current {
+                snapshot.namespace.check(&mut self.original)
+            } else if let Some(namespace) = &mut self.self_namespace {
+                namespace.check(&mut self.original)
+            } else {
+                Ok(())
+            }
         }));
-        let original=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.original.remaining().map(|_|())));
-        if [&policy,&process,&namespace,&original].iter().any(|r|!matches!(r,Ok(Ok(())))) {self.refuse();}
-        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([policy,process,namespace,original])
+        let original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.original.remaining().map(|_| ())
+        }));
+        if [&policy, &process, &namespace, &original]
+            .iter()
+            .any(|r| !matches!(r, Ok(Ok(()))))
+        {
+            self.refuse();
+        }
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            policy, process, namespace, original,
+        ])
     }
 
     fn connect_and_send_hello(&mut self) -> Result<()> {
@@ -405,7 +452,8 @@ impl UnadmittedScheduledBackupClient {
             );
         } else {
             ensure!(
-                !self.self_attempted && self.self_root_data.is_none()
+                !self.self_attempted
+                    && self.self_root_data.is_none()
                     && matches!(
                         self.progress,
                         Progress::Captured
@@ -449,10 +497,17 @@ impl UnadmittedScheduledBackupClient {
                 && self.thread == std::thread::current().id(),
             "backup_client_owner_changed_or_refused"
         );
-        ensure!(self.self_attempted && self.policy.is_some(),"backup_client_self_unentered");
-        self.policy_file.as_mut().ok_or_else(||anyhow::anyhow!("backup_client_policy_owner_missing"))?
+        ensure!(
+            self.self_attempted && self.policy.is_some(),
+            "backup_client_self_unentered"
+        );
+        self.policy_file
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_client_policy_owner_missing"))?
             .check(&mut self.original)?;
-        self.self_current.as_mut().ok_or_else(||anyhow::anyhow!("backup_client_snapshot_missing"))?
+        self.self_current
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_client_snapshot_missing"))?
             .check(&mut self.original)?;
         self.original.remaining().map(|_| ())
     }
