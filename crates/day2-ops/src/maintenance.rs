@@ -3992,32 +3992,18 @@ impl Session {
             None,
             Duration::from_secs(60),
         )?;
-        ensure!(raw.len() <= 65_536, "backup receipt byte budget");
-        let summary: Value = day2::json::decode(raw.trim().as_bytes())?;
-        let uploaded = &summary["upload"];
-        let uploaded_prefix = uploaded["prefix"]
-            .as_str()
-            .context("uploaded backup prefix")?;
-        let suffix = uploaded_prefix
-            .strip_prefix(&format!("{prefix}/"))
-            .context("backup prefix changed")?;
-        ensure!(
-            summary["verified"] == true
-                && summary["app"] == self.request.app
-                && summary["artifact"] == format!("sha256:{}", self.request.artifact_id)
-                && uploaded["bucket"] == backup.bucket
-                && !suffix.is_empty()
-                && !suffix.contains('/')
-                && uploaded["complete"]
-                    == format!("gs://{}/{uploaded_prefix}/COMPLETE", backup.bucket)
-                && uploaded["objects"].as_u64().is_some_and(|count| count >= 3)
-                && uploaded["bytes"].as_u64().is_some_and(|bytes| bytes > 0),
-            "offsite_backup_completion_required"
-        );
+        let evidence = crate::backup::verify_scheduled_upload_evidence(
+            &raw,
+            &self.request.app,
+            &format!("sha256:{}", self.request.artifact_id),
+            &backup.bucket,
+            &prefix,
+        )
+        .map_err(|_| anyhow::anyhow!("offsite_backup_completion_required"))?;
         let receipt = json!({"job":name,"source_image":self.request.app_image,
             "cronjob_uid":cronjob["metadata"]["uid"],
             "template_digest":day2::digest(&serde_json::to_vec(&cronjob["spec"]["jobTemplate"]["spec"]["template"])?),
-            "source_artifact":summary["artifact"],"upload":uploaded});
+            "source_artifact":format!("sha256:{}", self.request.artifact_id),"evidence":evidence});
         self.record("offsite-backup-complete", receipt.clone())?;
         self.state.offsite_backup = Some(receipt.clone());
         Ok(receipt)

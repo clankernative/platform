@@ -24,6 +24,7 @@ use std::{
 
 mod scheduled;
 pub use scheduled::run as run_scheduled;
+pub(crate) use scheduled::verify_uploaded_success as verify_scheduled_upload_evidence;
 
 /// Bounds of one online snapshot. The copy reads inside a single read
 /// transaction on the source, so it is one consistent snapshot: commits by

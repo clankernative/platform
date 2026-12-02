@@ -14,16 +14,25 @@ use std::{
 
 use crate::{backup, offsite};
 
+mod evidence;
+
 struct Upload {
     bucket: String,
     prefix: String,
+    run_stamp: String,
 }
 
 enum Stage {
     Ready,
     Taken(Manifest),
-    Verified { manifest: Manifest, summary: Value },
-    Complete { manifest: Manifest, summary: Value },
+    Verified {
+        manifest: Manifest,
+        summary: evidence::Summary,
+    },
+    Complete {
+        manifest: Manifest,
+        summary: evidence::Summary,
+    },
     Refused,
 }
 
@@ -75,6 +84,18 @@ fn matches_taken(taken: &Manifest, verified: &Manifest) -> Result<()> {
     Ok(())
 }
 
+/// Strict historical completion DATA for the existing rollout consumer.
+/// This supplies no current/native owner or permission to repeat an upload.
+pub(crate) fn verify_uploaded_success(
+    raw: &str,
+    expected_app: &str,
+    expected_artifact: &str,
+    bucket: &str,
+    base_prefix: &str,
+) -> Result<Value> {
+    evidence::verify_uploaded(raw, expected_app, expected_artifact, bucket, base_prefix)
+}
+
 impl Session {
     fn new(
         instance: &Path,
@@ -94,11 +115,14 @@ impl Session {
             .map(|(bucket, prefix)| -> Result<Upload> {
                 offsite::validate_bucket(bucket)?;
                 offsite::validate_prefix(prefix)?;
-                let prefix = format!("{prefix}/{}", offsite::utc_stamp(SystemTime::now())?);
+                let run_stamp = offsite::utc_stamp(SystemTime::now())?;
+                evidence::validate_run_stamp(&run_stamp)?;
+                let prefix = format!("{prefix}/{run_stamp}");
                 offsite::validate_prefix(&prefix)?;
                 Ok(Upload {
                     bucket: bucket.to_owned(),
                     prefix,
+                    run_stamp,
                 })
             })
             .transpose()?;
@@ -176,20 +200,10 @@ impl Session {
                 );
                 let verified = backup::verify(&self.output)?;
                 matches_taken(&taken, &verified)?;
-                let summary = json!({
-                    "backup": self.output.canonicalize()?,
-                    "format": verified.format,
-                    "app": verified.app,
-                    "installation": verified.instance.installation,
-                    "environment": verified.instance.environment,
-                    "scope": verified.scope,
-                    "artifact": verified.artifact,
-                    "database": verified.database,
-                    "provider_databases": verified.provider_databases,
-                    "companion_state": verified.companion_state,
-                    "authority": verified.authority,
-                    "verified":true,
-                });
+                // Preserve this existing filesystem check, but never export
+                // the absolute path or broad manifest/provider maps.
+                self.output.canonicalize()?;
+                let summary = evidence::Summary::verified(&verified)?;
                 let stage = if self.upload.is_some() {
                     Stage::Verified {
                         manifest: verified,
@@ -203,13 +217,7 @@ impl Session {
                 };
                 Ok((stage, json!({"verified":true})))
             }
-            (
-                Stage::Verified {
-                    manifest,
-                    mut summary,
-                },
-                "backup-upload",
-            ) => {
+            (Stage::Verified { manifest, summary }, "backup-upload") => {
                 let selected: Value = decode(&request)?;
                 ensure!(selected == json!({}), "scheduled_backup_upload_request");
                 let upload = self
@@ -219,11 +227,19 @@ impl Session {
                 // This existing ordinary uploader is not a native immutable-
                 // image handoff proof. Its stronger file binding is a separate
                 // required slice before any native accepting initializer.
-                summary["upload"] = offsite::upload_gcs(
+                let uploaded = offsite::upload_gcs(
                     &self.output,
                     &upload.bucket,
                     &upload.prefix,
                     &self.endpoints,
+                )?;
+                // This observes the actual successful uploader result. A
+                // projection failure is terminal, never permission to reupload.
+                let summary = summary.uploaded(
+                    &upload.bucket,
+                    &upload.prefix,
+                    &upload.run_stamp,
+                    uploaded,
                 )?;
                 Ok((
                     Stage::Complete { manifest, summary },
@@ -243,7 +259,7 @@ impl Session {
             let Stage::Complete {
                 manifest: _manifest,
                 summary,
-            } = self.stage
+            } = &self.stage
             else {
                 bail!("scheduled_backup_incomplete");
             };
@@ -251,7 +267,9 @@ impl Session {
                 completed == json!({"scheduled_backup":"complete"}),
                 "scheduled_backup_workflow_completion"
             );
-            Ok(summary)
+            // Borrow the whole terminal stage: its full Manifest remains
+            // rooted through the independent final post, even on codec error.
+            summary.to_value()
         })();
         // automation::run has stopped/reaped the concrete child before this
         // consuming finish. No formatting or native operation follows the
@@ -610,17 +628,15 @@ mod tests {
     // native/source owner. The real kernel exclusion still comes from unprepared.
     fn terminal_data(session: &mut Session) -> Result<Value> {
         let manifest = serde_json::from_value(json!({
-            "format":3,"scope":"example/sandbox/app","artifact":"artifact","database":"db",
+            "format":3,"scope":"example/sandbox/app","artifact":day2::digest(b"fixture artifact"),"database":day2::digest(b"fixture database"),
             "provider_databases":{},"rollout_artifacts":null,"companion_state":{},"app":"app",
             "authority":{"epoch":"epoch","revision":1},"resources":{"operations":{},"budgets":{}},
             "instance":{"installation":"example","environment":"sandbox","apps":{}}
         }))?;
-        let summary = json!({"fixture":"historical DATA only"});
-        session.stage = Stage::Complete {
-            manifest,
-            summary: summary.clone(),
-        };
-        Ok(summary)
+        let summary = evidence::Summary::verified(&manifest)?;
+        let expected = summary.to_value()?;
+        session.stage = Stage::Complete { manifest, summary };
+        Ok(expected)
     }
 
     #[test]
@@ -702,6 +718,47 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn actual_finish_never_exports_the_retained_manifest_or_private_output_path() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut session = unprepared(root.path())?;
+        terminal_data(&mut session)?;
+        session.output = root.path().join("PRIVATE_OUTPUT_PATH");
+        let Stage::Complete { manifest, summary } = &mut session.stage else {
+            unreachable!()
+        };
+        manifest
+            .provider_databases
+            .insert("PRIVATE_PROVIDER".into(), "PRIVATE_PROVIDER_BODY".into());
+        manifest.companion_state.insert(
+            "PRIVATE_COMPANION_PATH".into(),
+            "PRIVATE_COMPANION_BODY".into(),
+        );
+        manifest.authority.epoch = "PRIVATE_EPOCH".into();
+        *summary = evidence::Summary::verified(manifest)?;
+        let result = session.finish(Ok(json!({"scheduled_backup":"complete"})))?;
+        let raw = format!("{result}\n");
+        assert!(
+            !raw.contains("PRIVATE_"),
+            "private retained DATA reached final output"
+        );
+        assert!(raw.len() <= evidence::MAX_RECORD_BYTES);
+        assert_eq!(
+            result
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["completion", "format", "kind", "selection"]
+        );
+        assert_eq!(result["completion"], json!({"phase":"verified"}));
+        assert_eq!(result["selection"]["provider_database_count"], 1);
+        assert_eq!(result["selection"]["companion_state_count"], 1);
+        assert!(!root.path().join("PRIVATE_OUTPUT_PATH").exists());
+        Ok(())
+    }
+
     fn final_post_is_closed(source: &str) -> bool {
         let production = source.split("#[cfg(test)]").next().unwrap();
         let finish = "fn finish(self, recipe: Result<Value>) -> Result<Value> {";
@@ -716,7 +773,11 @@ mod tests {
         else {
             return false;
         };
-        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = body
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| line.chars().filter(|c| !c.is_whitespace()))
+            .collect();
         let post = "letpost=self.lease.check(&self.state,&self.app);";
         let Some((before, after)) = compact.split_once(post) else {
             return false;
@@ -742,6 +803,10 @@ mod tests {
             || before.matches("return").count() != 1
             || before.matches("})();").count() != 1
             || compact.matches(post).count() != 1
+            || before.matches("self.stage").count() != 1
+            || !before.contains("}=&self.stageelse{")
+            || !before.ends_with("summary.to_value()})();")
+            || before.matches("summary.to_value()").count() != 1
             || after
                 != "match(result,post){(Err(primary),_)=>Err(primary),(Ok(_),Err(error))=>Err(error),(Ok(summary),Ok(()))=>Ok(summary),}}"
         {
@@ -788,6 +853,8 @@ mod tests {
                 "        })();\n        Err::<(), anyhow::Error>(anyhow::anyhow!(\"bypass\"))?;\n        // automation::run",
             ),
             ("session.finish(outcome)", "outcome"),
+            ("} = &self.stage", "} = self.stage"),
+            ("summary.to_value()", "serde_json::to_value(_manifest)"),
         ] {
             let changed = if old == "session.finish(outcome)" {
                 assert_eq!(suffix.matches(old).count(), 1);
@@ -878,22 +945,13 @@ mod tests {
         drop(operation);
         let summary = run(runtime.instance_path(), "app", &output)?;
         let manifest = backup::verify(&output)?;
-        assert_eq!(summary["verified"], true);
-        assert_eq!(
-            summary["backup"],
-            output.canonicalize()?.display().to_string()
-        );
-        assert_eq!(summary["app"], "app");
-        assert_eq!(summary["scope"], runtime.scope());
-        assert_eq!(summary["artifact"], runtime.artifact().id());
-        assert_eq!(summary["database"], manifest.database);
-        assert_eq!(
-            summary["provider_databases"],
-            serde_json::to_value(&manifest.provider_databases)?
-        );
-        assert_eq!(
-            summary["authority"],
-            serde_json::to_value(&manifest.authority)?
+        let expected = evidence::Summary::verified(&manifest)?.to_value()?;
+        assert_eq!(summary, expected);
+        assert_eq!(summary["completion"], json!({"phase":"verified"}));
+        assert!(
+            !summary
+                .to_string()
+                .contains(&output.canonicalize()?.display().to_string())
         );
         let restored = backup::restore(&output, &scratch.path().join("restored"))?;
         assert_eq!(Runtime::load(&restored, "app")?.inspect()?, before);
