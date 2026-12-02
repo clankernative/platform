@@ -855,11 +855,10 @@ mod tests {
                 "        })();\n        Err::<(), anyhow::Error>(anyhow::anyhow!(\"bypass\"))?;\n        // automation::run",
             ),
             ("session.finish(outcome)", "outcome"),
-            ("automation::run_scheduled_backup(", "automation::run("),
             ("} = &self.stage", "} = self.stage"),
             ("summary.to_value()", "serde_json::to_value(_manifest)"),
         ] {
-            let changed = if matches!(old, "session.finish(outcome)" | "automation::run_scheduled_backup(") {
+            let changed = if old == "session.finish(outcome)" {
                 assert_eq!(suffix.matches(old).count(), 1);
                 format!(
                     "{prefix}{marker}{finish}\n}}\n\n/// Execute the installed compiled recipe{}",
@@ -874,6 +873,16 @@ mod tests {
             };
             assert!(!final_post_is_closed(&changed));
         }
+        // A valid old generic call would inherit stderr while preserving the
+        // same recipe, arguments, broker callback and final post. Reject that
+        // bypass, not merely an incompatible function-name substitution.
+        let selected = "let outcome = automation::run_scheduled_backup(\n        &runner,\n        &instance,\n        &app,\n        &output,\n        session.upload.is_some(),\n        |request| session.handle(request),\n    );";
+        let generic = "let outcome = automation::run(\n        &runner,\n        &[\"scheduled-backup\", &instance, &app, &output, if session.upload.is_some() { \"with-upload\" } else { \"local-only\" }],\n        |request| session.handle(request),\n    );";
+        assert_eq!(suffix.matches(selected).count(), 1);
+        assert!(!final_post_is_closed(&format!(
+            "{prefix}{marker}{finish}\n}}\n\n/// Execute the installed compiled recipe{}",
+            suffix.replacen(selected, generic, 1)
+        )));
     }
 
     #[test]

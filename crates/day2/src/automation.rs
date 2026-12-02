@@ -534,7 +534,7 @@ mod scheduled_stderr_tests {
     // This exercises spawn/EOF/failure/reaping, not successful Roc execution.
     fn refused_child(scheduled: bool) -> Result<()> {
         let executable = std::env::current_exe()?;
-        let no_effect = |_: Request| -> Result<Value> { bail!("unexpected_fixture_effect") };
+        let no_effect = |_: Request| -> Result<Value> { anyhow::bail!("unexpected_fixture_effect") };
         let result = if scheduled {
             run_scheduled_backup(&executable, CANARY, "fixture-app", "fixture-output", false, no_effect)
         } else {
