@@ -278,7 +278,7 @@ mod tests {
                                 trace.iter().filter(|id| **id == 40).count(),
                                 usize::from(cut == 5)
                             );
-                            let last_post = if cut == 5 { 40 } else { 31 };
+                            let last_post = if cut == 5 { 40 } else { 32 };
                             let boundary = trace.iter().position(|id| *id == last_post).unwrap();
                             assert!(
                                 trace
@@ -289,6 +289,9 @@ mod tests {
                             assert_eq!(trace.last(), Some(&300));
                             let expected_held = [0, 1, 2, 2, 3, 3][cut];
                             let admitted = |events: &[usize]| {
+                                let Some(boundary) = events.iter().position(|id| *id == last_post) else {
+                                    return false;
+                                };
                                 let Some(export) = events.iter().position(|id| *id == 300) else {
                                     return false;
                                 };
@@ -310,6 +313,10 @@ mod tests {
                             };
                             assert!(admitted(&trace));
                             if expected_held > 0 {
+                                let mut early = trace.iter().copied().filter(|id| *id != 200).collect::<Vec<_>>();
+                                let last = early.iter().position(|id| *id == last_post).unwrap();
+                                early.insert(last,200);
+                                assert!(!admitted(&early),"disposal before the actual final post must fail");
                                 let omitted = trace
                                     .iter()
                                     .copied()
