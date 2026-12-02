@@ -467,7 +467,10 @@ fn online_backup_cli_refuses_incomplete_or_invalid_upload_options() -> Result<()
     )
     .as_bytes();
     let require_refused = |output: &std::process::Output| {
-        assert!(!output.status.success(), "malformed backup options succeeded");
+        assert!(
+            !output.status.success(),
+            "malformed backup options succeeded"
+        );
         assert!(output.stdout.is_empty(), "refused backup emitted stdout");
         assert!(
             output.stderr.as_slice() == refusal_line,
