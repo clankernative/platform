@@ -8744,6 +8744,7 @@
         "pub (in crate :: security_epoch) fn end_transaction (& mut self , db : & rusqlite :: Connection) -> Result < () >",
         "pub (in crate :: security_epoch) fn read_after_close (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch) fn read_before_source (& mut self) -> Result < () >",
+        "pub (in crate :: security_epoch) fn receive_issuer_challenge_fixed (& mut self , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >",
         "pub (in crate :: security_epoch) fn refuse (& mut self)",
         "pub (in crate :: security_epoch) fn send_capture_fixed (& mut self , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >",
         "pub (in crate :: security_epoch) fn send_page_fixed (& mut self , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >",
@@ -8827,6 +8828,10 @@
         },
         {
           "owner": "ControllerBackupSourceLoan < '_ , '_ , '_ , '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn receive_issuer_challenge_fixed (& mut self , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >"
+        },
+        {
+          "owner": "ControllerBackupSourceLoan < '_ , '_ , '_ , '_ , '_ >",
           "signature": "pub (in crate :: security_epoch) fn refuse (& mut self)"
         },
         {
@@ -8862,6 +8867,7 @@
         "pub (in crate :: security_epoch) fn check_metadata (& mut self) -> Result < () >",
         "pub (in crate :: security_epoch) fn read_after_close (& mut self , file : & mut CurrentPhysicalFilePhase < '_ , '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn read_before_source (& mut self , file : & mut CurrentPhysicalFilePhase < '_ , '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn receive_issuer_challenge_fixed (& mut self , stage : & mut EnrolledRoleStage < '_ > , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >",
         "pub (in crate :: security_epoch) fn refuse (& mut self)",
         "pub (in crate :: security_epoch) fn require_request_selection_data (& mut self , binding : & day2_capabilities :: Digest , action : & day2_capabilities :: Digest) -> Result < () >",
         "fn require_selection_data (& self) -> Result < () >",
@@ -8908,6 +8914,10 @@
         {
           "owner": "ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ >",
           "signature": "pub (in crate :: security_epoch) fn read_before_source (& mut self , file : & mut CurrentPhysicalFilePhase < '_ , '_ >) -> Result < () >"
+        },
+        {
+          "owner": "ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn receive_issuer_challenge_fixed (& mut self , stage : & mut EnrolledRoleStage < '_ > , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >"
         },
         {
           "owner": "ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ >",
@@ -9920,6 +9930,7 @@
         "pub (in crate :: security_epoch) fn capture_ack_attempt_fixed (& mut self , requester : & mut crate :: security_epoch :: native_enrollment :: ScheduledBackupRequesterLoan < '_ > , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ >) -> Result < std :: convert :: Infallible >",
         "fn capture_data (image : super :: archive :: ImmutableArchiveImage) -> Self",
         "fn prepare_publication_fixed (& mut self) -> Result < () >",
+        "pub (in crate :: security_epoch) fn receive_issuer_challenge_fixed (& mut self , requester : & mut crate :: security_epoch :: native_enrollment :: ScheduledBackupRequesterLoan < '_ > , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn refuse_data (& mut self)",
         "pub (in crate :: security_epoch) fn retain_pending_data (& mut self , pending : crate :: security_epoch :: native_enrollment :: ScheduledBackupPendingData) -> Result < () >",
         "fn retain_publication_preparation (& mut self , requested : std :: thread :: Result < Result < () > >) -> Result < () >",
@@ -9945,6 +9956,10 @@
         {
           "owner": "PendingArchiveTransferState",
           "signature": "pub (in crate :: security_epoch) fn capture_ack_attempt_fixed (& mut self , requester : & mut crate :: security_epoch :: native_enrollment :: ScheduledBackupRequesterLoan < '_ > , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ >) -> Result < std :: convert :: Infallible >"
+        },
+        {
+          "owner": "PendingArchiveTransferState",
+          "signature": "pub (in crate :: security_epoch) fn receive_issuer_challenge_fixed (& mut self , requester : & mut crate :: security_epoch :: native_enrollment :: ScheduledBackupRequesterLoan < '_ > , stage : & mut crate :: security_epoch :: native_enrollment :: EnrolledRoleStage < '_ >) -> Result < () >"
         },
         {
           "owner": "PendingArchiveTransferState",
@@ -10767,7 +10782,9 @@
       "methods": [
         "pub (in crate :: security_epoch :: native_enrollment) fn capture_ack_attempt_fixed (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < std :: convert :: Infallible >",
         "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < () >",
+        "fn check_issuer_challenge_actor (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn frozen_intent_data (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < Vec < u8 > >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn receive_issuer_challenge_fixed (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition , pending : & super :: super :: ScheduledBackupPendingData , envelope : [u8 ; day2_completion_page :: FRAME_BYTES]) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn refuse (& mut self)",
         "pub (in crate :: security_epoch :: native_enrollment) fn send_capture_fixed (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition , pending : & super :: super :: ScheduledBackupPendingData , image : & mut crate :: security_epoch :: native_backup :: PendingImageBorrow < '_ > , envelope : [u8 ; day2_completion_page :: FRAME_BYTES] , exclusion : & mut crate :: security_epoch :: storage_authority :: PendingBackupOperationLock) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn send_page_fixed (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition , pending : & super :: super :: ScheduledBackupPendingData , page : & mut crate :: security_epoch :: native_backup :: PendingPageBorrow < '_ > , envelope : [u8 ; day2_completion_page :: FRAME_BYTES]) -> Result < () >",
@@ -10782,11 +10799,19 @@
       "material_uses": [
         {
           "owner": "AdmittedScheduledBackupRequest",
+          "signature": "fn check_issuer_challenge_actor (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "AdmittedScheduledBackupRequest",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn capture_ack_attempt_fixed (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < std :: convert :: Infallible >"
         },
         {
           "owner": "AdmittedScheduledBackupRequest",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn frozen_intent_data (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition) -> Result < Vec < u8 > >"
+        },
+        {
+          "owner": "AdmittedScheduledBackupRequest",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn receive_issuer_challenge_fixed (& mut self , stage : & mut EnrolledRoleStage < '_ > , original : & mut NativeAcquisition , pending : & super :: super :: ScheduledBackupPendingData , envelope : [u8 ; day2_completion_page :: FRAME_BYTES]) -> Result < () >"
         },
         {
           "owner": "AdmittedScheduledBackupRequest",
@@ -10819,7 +10844,7 @@
         }
       ],
       "proof_uses": [],
-      "destructor": "sha256:b3451d33e103df5a6803e77a9666a6555cd926f72fba24514b4e867a9da2a667"
+      "destructor": "sha256:5e412a7eb8f0d65f025b828ce0de6c99eaaca0a28e825c9daea2c01bb49497e9"
     },
     {
       "source": "crates/day2/src/security_epoch/native_enrollment/channel/scheduled_backup.rs",
@@ -22759,6 +22784,7 @@
         "pub (in crate :: security_epoch) fn capture_ack_attempt_fixed (& mut self , stage : & mut super :: EnrolledRoleStage < '_ >) -> Result < std :: convert :: Infallible >",
         "pub (in crate :: security_epoch) fn check (& mut self , stage : & mut super :: EnrolledRoleStage < '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn frozen_intent_data (& mut self , stage : & mut super :: EnrolledRoleStage < '_ >) -> Result < Vec < u8 > >",
+        "pub (in crate :: security_epoch) fn receive_issuer_challenge_fixed (& mut self , stage : & mut super :: EnrolledRoleStage < '_ > , pending : & super :: ScheduledBackupPendingData , envelope : [u8 ; day2_completion_page :: FRAME_BYTES]) -> Result < () >",
         "pub (in crate :: security_epoch) fn refuse (& mut self)",
         "pub (in crate :: security_epoch) fn send_capture_fixed (& mut self , stage : & mut super :: EnrolledRoleStage < '_ > , pending : & super :: ScheduledBackupPendingData , image : & mut crate :: security_epoch :: native_backup :: PendingImageBorrow < '_ > , envelope : [u8 ; day2_completion_page :: FRAME_BYTES] , exclusion : & mut crate :: security_epoch :: storage_authority :: PendingBackupOperationLock) -> Result < () >",
         "pub (in crate :: security_epoch) fn send_page_fixed (& mut self , stage : & mut super :: EnrolledRoleStage < '_ > , pending : & super :: ScheduledBackupPendingData , page : & mut crate :: security_epoch :: native_backup :: PendingPageBorrow < '_ > , envelope : [u8 ; day2_completion_page :: FRAME_BYTES]) -> Result < () >",
@@ -22786,6 +22812,10 @@
         {
           "owner": "ScheduledBackupRequesterLoan < '_ >",
           "signature": "pub (in crate :: security_epoch) fn frozen_intent_data (& mut self , stage : & mut super :: EnrolledRoleStage < '_ >) -> Result < Vec < u8 > >"
+        },
+        {
+          "owner": "ScheduledBackupRequesterLoan < '_ >",
+          "signature": "pub (in crate :: security_epoch) fn receive_issuer_challenge_fixed (& mut self , stage : & mut super :: EnrolledRoleStage < '_ > , pending : & super :: ScheduledBackupPendingData , envelope : [u8 ; day2_completion_page :: FRAME_BYTES]) -> Result < () >"
         },
         {
           "owner": "ScheduledBackupRequesterLoan < '_ >",
@@ -27177,6 +27207,7 @@
         "fn prepare_exclusion (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn read_after_close (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ >) -> Result < () >",
         "pub (in crate :: security_epoch) fn read_before_source (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ >) -> Result < () >",
+        "pub (in crate :: security_epoch) fn receive_issuer_challenge_fixed (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ > , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >",
         "pub (in crate :: security_epoch) fn refuse (& mut self)",
         "pub (in crate :: security_epoch) fn send_capture_fixed (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ > , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >",
         "pub (in crate :: security_epoch) fn send_page_fixed (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ > , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >",
@@ -27228,6 +27259,10 @@
         {
           "owner": "ControllerBackupPhysical < '_ , '_ , '_ >",
           "signature": "pub (in crate :: security_epoch) fn read_before_source (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ >) -> Result < () >"
+        },
+        {
+          "owner": "ControllerBackupPhysical < '_ , '_ , '_ >",
+          "signature": "pub (in crate :: security_epoch) fn receive_issuer_challenge_fixed (& mut self , guards : & mut ScheduledBackupSourceGuards < '_ , '_ , '_ , '_ > , transfer : & mut crate :: security_epoch :: native_backup :: PendingArchiveTransferState) -> Result < () >"
         },
         {
           "owner": "ControllerBackupPhysical < '_ , '_ , '_ >",
