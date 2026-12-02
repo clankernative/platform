@@ -887,6 +887,7 @@ mod requester_loan_source_tests {
             .map(|method| method.sig.ident.to_string())
             .collect::<Vec<_>>()
             != [
+                "capture_ack_attempt_fixed",
                 "send_capture_fixed",
                 "send_page_fixed",
                 "sign_pending",
@@ -897,6 +898,31 @@ mod requester_loan_source_tests {
         {
             return false;
         }
+        let mut ack_signature: syn::Signature = syn::parse_quote!(
+            fn capture_ack_attempt_fixed(&mut self, stage: &mut super::EnrolledRoleStage<'_>)
+                -> Result<std::convert::Infallible>
+        );
+        let Some(actual_ack) = methods.iter().find(|method| method.sig.ident == "capture_ack_attempt_fixed") else {
+            return false;
+        };
+        let mut actual_ack_signature = actual_ack.sig.clone();
+        actual_ack_signature.inputs = actual_ack_signature.inputs.into_iter().collect();
+        ack_signature.inputs = ack_signature.inputs.into_iter().collect();
+        if actual_ack_signature.to_token_stream().to_string() != ack_signature.to_token_stream().to_string() {
+            return false;
+        }
+        let ack: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            {
+                self.requester.capture_ack_attempt_fixed(stage, self.original)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
         let image: syn::Block = syn::parse_quote!({
             #[cfg(target_os = "linux")]
             {
@@ -962,16 +988,19 @@ mod requester_loan_source_tests {
             self.requester.refuse();
         });
         [
-            (&methods[0].block, image),
-            (&methods[1].block, pending),
-            (&methods[2].block, signing),
-            (&methods[3].block, check),
-            (&methods[4].block, frozen),
-            (&methods[5].block, refuse),
+            ("capture_ack_attempt_fixed", ack),
+            ("send_capture_fixed", image),
+            ("send_page_fixed", pending),
+            ("sign_pending", signing),
+            ("check", check),
+            ("frozen_intent_data", frozen),
+            ("refuse", refuse),
         ]
         .into_iter()
-        .all(|(actual, expected)| {
-            actual.to_token_stream().to_string() == expected.to_token_stream().to_string()
+        .all(|(name, expected)| {
+            methods.iter().find(|method| method.sig.ident == name).is_some_and(|actual| {
+                actual.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
+            })
         })
     }
 
@@ -984,6 +1013,8 @@ mod requester_loan_source_tests {
             .to_token_stream()
             .to_string();
         for (old, new) in [
+            ("self.requester.capture_ack_attempt_fixed(stage,self.original)", "Ok(forged())"),
+            ("self.requester.capture_ack_attempt_fixed(stage,self.original)", "self.requester.capture_ack_attempt_fixed(stage,other)"),
             ("self.requester.check(stage,self.original)", "Ok(())"),
             (
                 "self.requester.frozen_intent_data(stage,self.original)",
@@ -1014,6 +1045,34 @@ mod requester_loan_source_tests {
             assert_eq!(original.matches(&old).count(), 1);
             *i = syn::parse_str(&original.replacen(&old, new, 1)).unwrap();
             assert!(!forwarded_bodies(&file.to_token_stream().to_string()));
+        }
+    }
+
+    #[test]
+    fn ack_loan_cannot_gain_a_success_type_nonlinux_success_or_authority_getter() {
+        let source=include_str!("scheduled_backup_action.rs");
+        assert!(forwarded_bodies(source));
+        for change in 0..3 {
+            let mut file=syn::parse_file(source).unwrap();
+            let implementation=file.items.iter_mut().find_map(|item|match item {
+                syn::Item::Impl(i) if i.self_ty.to_token_stream().to_string()=="ScheduledBackupRequesterLoan < '_ >"=>Some(i),_=>None,
+            }).unwrap();
+            let ack=implementation.items.iter_mut().find_map(|item|match item {
+                syn::ImplItem::Fn(f) if f.sig.ident=="capture_ack_attempt_fixed"=>Some(f),_=>None,
+            }).unwrap();
+            if change==0 {
+                ack.sig.output=syn::parse_quote!(-> Result<()>);
+            } else if change==1 {
+                let before="anyhow :: bail ! (\"native_scheduled_backup_platform_unsupported\")";
+                let body=ack.block.to_token_stream().to_string();
+                assert_eq!(body.matches(before).count(),1);
+                ack.block=syn::parse_str(&body.replacen(before,"Ok(forged())",1)).unwrap();
+            } else {
+                implementation.items.push(syn::parse_quote!(
+                    fn authority_getter(&mut self) -> &mut NativeAcquisition { self.original }
+                ));
+            }
+            assert!(!forwarded_bodies(&file.to_token_stream().to_string()),"ACK boundary mutation {change} survived");
         }
     }
 
@@ -1079,6 +1138,7 @@ mod requester_loan_source_tests {
         assert_eq!(
             names,
             [
+                "capture_ack_attempt_fixed",
                 "send_capture_fixed",
                 "send_page_fixed",
                 "sign_pending",
