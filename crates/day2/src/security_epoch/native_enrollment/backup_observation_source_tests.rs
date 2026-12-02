@@ -5375,6 +5375,46 @@ fn actual_borrowed_courier_admission_retains_real_input_uses_shared_native_body_
 }
 
 
+fn same_message_admission_core_contract(process: &str, anchor: &str) -> bool {
+    let receive = outer_selected_method(process, "MessageProcess", "receive");
+    let expected: syn::Block = syn::parse_quote!({
+        Self::observe(packet.process, packet.credentials.process, expected_code, acquisition, costs)
+    });
+    canonical(receive.block.to_token_stream()).to_string() == canonical(expected.to_token_stream()).to_string()
+        && borrowed_courier_sender_contract(anchor)
+}
+
+#[test]
+fn actual_borrowed_courier_and_normal_message_admission_share_one_core_and_cannot_drift() {
+    let process=include_str!("process.rs");
+    let anchor=include_str!("process/backup_anchor.rs");
+    assert!(same_message_admission_core_contract(process,anchor));
+    for (from,to) in [
+        ("packet.process", "foreign_process"),
+        ("packet.credentials.process", "foreign_visibility"),
+        ("expected_code", "foreign_code"),
+        ("acquisition", "foreign_original"),
+    ] {
+        // Mutate only the actual call so parameter declarations remain exact.
+        let call = outer_actual_call_target(process,"MessageProcess","receive","Self::observe");
+        let from=fragment(from);let to=fragment(to);
+        let mut expression: syn::ExprCall=syn::parse_str(&call).unwrap();
+        let tokens=canonical(expression.to_token_stream()).to_string();
+        assert_eq!(tokens.matches(&from).count(),1);
+        // Complete source call tokens retain delimiters and argument commas.
+        let from_tokens: proc_macro2::TokenStream=from.parse().unwrap();
+        let to_tokens: proc_macro2::TokenStream=to.parse().unwrap();
+        let mut targets=0;
+        expression=syn::parse2(outer_replace_tokens(expression.to_token_stream(),&from_tokens,&to_tokens,&mut targets)).unwrap();
+        assert_eq!(targets,1);
+        let changed=outer_mutate_method(process,"MessageProcess","receive",&call,&expression.to_token_stream().to_string());
+        assert!(!same_message_admission_core_contract(&changed,anchor));
+    }
+    let call=outer_actual_call_target(process,"MessageProcess","receive","Self::observe");
+    let changed=outer_mutate_method(process,"MessageProcess","receive",&call,&format!("{{ require_extra_check()?; {call} }}"));
+    assert!(!same_message_admission_core_contract(&changed,anchor));
+}
+
 fn retained_sender_attempt_contract(channel: &str, process: &str) -> bool {
     let receive = outer_selected_method(process, "ScheduledJobSender", "receive");
     let expected: syn::Signature = syn::parse_quote! {
