@@ -873,6 +873,92 @@ mod tests {
     }
 
     #[test]
+    fn terminal_marker_status_or_malformed_success_never_returns_completion() -> Result<()> {
+        let private = "SYNTHETIC_MARKER_REPLY_FIELD";
+        // Independent fixed inventory for bundle(); no producer encoder or
+        // filesystem enumeration computes this expected wire representation.
+        let marker = serde_json::to_vec_pretty(&json!({
+            "format": 1,
+            "backup_json_sha256": day2::digest(br#"{"format":2}"#),
+            "bytes": 300022,
+            "objects": [
+                {"name":"app/x/app.sqlite","bytes":300000},
+                {"name":"app/x/artifacts/abc/artifact.json","bytes":2},
+                {"name":"app/x/artifacts/abc/web/app.css","bytes":0},
+                {"name":"app/x/backup.json","bytes":12},
+                {"name":"app/x/providers/notifications.sqlite","bytes":8},
+            ],
+        }))?;
+        let reply = json!({
+            "name":"app/x/COMPLETE", "bucket":"example-backups",
+            "size":marker.len().to_string(), "generation":"7"
+        });
+        let mut scenarios = vec![
+            (Fault::Status(412, COMPLETE.into()), "Status", 412),
+            (Fault::Status(503, COMPLETE.into()), "Status", 503),
+        ];
+        for (field, value, cause) in [
+            ("generation", json!("0"), "Codec"),
+            ("size", json!((marker.len() + 1).to_string()), "Mismatch"),
+            ("name", json!(private), "Mismatch"),
+            ("bucket", json!(private), "Mismatch"),
+            ("unexpected", json!(private), "Codec"),
+        ] {
+            let mut changed = reply.clone();
+            changed[field] = value;
+            scenarios.push((
+                Fault::Reply {
+                    suffix: COMPLETE.into(),
+                    status: 200,
+                    body: changed.to_string(),
+                },
+                cause,
+                200,
+            ));
+        }
+        for (fault, cause, status) in scenarios {
+            let directory = bundle()?;
+            let (endpoints, seen) = mock(fault)?;
+            let error = upload_gcs(directory.path(), "example-backups", "app/x", &endpoints)
+                .expect_err("a rejected terminal marker is not local completion");
+            assert!(error.downcast_ref::<response::Refused>().is_some());
+            assert!(
+                error
+                    .to_string()
+                    .starts_with(&format!("offsite_Object_{cause} status=Some({status}) "))
+            );
+            for shown in [format!("{error:#}"), format!("{error:?}")] {
+                assert!(!shown.contains(private));
+                assert!(!shown.contains("app/x/COMPLETE"));
+            }
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 7, "one token, five member ACKs, one marker");
+            assert_eq!(seen[0].target, "/token");
+            let uploads = &seen[1..];
+            let names: Vec<_> = uploads.iter().map(|r| query(r, "name").unwrap()).collect();
+            assert_eq!(
+                names,
+                [
+                    "app/x/app.sqlite",
+                    "app/x/artifacts/abc/artifact.json",
+                    "app/x/artifacts/abc/web/app.css",
+                    "app/x/backup.json",
+                    "app/x/providers/notifications.sqlite",
+                    "app/x/COMPLETE",
+                ]
+            );
+            assert_eq!(uploads[5].body, marker);
+            for upload in uploads {
+                assert_eq!(upload.method, "POST");
+                assert_eq!(query(upload, "ifGenerationMatch").as_deref(), Some("0"));
+            }
+            // No overwrite, retry or rollback is inferred. Remote members or
+            // a marker may already exist even though the local result refuses.
+        }
+        Ok(())
+    }
+
+    #[test]
     fn manifest_replacement_during_an_earlier_upload_cannot_split_body_and_marker_digest()
     -> Result<()> {
         let directory = bundle()?;
