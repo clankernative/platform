@@ -17951,6 +17951,7 @@
         "pub (in crate :: security_epoch :: native_enrollment) fn admit_courier_capture_borrowed (& mut self , received : & rustix :: net :: ReceivedPidfdTransferPacket , expected_code : & Digest , original : & mut NativeAcquisition) -> Result < () >",
         "pub (in crate :: security_epoch :: native_enrollment) fn capture (socket : Rc < File >) -> Self",
         "pub (in crate :: security_epoch :: native_enrollment) fn check_same_courier_sender (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn compare_issuer_self_borrowed (& mut self , issuer_attempt : & mut crate :: security_epoch :: native_enrollment :: service :: IssuerConnectionAttempt , received : & rustix :: net :: ReceivedPidfdPacket , original : & mut NativeAcquisition) -> Result < () >",
         "fn move_checked (& mut self) -> ScheduledJobSender",
         "pub (in crate :: security_epoch :: native_enrollment) fn observe_before_source_borrowed (& mut self , received : & rustix :: net :: ReceivedPidfdPacket , policy : & EnrollmentPolicy , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
         "fn post_connector (& mut self , original : & mut NativeAcquisition) -> Result < SenderPostData >",
@@ -18023,6 +18024,10 @@
         {
           "owner": "PendingJobSender",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check_same_courier_sender (& mut self , other : & mut Self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "PendingJobSender",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn compare_issuer_self_borrowed (& mut self , issuer_attempt : & mut crate :: security_epoch :: native_enrollment :: service :: IssuerConnectionAttempt , received : & rustix :: net :: ReceivedPidfdPacket , original : & mut NativeAcquisition) -> Result < () >"
         },
         {
           "owner": "PendingJobSender",
@@ -23289,8 +23294,11 @@
         "pub (super) fn admit_received_hello (& mut self , bytes : & [u8] , policy : & EnrollmentPolicy , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition , costs : & super :: issuer_costs :: HashCosts) -> Result < Option < super :: handshake :: Frame > >",
         "pub (super) fn begin_backup (& mut self , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn begin_hello (& mut self , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (super) fn capture_courier_self_root (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (super) fn compare_courier_self_fixed (& mut self , message : & mut MessageProcess , connector : & mut MessageProcess , received : & rustix :: net :: ReceivedPidfdPacket , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn empty () -> Self",
         "pub (super) fn post_anchors (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "pub (super) fn post_courier_self_root (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn post_namespace (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn post_original (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn post_peer (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
@@ -23341,7 +23349,19 @@
         },
         {
           "owner": "IssuerConnectionAttempt",
+          "signature": "pub (super) fn capture_courier_self_root (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
+          "signature": "pub (super) fn compare_courier_self_fixed (& mut self , message : & mut MessageProcess , connector : & mut MessageProcess , received : & rustix :: net :: ReceivedPidfdPacket , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
           "signature": "pub (super) fn post_anchors (& mut self , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
+          "signature": "pub (super) fn post_courier_self_root (& mut self , original : & mut NativeAcquisition) -> Result < () >"
         },
         {
           "owner": "IssuerConnectionAttempt",
