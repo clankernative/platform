@@ -910,6 +910,7 @@ mod requester_loan_source_tests {
                 "capture_ack_attempt_fixed",
                 "send_capture_fixed",
                 "send_page_fixed",
+                "receive_issuer_challenge_fixed",
                 "sign_pending",
                 "check",
                 "frozen_intent_data",
@@ -983,6 +984,19 @@ mod requester_loan_source_tests {
                 anyhow::bail!("native_scheduled_backup_platform_unsupported");
             }
         });
+        let issuer_challenge: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            {
+                self.requester.receive_issuer_challenge_fixed(stage, self.original, pending, envelope)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (pending, envelope);
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
         let signing: syn::Block =
             syn::parse_quote!({ stage.sign_scheduled_backup_pending(self, transfer) });
         let check: syn::Block = syn::parse_quote!({
@@ -1017,6 +1031,7 @@ mod requester_loan_source_tests {
             ("capture_ack_attempt_fixed", ack),
             ("send_capture_fixed", image),
             ("send_page_fixed", pending),
+            ("receive_issuer_challenge_fixed", issuer_challenge),
             ("sign_pending", signing),
             ("check", check),
             ("frozen_intent_data", frozen),
@@ -1043,6 +1058,8 @@ mod requester_loan_source_tests {
             .to_token_stream()
             .to_string();
         for (old, new) in [
+            ("self.requester.receive_issuer_challenge_fixed(stage,self.original,pending,envelope)", "Ok(())"),
+            ("self.requester.receive_issuer_challenge_fixed(stage,self.original,pending,envelope)", "self.requester.receive_issuer_challenge_fixed(stage,other,pending,envelope)"),
             (
                 "self.requester.capture_ack_attempt_fixed(stage,self.original)",
                 "Ok(forged())",
@@ -1197,6 +1214,7 @@ mod requester_loan_source_tests {
                 "capture_ack_attempt_fixed",
                 "send_capture_fixed",
                 "send_page_fixed",
+                "receive_issuer_challenge_fixed",
                 "sign_pending",
                 "check",
                 "frozen_intent_data",
