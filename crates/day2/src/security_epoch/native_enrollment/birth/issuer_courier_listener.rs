@@ -78,7 +78,9 @@ impl IssuerCourierListener {
             let stamp = held_node(root)?;
             require_root(&stamp)?;
             ensure!(
-                !fs::fstatvfs(root)?.f_flag.contains(fs::StatVfsMountFlags::RDONLY),
+                !fs::fstatvfs(root)?
+                    .f_flag
+                    .contains(fs::StatVfsMountFlags::RDONLY),
                 "backup_issuer_root_readonly"
             );
             self.root_identity = Some(identity(&stamp)?);
@@ -89,7 +91,10 @@ impl IssuerCourierListener {
                 SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
                 None,
             )?));
-            let socket = self.socket.as_ref().context("backup_issuer_socket_missing")?;
+            let socket = self
+                .socket
+                .as_ref()
+                .context("backup_issuer_socket_missing")?;
             super::super::channel::configure(socket)?;
             // bind refuses an existing pathname. No unlink/replacement precedes it.
             net::bind(socket, &net::SocketAddrUnix::new(&self.path)?)?;
@@ -144,7 +149,9 @@ impl IssuerCourierListener {
         require_root(&root_stamp)?;
         ensure!(
             Some(identity(&root_stamp)?) == self.root_identity
-                && !fs::fstatvfs(root)?.f_flag.contains(fs::StatVfsMountFlags::RDONLY),
+                && !fs::fstatvfs(root)?
+                    .f_flag
+                    .contains(fs::StatVfsMountFlags::RDONLY),
             "backup_issuer_root_changed"
         );
         let parent = self.path.parent().context("backup_issuer_parent_missing")?;
@@ -162,7 +169,10 @@ impl IssuerCourierListener {
                 && named.stx_gid == 10001,
             "backup_issuer_socket_path_changed"
         );
-        let socket = self.socket.as_ref().context("backup_issuer_socket_missing")?;
+        let socket = self
+            .socket
+            .as_ref()
+            .context("backup_issuer_socket_missing")?;
         ensure!(
             net::sockopt::socket_domain(socket)? == AddressFamily::UNIX
                 && net::sockopt::socket_type(socket)? == SocketType::SEQPACKET
@@ -234,7 +244,9 @@ fn require_root(stamp: &fs::Statx) -> Result<()> {
 const _: () = {
     macro_rules! assert_not_impl {
         ($bound:path) => {{
-            trait Ambiguous<T> { fn check() {} }
+            trait Ambiguous<T> {
+                fn check() {}
+            }
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <IssuerCourierListener as Ambiguous<_>>::check;
@@ -271,7 +283,8 @@ mod tests {
     }
 
     #[test]
-    fn actual_fixed_socket_keeps_filesystem_and_descriptor_facts_separate_and_cleans_its_node() -> Result<()> {
+    fn actual_fixed_socket_keeps_filesystem_and_descriptor_facts_separate_and_cleans_its_node()
+    -> Result<()> {
         let (_outer, parent) = root()?;
         let mut original = NativeAcquisition::begin(5)?;
         let mut listener = IssuerCourierListener::empty();
@@ -291,14 +304,21 @@ mod tests {
             "backup_issuer_fixture_descriptor_profile"
         );
         // No sockfs inode == filesystem inode assertion or authority inference.
-        ensure!(listener.root.is_some() && listener.node.is_some(), "fixture_custody");
+        ensure!(
+            listener.root.is_some() && listener.node.is_some(),
+            "fixture_custody"
+        );
         drop(listener);
-        ensure!(!parent.join(CHILD).exists(), "backup_issuer_fixture_cleanup");
+        ensure!(
+            !parent.join(CHILD).exists(),
+            "backup_issuer_fixture_cleanup"
+        );
         Ok(())
     }
 
     #[test]
-    fn actual_existing_file_symlink_and_socket_refuse_without_replacement_or_early_resource_loss() -> Result<()> {
+    fn actual_existing_file_symlink_and_socket_refuse_without_replacement_or_early_resource_loss()
+    -> Result<()> {
         for kind in ["file", "symlink", "socket"] {
             let (_outer, parent) = root()?;
             let path = parent.join(CHILD);
@@ -306,29 +326,46 @@ mod tests {
             std::fs::write(&target, b"unchanged")?;
             let held = if kind == "socket" {
                 let file = File::from(net::socket_with(
-                    AddressFamily::UNIX, SocketType::SEQPACKET,
-                    SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None,
+                    AddressFamily::UNIX,
+                    SocketType::SEQPACKET,
+                    SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+                    None,
                 )?);
                 net::bind(&file, &net::SocketAddrUnix::new(&path)?)?;
                 Some(file)
             } else {
-                if kind == "file" { std::fs::write(&path, b"existing")?; }
-                else { std::os::unix::fs::symlink(&target, &path)?; }
+                if kind == "file" {
+                    std::fs::write(&path, b"existing")?;
+                } else {
+                    std::os::unix::fs::symlink(&target, &path)?;
+                }
                 None
             };
             let before = std::fs::symlink_metadata(&path)?;
             let mut listener = IssuerCourierListener::empty();
             let mut original = NativeAcquisition::begin(5)?;
-            ensure!(listener.prepare_at(&parent, &mut original).is_err(), "fixture_existing_path_accepted");
             ensure!(
-                listener.root.is_some() && listener.socket.is_some() && listener.node.is_none()
+                listener.prepare_at(&parent, &mut original).is_err(),
+                "fixture_existing_path_accepted"
+            );
+            ensure!(
+                listener.root.is_some()
+                    && listener.socket.is_some()
+                    && listener.node.is_none()
                     && listener.state == Setup::Refused,
                 "fixture_partial_custody_lost"
             );
             drop(listener);
             let after = std::fs::symlink_metadata(&path)?;
-            ensure!((before.dev(),before.ino(),before.mode()) == (after.dev(),after.ino(),after.mode()), "fixture_existing_replaced");
-            ensure!(std::fs::read(&target)? == b"unchanged", "fixture_symlink_followed");
+            ensure!(
+                (before.dev(), before.ino(), before.mode())
+                    == (after.dev(), after.ino(), after.mode()),
+                "fixture_existing_replaced"
+            );
+            ensure!(
+                std::fs::read(&target)? == b"unchanged",
+                "fixture_symlink_followed"
+            );
             drop(held);
         }
         Ok(())
@@ -336,41 +373,80 @@ mod tests {
 
     #[test]
     fn actual_root_and_socket_mutations_permanently_refuse_even_after_restoration() -> Result<()> {
-        for kind in ["root_mode", "socket_mode", "socket_gid", "passcred", "passpidfd", "cloexec", "nonblock"] {
+        for kind in [
+            "root_mode",
+            "socket_mode",
+            "socket_gid",
+            "passcred",
+            "passpidfd",
+            "cloexec",
+            "nonblock",
+        ] {
             let (_outer, parent) = root()?;
             let mut listener = IssuerCourierListener::empty();
             let mut original = NativeAcquisition::begin(5)?;
             listener.prepare_at(&parent, &mut original)?;
             let socket = listener.socket.as_ref().context("fixture_socket_missing")?;
             match kind {
-                "root_mode" => std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o775))?,
-                "socket_mode" => fs::chmodat(listener.root.as_ref().unwrap(), CHILD, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW)?,
-                "socket_gid" => fs::chownat(listener.root.as_ref().unwrap(), CHILD, None, Some(rustix::process::Gid::ROOT), AtFlags::SYMLINK_NOFOLLOW)?,
+                "root_mode" => {
+                    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o775))?
+                }
+                "socket_mode" => fs::chmodat(
+                    listener.root.as_ref().unwrap(),
+                    CHILD,
+                    Mode::RWXU,
+                    AtFlags::SYMLINK_NOFOLLOW,
+                )?,
+                "socket_gid" => fs::chownat(
+                    listener.root.as_ref().unwrap(),
+                    CHILD,
+                    None,
+                    Some(rustix::process::Gid::ROOT),
+                    AtFlags::SYMLINK_NOFOLLOW,
+                )?,
                 "passcred" => net::sockopt::set_socket_passcred(socket, false)?,
                 "passpidfd" => net::sockopt::set_socket_passpidfd(socket, false)?,
                 "cloexec" => rustix::io::fcntl_setfd(socket, rustix::io::FdFlags::empty())?,
                 "nonblock" => fs::fcntl_setfl(socket, OFlags::empty())?,
                 _ => unreachable!(),
             }
-            ensure!(listener.check(&mut original).is_err(), "fixture_mutation_accepted");
+            ensure!(
+                listener.check(&mut original).is_err(),
+                "fixture_mutation_accepted"
+            );
             std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755))?;
             let root = listener.root.as_ref().unwrap();
-            fs::chmodat(root, CHILD, Mode::RUSR|Mode::WUSR|Mode::RGRP|Mode::WGRP, AtFlags::SYMLINK_NOFOLLOW)?;
-            fs::chownat(root, CHILD, None, Some(rustix::process::Gid::from_raw_unchecked(10001)), AtFlags::SYMLINK_NOFOLLOW)?;
+            fs::chmodat(
+                root,
+                CHILD,
+                Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP,
+                AtFlags::SYMLINK_NOFOLLOW,
+            )?;
+            fs::chownat(
+                root,
+                CHILD,
+                None,
+                Some(rustix::process::Gid::from_raw_unchecked(10001)),
+                AtFlags::SYMLINK_NOFOLLOW,
+            )?;
             let socket = listener.socket.as_ref().unwrap();
             net::sockopt::set_socket_passcred(socket, true)?;
             net::sockopt::set_socket_passpidfd(socket, true)?;
             rustix::io::fcntl_setfd(socket, rustix::io::FdFlags::CLOEXEC)?;
             fs::fcntl_setfl(socket, OFlags::NONBLOCK)?;
             let mut fresh = NativeAcquisition::begin(5)?;
-            ensure!(listener.check(&mut fresh).is_err(), "fixture_refusal_reopened");
+            ensure!(
+                listener.check(&mut fresh).is_err(),
+                "fixture_refusal_reopened"
+            );
         }
         Ok(())
     }
 
     #[test]
-    fn actual_replaced_socket_and_parent_refuse_and_cleanup_never_removes_the_replacement() -> Result<()> {
-        for change_parent in [false,true] {
+    fn actual_replaced_socket_and_parent_refuse_and_cleanup_never_removes_the_replacement()
+    -> Result<()> {
+        for change_parent in [false, true] {
             let (outer, parent) = root()?;
             let mut original = NativeAcquisition::begin(5)?;
             let mut listener = IssuerCourierListener::empty();
@@ -385,29 +461,51 @@ mod tests {
                 parent.join(CHILD)
             };
             std::fs::write(&replacement, b"replacement")?;
-            ensure!(listener.check(&mut original).is_err(), "fixture_replacement_accepted");
+            ensure!(
+                listener.check(&mut original).is_err(),
+                "fixture_replacement_accepted"
+            );
             drop(listener);
-            ensure!(std::fs::read(&replacement)? == b"replacement", "fixture_replacement_removed");
+            ensure!(
+                std::fs::read(&replacement)? == b"replacement",
+                "fixture_replacement_removed"
+            );
         }
         Ok(())
     }
 
     #[test]
-    fn actual_bad_parent_and_original_refuse_without_a_reset_or_an_existing_node_cleanup() -> Result<()> {
-        let (_outer,parent) = root()?;
-        std::fs::set_permissions(&parent,std::fs::Permissions::from_mode(0o777))?;
-        let mut original=NativeAcquisition::begin(5)?;
-        let mut listener=IssuerCourierListener::empty();
-        ensure!(listener.prepare_at(&parent,&mut original).is_err(),"fixture_bad_root_accepted");
-        ensure!(listener.root.is_some() && listener.socket.is_none(),"fixture_root_not_retained");
-        std::fs::set_permissions(&parent,std::fs::Permissions::from_mode(0o755))?;
-        let mut fresh=NativeAcquisition::begin(5)?;
-        ensure!(listener.prepare_at(&parent,&mut fresh).is_err(),"fixture_setup_retried");
-        let mut listener=IssuerCourierListener::empty();
-        let mut refused=NativeAcquisition::begin(5)?;
+    fn actual_bad_parent_and_original_refuse_without_a_reset_or_an_existing_node_cleanup()
+    -> Result<()> {
+        let (_outer, parent) = root()?;
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777))?;
+        let mut original = NativeAcquisition::begin(5)?;
+        let mut listener = IssuerCourierListener::empty();
+        ensure!(
+            listener.prepare_at(&parent, &mut original).is_err(),
+            "fixture_bad_root_accepted"
+        );
+        ensure!(
+            listener.root.is_some() && listener.socket.is_none(),
+            "fixture_root_not_retained"
+        );
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755))?;
+        let mut fresh = NativeAcquisition::begin(5)?;
+        ensure!(
+            listener.prepare_at(&parent, &mut fresh).is_err(),
+            "fixture_setup_retried"
+        );
+        let mut listener = IssuerCourierListener::empty();
+        let mut refused = NativeAcquisition::begin(5)?;
         refused.refuse();
-        ensure!(listener.prepare_at(&parent,&mut refused).is_err(),"fixture_original_renewed");
-        ensure!(listener.root.is_none() && listener.socket.is_none(),"fixture_work_after_refusal");
+        ensure!(
+            listener.prepare_at(&parent, &mut refused).is_err(),
+            "fixture_original_renewed"
+        );
+        ensure!(
+            listener.root.is_none() && listener.socket.is_none(),
+            "fixture_work_after_refusal"
+        );
         Ok(())
     }
 }
