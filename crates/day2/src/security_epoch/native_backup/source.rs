@@ -1372,7 +1372,7 @@ mod tests {
                 capture_posts_complete: false,
                 capture_sending_attempted: false,
                 response_signing_attempted: false,
-            publication_preparation_attempted: false,
+                publication_preparation_attempted: false,
                 refused: false,
                 pending: None,
                 envelope: None,

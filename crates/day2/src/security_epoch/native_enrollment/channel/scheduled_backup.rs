@@ -1795,7 +1795,11 @@ impl AdmittedScheduledBackupRequest {
                 &identity.policy,
                 &identity.certificate,
                 &super::super::protocol::backup_handoff::ControllerChallengeLocalData {
-                    controller_process: super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key, &identity.controller)?,
+                    controller_process:
+                        super::super::protocol::backup_handoff::controller_process_commitment_data(
+                            &identity.public_key,
+                            &identity.controller,
+                        )?,
                     intent: day2_capabilities::Digest::new(&self.observation.submit.intent),
                     pending: pending.digest_data()?,
                 },
@@ -1995,7 +1999,10 @@ impl AdmittedScheduledBackupRequest {
         result
     }
 
-    pub(in crate::security_epoch::native_enrollment) fn check_issuer_challenge_actor(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(in crate::security_epoch::native_enrollment) fn check_issuer_challenge_actor(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
         let Some(whole) = self.issuer_packet.as_ref() else {
             // Not-entered/failed receive is not a positive actor witness. Its
             // original requested error is retained; partial controls stay held.
