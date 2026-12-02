@@ -61,13 +61,15 @@ impl Stamp {
             "scheduled_backup_stamp"
         );
         let number = |bytes: &[u8]| {
-            bytes.iter().fold(0_u32, |n, b| n * 10 + u32::from(b - b'0'))
+            bytes
+                .iter()
+                .fold(0_u32, |n, b| n * 10 + u32::from(b - b'0'))
         };
         let year = number(&b[..4]);
         let month = number(&b[4..6]);
         let day = number(&b[6..8]);
-        let leap = year.is_multiple_of(4)
-            && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
         let days = match month {
             2 if leap => 29,
             2 => 28,
@@ -137,10 +139,7 @@ impl Summary {
                 // from a native archive's complete bytes and inventory.
                 manifest_commitment: manifest.security_restore_digest()?,
                 app_commitment: app_commitment(&manifest.app)?,
-                scope_commitment: Digest::of(&(
-                    "day2-scheduled-backup-scope-v1",
-                    &manifest.scope,
-                ))?,
+                scope_commitment: Digest::of(&("day2-scheduled-backup-scope-v1", &manifest.scope))?,
                 artifact: manifest.artifact.clone().try_into()?,
                 database: manifest.database.clone().try_into()?,
                 provider_database_count: manifest.provider_databases.len().try_into()?,
@@ -163,7 +162,9 @@ impl Summary {
         );
         let stamp = Stamp::parse(run_stamp)?;
         ensure!(
-            prefix.rsplit_once('/').is_some_and(|(_, tail)| tail == run_stamp),
+            prefix
+                .rsplit_once('/')
+                .is_some_and(|(_, tail)| tail == run_stamp),
             "scheduled_backup_destination"
         );
         let reply: UploadedReply = serde_json::from_value(reply)
@@ -188,7 +189,10 @@ impl Summary {
     pub(super) fn to_value(&self) -> Result<Value> {
         ensure!(self.format == 1, "scheduled_backup_evidence_format");
         if let Completion::Uploaded { objects, bytes, .. } = &self.completion {
-            ensure!(*objects >= 3 && *bytes > 0, "scheduled_backup_upload_evidence");
+            ensure!(
+                *objects >= 3 && *bytes > 0,
+                "scheduled_backup_upload_evidence"
+            );
         }
         let value = serde_json::to_value(self)?;
         // The binary adds one newline. The fixed schema has no raw path,
@@ -280,7 +284,12 @@ mod tests {
     }
 
     fn keys(value: &Value) -> Vec<&str> {
-        let mut keys = value.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
+        let mut keys = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         keys.sort_unstable();
         keys
     }
@@ -291,12 +300,35 @@ mod tests {
         let local = Summary::verified(&manifest)?.to_value()?;
         assert_eq!(keys(&local), ["completion", "format", "kind", "selection"]);
         assert_eq!(local["completion"], json!({"phase":"verified"}));
-        assert_eq!(keys(&local["selection"]), ["app_commitment", "artifact", "companion_state_count", "database", "manifest_commitment", "provider_database_count", "scope_commitment"]);
-        assert_eq!(local["selection"]["manifest_commitment"], serde_json::to_value(manifest.security_restore_digest()?)?);
+        assert_eq!(
+            keys(&local["selection"]),
+            [
+                "app_commitment",
+                "artifact",
+                "companion_state_count",
+                "database",
+                "manifest_commitment",
+                "provider_database_count",
+                "scope_commitment"
+            ]
+        );
+        assert_eq!(
+            local["selection"]["manifest_commitment"],
+            serde_json::to_value(manifest.security_restore_digest()?)?
+        );
         assert_eq!(local["selection"]["provider_database_count"], 1);
         assert_eq!(local["selection"]["companion_state_count"], 1);
         let complete = uploaded()?;
-        assert_eq!(keys(&complete["completion"]), ["bytes", "destination_commitment", "objects", "phase", "run_stamp"]);
+        assert_eq!(
+            keys(&complete["completion"]),
+            [
+                "bytes",
+                "destination_commitment",
+                "objects",
+                "phase",
+                "run_stamp"
+            ]
+        );
         assert_eq!(complete["completion"]["phase"], "uploaded");
         assert_eq!(complete["completion"]["objects"], 4);
         assert_eq!(complete["completion"]["bytes"], 4096);
@@ -316,14 +348,30 @@ mod tests {
     #[test]
     fn destination_encoding_has_a_fixed_independent_golden_input() -> Result<()> {
         let bytes = br#"["day2-scheduled-backup-destination-v1","example-backups","app/snapshots/20261107T120000Z","gs://example-backups/app/snapshots/20261107T120000Z/COMPLETE"]"#;
-        assert_eq!(destination_commitment(BUCKET, &prefix())?.as_str(), day2::digest(bytes));
+        assert_eq!(
+            destination_commitment(BUCKET, &prefix())?.as_str(),
+            day2::digest(bytes)
+        );
         let value = uploaded()?;
-        assert_eq!(value["completion"]["destination_commitment"], day2::digest(bytes));
+        assert_eq!(
+            value["completion"]["destination_commitment"],
+            day2::digest(bytes)
+        );
         for (app, artifact, bucket, base) in [
             ("other-app", day2::digest(b"fixture artifact"), BUCKET, BASE),
             (APP, day2::digest(b"other artifact"), BUCKET, BASE),
-            (APP, day2::digest(b"fixture artifact"), "other-backups", BASE),
-            (APP, day2::digest(b"fixture artifact"), BUCKET, "other/snapshots"),
+            (
+                APP,
+                day2::digest(b"fixture artifact"),
+                "other-backups",
+                BASE,
+            ),
+            (
+                APP,
+                day2::digest(b"fixture artifact"),
+                BUCKET,
+                "other/snapshots",
+            ),
         ] {
             assert!(verify_uploaded(&value.to_string(), app, &artifact, bucket, base).is_err());
         }
@@ -347,9 +395,17 @@ mod tests {
         ] {
             let mut raw = reply();
             raw[field] = changed;
-            assert!(Summary::verified(&manifest()?)?.uploaded(BUCKET, &prefix(), STAMP, raw).is_err());
+            assert!(
+                Summary::verified(&manifest()?)?
+                    .uploaded(BUCKET, &prefix(), STAMP, raw)
+                    .is_err()
+            );
         }
-        assert!(Summary::verified(&manifest()?)?.uploaded(BUCKET, &prefix(), "20261107T120001Z", reply()).is_err());
+        assert!(
+            Summary::verified(&manifest()?)?
+                .uploaded(BUCKET, &prefix(), "20261107T120001Z", reply())
+                .is_err()
+        );
         let once = Summary::verified(&manifest()?)?.uploaded(BUCKET, &prefix(), STAMP, reply())?;
         assert!(once.uploaded(BUCKET, &prefix(), STAMP, reply()).is_err());
         Ok(())
@@ -357,10 +413,30 @@ mod tests {
 
     #[test]
     fn timestamp_is_fixed_calendar_data_not_an_arbitrary_prefix_or_clock() -> Result<()> {
-        for valid in ["19700101T000000Z", "20000229T235959Z", "21000228T120000Z", "99991231T235959Z"] {
+        for valid in [
+            "19700101T000000Z",
+            "20000229T235959Z",
+            "21000228T120000Z",
+            "99991231T235959Z",
+        ] {
             validate_run_stamp(valid)?;
         }
-        for invalid in ["", "19691231T235959Z", "20260229T120000Z", "20261131T120000Z", "20261301T120000Z", "20260001T120000Z", "20261100T120000Z", "20261107T240000Z", "20261107T126000Z", "20261107T120060Z", "20261107t120000Z", "20261107T120000z", "20261107T120000Z/x", "20261107T120000Z\n"] {
+        for invalid in [
+            "",
+            "19691231T235959Z",
+            "20260229T120000Z",
+            "20261131T120000Z",
+            "20261301T120000Z",
+            "20260001T120000Z",
+            "20261100T120000Z",
+            "20261107T240000Z",
+            "20261107T126000Z",
+            "20261107T120060Z",
+            "20261107t120000Z",
+            "20261107T120000z",
+            "20261107T120000Z/x",
+            "20261107T120000Z\n",
+        ] {
             assert!(validate_run_stamp(invalid).is_err());
             let mut value = uploaded()?;
             value["completion"]["run_stamp"] = json!(invalid);
@@ -372,22 +448,36 @@ mod tests {
     #[test]
     fn raw_codec_rejects_unknown_duplicate_cross_phase_trailing_and_oversized_data() -> Result<()> {
         let original = uploaded()?;
-        for (pointer, field) in [("", "provider_body"), ("/selection", "provider_databases"), ("/completion", "prefix")] {
+        for (pointer, field) in [
+            ("", "provider_body"),
+            ("/selection", "provider_databases"),
+            ("/completion", "prefix"),
+        ] {
             let mut changed = original.clone();
             changed.pointer_mut(pointer).unwrap()[field] = json!("PRIVATE_UNKNOWN");
             assert!(check(&changed.to_string()).is_err());
         }
         let raw = original.to_string();
-        for (field, value) in [("format", json!(1)), ("artifact", original["selection"]["artifact"].clone()), ("run_stamp", json!(STAMP))] {
+        for (field, value) in [
+            ("format", json!(1)),
+            ("artifact", original["selection"]["artifact"].clone()),
+            ("run_stamp", json!(STAMP)),
+        ] {
             let pair = format!("\"{field}\":{value}");
             assert_eq!(raw.matches(&pair).count(), 1);
             assert!(check(&raw.replacen(&pair, &format!("{pair},{pair}"), 1)).is_err());
         }
-        assert!(check(&raw.replacen("\"format\":1", "\"format\":1,\"f\\u006frmat\":1", 1)).is_err());
-        assert!(check(&format!("{raw} {{}}" )).is_err());
-        assert!(check(&format!("{raw}\n{raw}" )).is_err());
+        assert!(
+            check(&raw.replacen("\"format\":1", "\"format\":1,\"f\\u006frmat\":1", 1)).is_err()
+        );
+        assert!(check(&format!("{raw} {{}}")).is_err());
+        assert!(check(&format!("{raw}\n{raw}")).is_err());
         assert!(check(&" ".repeat(MAX_RECORD_BYTES + 1)).is_err());
-        for replacement in [json!(null), json!({"phase":"verified","objects":4}), json!({"phase":"uploaded"})] {
+        for replacement in [
+            json!(null),
+            json!({"phase":"verified","objects":4}),
+            json!({"phase":"uploaded"}),
+        ] {
             let mut changed = original.clone();
             changed["completion"] = replacement;
             assert!(check(&changed.to_string()).is_err());
@@ -408,7 +498,9 @@ mod tests {
         summary.selection.provider_database_count = u64::MAX;
         summary.selection.companion_state_count = u64::MAX;
         let maximal = json!({"bucket":BUCKET,"prefix":prefix(),"complete":format!("gs://{BUCKET}/{}/COMPLETE",prefix()),"objects":u64::MAX,"bytes":u64::MAX});
-        let value = summary.uploaded(BUCKET, &prefix(), STAMP, maximal)?.to_value()?;
+        let value = summary
+            .uploaded(BUCKET, &prefix(), STAMP, maximal)?
+            .to_value()?;
         assert!(format!("{value}\n").len() <= MAX_RECORD_BYTES);
         assert_eq!(check(&value.to_string())?, value);
         Ok(())

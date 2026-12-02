@@ -25,8 +25,14 @@ struct Upload {
 enum Stage {
     Ready,
     Taken(Manifest),
-    Verified { manifest: Manifest, summary: evidence::Summary },
-    Complete { manifest: Manifest, summary: evidence::Summary },
+    Verified {
+        manifest: Manifest,
+        summary: evidence::Summary,
+    },
+    Complete {
+        manifest: Manifest,
+        summary: evidence::Summary,
+    },
     Refused,
 }
 
@@ -211,13 +217,7 @@ impl Session {
                 };
                 Ok((stage, json!({"verified":true})))
             }
-            (
-                Stage::Verified {
-                    manifest,
-                    summary,
-                },
-                "backup-upload",
-            ) => {
+            (Stage::Verified { manifest, summary }, "backup-upload") => {
                 let selected: Value = decode(&request)?;
                 ensure!(selected == json!({}), "scheduled_backup_upload_request");
                 let upload = self
@@ -727,15 +727,31 @@ mod tests {
         let Stage::Complete { manifest, summary } = &mut session.stage else {
             unreachable!()
         };
-        manifest.provider_databases.insert("PRIVATE_PROVIDER".into(), "PRIVATE_PROVIDER_BODY".into());
-        manifest.companion_state.insert("PRIVATE_COMPANION_PATH".into(), "PRIVATE_COMPANION_BODY".into());
+        manifest
+            .provider_databases
+            .insert("PRIVATE_PROVIDER".into(), "PRIVATE_PROVIDER_BODY".into());
+        manifest.companion_state.insert(
+            "PRIVATE_COMPANION_PATH".into(),
+            "PRIVATE_COMPANION_BODY".into(),
+        );
         manifest.authority.epoch = "PRIVATE_EPOCH".into();
         *summary = evidence::Summary::verified(manifest)?;
         let result = session.finish(Ok(json!({"scheduled_backup":"complete"})))?;
         let raw = format!("{result}\n");
-        assert!(!raw.contains("PRIVATE_"), "private retained DATA reached final output");
+        assert!(
+            !raw.contains("PRIVATE_"),
+            "private retained DATA reached final output"
+        );
         assert!(raw.len() <= evidence::MAX_RECORD_BYTES);
-        assert_eq!(result.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["completion", "format", "kind", "selection"]);
+        assert_eq!(
+            result
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["completion", "format", "kind", "selection"]
+        );
         assert_eq!(result["completion"], json!({"phase":"verified"}));
         assert_eq!(result["selection"]["provider_database_count"], 1);
         assert_eq!(result["selection"]["companion_state_count"], 1);
@@ -928,7 +944,11 @@ mod tests {
         let expected = evidence::Summary::verified(&manifest)?.to_value()?;
         assert_eq!(summary, expected);
         assert_eq!(summary["completion"], json!({"phase":"verified"}));
-        assert!(!summary.to_string().contains(&output.canonicalize()?.display().to_string()));
+        assert!(
+            !summary
+                .to_string()
+                .contains(&output.canonicalize()?.display().to_string())
+        );
         let restored = backup::restore(&output, &scratch.path().join("restored"))?;
         assert_eq!(Runtime::load(&restored, "app")?.inspect()?, before);
         assert_eq!(runtime.inspect()?, before);

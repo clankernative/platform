@@ -3998,7 +3998,8 @@ impl Session {
             &format!("sha256:{}", self.request.artifact_id),
             &backup.bucket,
             &prefix,
-        ).map_err(|_| anyhow::anyhow!("offsite_backup_completion_required"))?;
+        )
+        .map_err(|_| anyhow::anyhow!("offsite_backup_completion_required"))?;
         let receipt = json!({"job":name,"source_image":self.request.app_image,
             "cronjob_uid":cronjob["metadata"]["uid"],
             "template_digest":day2::digest(&serde_json::to_vec(&cronjob["spec"]["jobTemplate"]["spec"]["template"])?),
