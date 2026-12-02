@@ -22,6 +22,8 @@ pub(in crate::security_epoch) use handshake::simulation::{
     LifecycleHandshake, LifecycleModelError, LifecycleProgress, LifecycleReference,
 };
 pub(in crate::security_epoch) mod issuer_costs;
+#[cfg(any(target_os = "linux", test))]
+mod issuer_ingress;
 #[cfg(target_os = "linux")]
 mod issuer_peer;
 #[cfg(target_os = "linux")]

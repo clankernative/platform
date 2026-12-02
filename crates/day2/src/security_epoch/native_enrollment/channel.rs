@@ -22,6 +22,7 @@ use rustix::{
 };
 use std::{fs::File, io::IoSliceMut, marker::PhantomData, rc::Rc};
 
+pub(super) mod issuer_request;
 mod protected_restore;
 mod scheduled_backup;
 pub(super) use scheduled_backup::{
@@ -813,36 +814,6 @@ impl Listener {
         })
     }
 
-    /// Waiting for a new request grants no authority. Its original acquisition
-    /// starts before accept, nonce creation and all request observations.
-    pub(super) fn next(&self) -> Result<(Channel, NativeAcquisition)> {
-        loop {
-            let mut fds = [PollFd::new(&self.socket, PollFlags::IN)];
-            match rustix::event::poll(&mut fds, None) {
-                Ok(_) => ensure!(
-                    fds[0].revents() == PollFlags::IN,
-                    "native_enrollment_listener_closed"
-                ),
-                Err(Errno::INTR) => continue,
-                Err(error) => return Err(error.into()),
-            }
-            let mut acquisition = NativeAcquisition::begin(5)?;
-            let socket =
-                net::accept_with(&self.socket, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK)?;
-            configure(&socket)?;
-            acquisition.remaining()?;
-            return Ok((
-                Channel {
-                    socket: Rc::new(File::from(socket)),
-                    refused: Rc::new(std::cell::Cell::new(false)),
-                    unprivileged_sender: None,
-                    transcript: Some(Transcript::new(Protocol::Enrollment, Actor::Issuer)),
-                    local: PhantomData,
-                },
-                acquisition,
-            ));
-        }
-    }
 }
 
 use std::os::fd::AsFd;

@@ -9353,7 +9353,7 @@ fn issuer_endpoint_birth_contract(birth: &str, endpoint: &str) -> bool {
 #[test]
 fn actual_issuer_endpoint_is_installed_before_birth_observations_and_keeps_the_same_original() {
     let birth = include_str!("birth.rs");
-    let endpoint = include_str!("birth/issuer_courier_listener.rs");
+    let endpoint = include_str!("channel/issuer_request.rs");
     assert!(issuer_endpoint_birth_contract(birth, endpoint));
     for (from, to) in [
         ("listener.prepare(&mut acquisition)?;", ""),
@@ -9455,7 +9455,7 @@ fn issuer_endpoint_custody_contract(endpoint: &str) -> bool {
 
 #[test]
 fn actual_issuer_endpoint_retains_each_partial_resource_and_never_replaces_an_existing_path() {
-    let endpoint = include_str!("birth/issuer_courier_listener.rs");
+    let endpoint = include_str!("channel/issuer_request.rs");
     assert!(issuer_endpoint_custody_contract(endpoint));
     for (from, to) in [
         ("require_root(&stamp)?;", ""),
@@ -9519,7 +9519,7 @@ fn issuer_endpoint_isolated_tests_contract(endpoint: &str) -> bool {
 
 #[test]
 fn actual_issuer_endpoint_requires_the_exact_five_explicit_isolated_resource_cases() {
-    let endpoint = include_str!("birth/issuer_courier_listener.rs");
+    let endpoint = include_str!("channel/issuer_request.rs");
     assert!(issuer_endpoint_isolated_tests_contract(endpoint));
     let mut file = syn::parse_file(endpoint).unwrap();
     let tests = file

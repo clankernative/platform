@@ -55,9 +55,10 @@ the root-key and AppArmor loader state; those remain owned by their infra worker
 The fixed pending listener at
 `/run/day2-native-enrollment/backup-issuer.sock` is resource custody only. When
 scheduled policy is present, the issuer retains every partial descriptor before
-setup and keeps it through the unchanged five-second birth checks. It does not
-yet select, accept or authenticate a courier, supply CREATE/recipient authority,
-or complete ACK/Known. The unchanged AppArmor profile does not admit the new
+setup and keeps it through the unchanged five-second birth checks. The fixed request root selects physical ingress and can retain a raw courier
+greeting and process observation, then refuses at the unavailable ready supplier.
+It authenticates no scheduled Job, supplies no CREATE/recipient/forwarding
+authority, and cannot complete ACK/Known. The unchanged AppArmor profile does not admit the new
 path: an exact profile and deployment/mount change requires later F approval.
 
 The filesystem socket is UID0/GID10001/mode0660 beneath the existing
@@ -71,7 +72,7 @@ tests. In an approved isolated Linux UID/GID0 environment with functional CHOWN
 and SO_PASSPIDFD, execute the existing source-bound test recipe:
 
 ```text
-bazel run //crates/xtask:xtask -- test-rust //crates/day2:unit_lib security_epoch::native_enrollment::birth::issuer_courier_listener::tests:: --ignored --test-threads=1
+bazel run //crates/xtask:xtask -- test-rust //crates/day2:unit_lib security_epoch::native_enrollment::channel::issuer_request::tests:: --ignored --test-threads=1
 ```
 
 Require all five selected cases passed, zero failed and zero ignored, retaining
