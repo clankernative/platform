@@ -4098,10 +4098,10 @@ fn actual_outer_backup_action_drop_refuses_real_shared_inputs_and_exposes_no_fin
                 "post_issuer_challenge_actor".to_owned(),
                 "prepare_controller_source_data".to_owned(),
                 "receive_issuer_challenge_fixed".to_owned(),
-                "retain_controller_source_data".to_owned(),
-                "send_controller_response_fixed".to_owned(),
                 "refuse".to_owned(),
+                "retain_controller_source_data".to_owned(),
                 "send_capture_fixed".to_owned(),
+                "send_controller_response_fixed".to_owned(),
                 "send_page_fixed".to_owned(),
                 "sign_controller_source_fixed".to_owned(),
                 "sign_pending".to_owned(),
@@ -8498,4 +8498,49 @@ fn outer_mutate_function(source: &str, name: &str, from: &str, to: &str) -> Stri
     }
     assert_eq!(count, 1);
     file.to_token_stream().to_string()
+}
+
+
+fn joined_challenge_commitment_contract(source: &str) -> bool {
+    #[derive(Default)]
+    struct Locals { identities: Vec<String>, expected: Vec<String> }
+    impl<'ast> syn::visit::Visit<'ast> for Locals {
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            if matches!(&local.pat, syn::Pat::Ident(p) if p.ident == "identity") {
+                self.identities.push(local.init.as_ref().map(|v| canonical(v.expr.to_token_stream()).to_string()).unwrap_or_default());
+            }
+            syn::visit::visit_local(self,local);
+        }
+        fn visit_expr_struct(&mut self, value: &'ast syn::ExprStruct) {
+            if value.path.segments.last().is_some_and(|s| s.ident=="ControllerChallengeLocalData") {
+                self.expected.push(canonical(value.to_token_stream()).to_string());
+            }
+            syn::visit::visit_expr_struct(self,value);
+        }
+    }
+    let expected=fragment("super::super::protocol::backup_handoff::ControllerChallengeLocalData {controller_process:super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?,intent:day2_capabilities::Digest::new(&self.observation.submit.intent),pending:pending.digest_data()?}");
+    ["receive_issuer_challenge_fixed","prepare_controller_source_data"].into_iter().all(|name| {
+        let actual=outer_selected_method(source,"AdmittedScheduledBackupRequest",name);
+        let mut locals=Locals::default();
+        syn::visit::Visit::visit_block(&mut locals,&actual.block);
+        locals.identities==[fragment("&self.observation.identity")]
+            && locals.expected==[expected.clone()]
+    })
+}
+
+#[test]
+fn actual_receive_and_response_revalidation_share_the_same_key_and_whole_process_commitment() {
+    let source=include_str!("channel/scheduled_backup.rs");
+    assert!(joined_challenge_commitment_contract(source));
+    for method in ["receive_issuer_challenge_fixed","prepare_controller_source_data"] {
+        for (from,to) in [
+            ("super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?", "day2_capabilities::Digest::of(&identity.controller)?"),
+            ("&identity.public_key", "&foreign_key"),
+            ("&identity.controller", "&foreign_process"),
+            ("let identity=&self.observation.identity", "let identity=&foreign_identity"),
+        ] {
+            let changed=outer_mutate_method(source,"AdmittedScheduledBackupRequest",method,from,to);
+            assert!(!joined_challenge_commitment_contract(&changed),"joined commitment mutation escaped");
+        }
+    }
 }

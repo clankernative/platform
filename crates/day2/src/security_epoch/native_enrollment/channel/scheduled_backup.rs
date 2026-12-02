@@ -1795,7 +1795,7 @@ impl AdmittedScheduledBackupRequest {
                 &identity.policy,
                 &identity.certificate,
                 &super::super::protocol::backup_handoff::ControllerChallengeLocalData {
-                    controller_process: day2_capabilities::Digest::of(&identity.controller)?,
+                    controller_process: super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key, &identity.controller)?,
                     intent: day2_capabilities::Digest::new(intent),
                     pending: pending.digest_data()?,
                 },
