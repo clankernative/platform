@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 // one fixed public 368-byte page envelope and framing outside that same JSON
 // bound; no generic packet/right/serving ceiling is widened. This DATA proves
 // neither actual page custody nor successful future issuer/native posts.
-const MAX_DATA_BYTES: usize = 1024;
+// Shared fixed DATA bound for the native receiver and this same strict codec.
+pub(in crate::security_epoch::native_enrollment) const MAX_DATA_BYTES: usize = 1024;
 const CAPTURE_MAGIC: &[u8; 16] = b"DAY2BACKUPTAKE\0\0";
 const IMAGE_BYTES: usize = 96;
 const CAPTURE_PREFIX_BYTES: usize = CAPTURE_MAGIC.len() + IMAGE_BYTES + 4;

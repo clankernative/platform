@@ -114,6 +114,25 @@ pub(in crate::security_epoch) struct ScheduledBackupRequesterLoan<'request> {
 }
 
 impl ScheduledBackupRequesterLoan<'_> {
+    /// Fixed custody-only continuation on the SAME admitted request/original.
+    /// Even a decoded authenticated actor packet is not recipient completion.
+    pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+    ) -> Result<std::convert::Infallible> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester
+                .capture_ack_attempt_fixed(stage, self.original)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
     /// Fixed image continuation from this same source-owned transfer; no
     /// requester, stage, original or socket is returned or reacquired.
     pub(in crate::security_epoch) fn send_capture_fixed(
