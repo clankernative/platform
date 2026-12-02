@@ -1307,5 +1307,410 @@ pub(in crate::security_epoch) fn decode_capture_data(bytes: &[u8]) -> Result<Cap
     Ok(CapturePacketData { pending, image })
 }
 
+
+/// Separate fixed-purpose DATA frame, never an enrollment/serving bound change.
+pub(in crate::security_epoch::native_enrollment) const MAX_COURIER_READY_BYTES: usize = super::MAX_PACKET;
+const COURIER_READY_PURPOSE: &str = "scheduled-backup-courier-ready-v1";
+const COURIER_READY_KIND: &str = "scheduled_backup_courier_ready_v1";
+
+/// Untrusted comparison DATA only. Contains no handle, clock or permission.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(in crate::security_epoch::native_enrollment) struct CourierNamespaceData {
+    pub device: u64,
+    pub inode: u64,
+}
+
+impl<'de> Deserialize<'de> for CourierNamespaceData {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct MapOnly;
+        impl<'de> serde::de::Visitor<'de> for MapOnly {
+            type Value = CourierNamespaceData;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a fixed courier comparison map")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> std::result::Result<Self::Value, M::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Wire {
+                    device: u64,
+                    inode: u64,
+                }
+                let wire = Wire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let data = CourierNamespaceData {
+                    device: wire.device,
+                    inode: wire.inode,
+                };
+                data.validate_data().map_err(|_| serde::de::Error::custom("backup_courier_ready_shape"))?;
+                Ok(data)
+            }
+        }
+        deserializer.deserialize_map(MapOnly)
+    }
+}
+
+/// Untrusted comparison DATA only. Contains no handle, clock or permission.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(in crate::security_epoch::native_enrollment) struct CourierNamespaceCatalogData {
+    pub cgroup: CourierNamespaceData,
+    pub mnt: CourierNamespaceData,
+    pub pid: CourierNamespaceData,
+    pub time: CourierNamespaceData,
+    pub time_for_children: CourierNamespaceData,
+    pub user: CourierNamespaceData,
+}
+
+impl<'de> Deserialize<'de> for CourierNamespaceCatalogData {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct MapOnly;
+        impl<'de> serde::de::Visitor<'de> for MapOnly {
+            type Value = CourierNamespaceCatalogData;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a fixed courier comparison map")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> std::result::Result<Self::Value, M::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Wire {
+                    cgroup: CourierNamespaceData,
+                    mnt: CourierNamespaceData,
+                    pid: CourierNamespaceData,
+                    time: CourierNamespaceData,
+                    time_for_children: CourierNamespaceData,
+                    user: CourierNamespaceData,
+                }
+                let wire = Wire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let data = CourierNamespaceCatalogData {
+                    cgroup: wire.cgroup,
+                    mnt: wire.mnt,
+                    pid: wire.pid,
+                    time: wire.time,
+                    time_for_children: wire.time_for_children,
+                    user: wire.user,
+                };
+                data.validate_data().map_err(|_| serde::de::Error::custom("backup_courier_ready_shape"))?;
+                Ok(data)
+            }
+        }
+        deserializer.deserialize_map(MapOnly)
+    }
+}
+
+/// Untrusted comparison DATA only. Contains no handle, clock or permission.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(in crate::security_epoch::native_enrollment) struct CourierActorData {
+    pub code: Digest,
+    pub start_ticks: u64,
+    pub boot: String,
+    pub namespaces: CourierNamespaceCatalogData,
+}
+
+impl<'de> Deserialize<'de> for CourierActorData {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct MapOnly;
+        impl<'de> serde::de::Visitor<'de> for MapOnly {
+            type Value = CourierActorData;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a fixed courier comparison map")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> std::result::Result<Self::Value, M::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Wire {
+                    code: Digest,
+                    start_ticks: u64,
+                    boot: String,
+                    namespaces: CourierNamespaceCatalogData,
+                }
+                let wire = Wire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let data = CourierActorData {
+                    code: wire.code,
+                    start_ticks: wire.start_ticks,
+                    boot: wire.boot,
+                    namespaces: wire.namespaces,
+                };
+                data.validate_data().map_err(|_| serde::de::Error::custom("backup_courier_ready_shape"))?;
+                Ok(data)
+            }
+        }
+        deserializer.deserialize_map(MapOnly)
+    }
+}
+
+/// Untrusted comparison DATA only. Contains no handle, clock or permission.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub(in crate::security_epoch::native_enrollment) struct CourierReadyData {
+    pub policy: Digest,
+    pub issuer_generation: Digest,
+    pub courier_request: Digest,
+    pub intent: Digest,
+    pub pending: Digest,
+    pub receiver_challenge: Digest,
+    pub issuer_challenge: Digest,
+    pub issuer_self: super::PidfsComparisonData,
+    pub issuer: CourierActorData,
+    pub job_message: super::PidfsComparisonData,
+    pub job_connection: super::PidfsComparisonData,
+    pub job: CourierActorData,
+    pub job_original: CourierOriginalData,
+    pub issuer_original: CourierOriginalData,
+}
+
+impl<'de> Deserialize<'de> for CourierReadyData {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct MapOnly;
+        impl<'de> serde::de::Visitor<'de> for MapOnly {
+            type Value = CourierReadyData;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a fixed courier comparison map")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> std::result::Result<Self::Value, M::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Wire {
+                    policy: Digest,
+                    issuer_generation: Digest,
+                    courier_request: Digest,
+                    intent: Digest,
+                    pending: Digest,
+                    receiver_challenge: Digest,
+                    issuer_challenge: Digest,
+                    issuer_self: super::PidfsComparisonData,
+                    issuer: CourierActorData,
+                    job_message: super::PidfsComparisonData,
+                    job_connection: super::PidfsComparisonData,
+                    job: CourierActorData,
+                    job_original: CourierOriginalData,
+                    issuer_original: CourierOriginalData,
+                }
+                let wire = Wire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let data = CourierReadyData {
+                    policy: wire.policy,
+                    issuer_generation: wire.issuer_generation,
+                    courier_request: wire.courier_request,
+                    intent: wire.intent,
+                    pending: wire.pending,
+                    receiver_challenge: wire.receiver_challenge,
+                    issuer_challenge: wire.issuer_challenge,
+                    issuer_self: wire.issuer_self,
+                    issuer: wire.issuer,
+                    job_message: wire.job_message,
+                    job_connection: wire.job_connection,
+                    job: wire.job,
+                    job_original: wire.job_original,
+                    issuer_original: wire.issuer_original,
+                };
+                data.validate_data().map_err(|_| serde::de::Error::custom("backup_courier_ready_shape"))?;
+                Ok(data)
+            }
+        }
+        deserializer.deserialize_map(MapOnly)
+    }
+}
+
+impl CourierNamespaceData {
+    fn validate_data(&self) -> Result<()> {
+        ensure!(self.inode != 0, "backup_courier_namespace_data");
+        Ok(())
+    }
+}
+
+impl CourierNamespaceCatalogData {
+    fn entries_data(&self) -> [(&'static str, &CourierNamespaceData); 6] {
+        [("cgroup", &self.cgroup), ("mnt", &self.mnt), ("pid", &self.pid),
+         ("time", &self.time), ("time_for_children", &self.time_for_children), ("user", &self.user)]
+    }
+
+    fn validate_data(&self) -> Result<()> {
+        for (_, data) in self.entries_data() { data.validate_data()?; }
+        Ok(())
+    }
+}
+
+impl CourierActorData {
+    fn validate_data(&self) -> Result<()> {
+        ensure!(super::canonical_boot_data(&self.boot), "backup_courier_actor_boot_data");
+        self.namespaces.validate_data()
+    }
+
+    /// Subject projection only. Numeric PIDs are deliberately NOT compared
+    /// across host/private views; live PIDFS/process joins remain native duties.
+    fn matches_process_data(&self, process: &super::ProcessData) -> bool {
+        self.code == process.code && self.start_ticks == process.start_ticks && self.boot == process.boot
+            && self.namespaces.entries_data().into_iter().all(|(name, value)| {
+                process.namespaces.get(name) == Some(&(value.device, value.inode))
+            })
+    }
+}
+
+impl CourierReadyData {
+    fn validate_data(&self) -> Result<()> {
+        self.issuer_self.validate_data()?;
+        self.job_message.validate_data()?;
+        self.job_connection.validate_data()?;
+        self.issuer.validate_data()?;
+        self.job.validate_data()?;
+        ensure!(
+            self.receiver_challenge != self.issuer_challenge
+                && self.job_message == self.job_connection
+                && self.issuer_self.boot == self.issuer.boot
+                && self.job_message.boot == self.job.boot
+                && self.issuer.boot == self.job.boot
+                && self.issuer.namespaces.time == self.job.namespaces.time
+                && self.issuer.namespaces.time_for_children == self.job.namespaces.time_for_children
+                && self.issuer.namespaces.user == self.job.namespaces.user,
+            "backup_courier_ready_comparison_data"
+        );
+        // Independent scalar shapes, NOT a cross-process clock meet. Claimed
+        // namespace equality is not physical clock qualification or authority.
+        self.job_original.validate_data()?;
+        self.issuer_original.validate_data()?;
+        Ok(())
+    }
+}
+
+/// Signed DATA only, with ONE bounded raw decoder below. No Deserialize/From
+/// parser can bypass its legacy-certificate nested-map and raw-uniqueness checks.
+/// Cryptographic verification still supplies no native/authenticated owner.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename = "scheduled_backup_courier_ready_v1")]
+pub(in crate::security_epoch::native_enrollment) struct SignedCourierReadyData {
+    pub certificate: IssuerCertificate,
+    pub data: CourierReadyData,
+    pub signature: String,
+}
+
+fn courier_signature_shape_data(signature: &str) -> Result<()> {
+    ensure!(signature.len() == 86, "backup_courier_ready_signature_data");
+    let bytes = URL_SAFE_NO_PAD.decode(signature)
+        .map_err(|_| anyhow::anyhow!("backup_courier_ready_signature_data"))?;
+    ensure!(bytes.len() == 64 && URL_SAFE_NO_PAD.encode(&bytes) == signature,
+        "backup_courier_ready_signature_data");
+    Ok(())
+}
+
+fn courier_certificate_process_shape_data(process: &super::ProcessData) -> Result<()> {
+    const NAMES: [&str; 6] = ["cgroup", "mnt", "pid", "time", "time_for_children", "user"];
+    ensure!(process.process != 0 && super::canonical_boot_data(&process.boot)
+        && process.namespaces.keys().map(String::as_str).eq(NAMES)
+        && process.namespaces.values().all(|pair| pair.1 != 0),
+        "backup_courier_ready_certificate_process_data");
+    Ok(())
+}
+
+fn courier_ready_signature_frame_data(data: &CourierReadyData) -> Result<Vec<u8>> {
+    // The existing fixed-domain frame applies its OWN 8192-byte ceiling, in
+    // addition to the separate whole outer wire check at encode/decode.
+    super::frame(COURIER_READY_PURPOSE, data)
+}
+
+impl SignedCourierReadyData {
+    fn validate_data(&self) -> Result<()> {
+        self.data.validate_data()?;
+        courier_signature_shape_data(&self.signature)?;
+        courier_signature_shape_data(&self.certificate.signature)?;
+        courier_certificate_process_shape_data(&self.certificate.data.process)?;
+        courier_certificate_process_shape_data(&self.certificate.data.provisioner)?;
+        // Reuse syntax only. This temporary public selection is NOT the trust
+        // root: verify_data uses the independently supplied actual policy.
+        super::super::root_kms::KmsRootSelection {
+            version: self.certificate.data.root_version.clone(),
+            public_key: self.certificate.data.public_key.clone(),
+        }.validate().map_err(|_| anyhow::anyhow!("backup_courier_ready_certificate_data"))?;
+        ensure!(self.data.policy == self.certificate.data.policy
+            && self.data.issuer_generation == self.certificate.digest()?
+            && self.data.issuer.matches_process_data(&self.certificate.data.process),
+            "backup_courier_ready_certificate_changed");
+        Ok(())
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn encode_data(&self) -> Result<Vec<u8>> {
+        self.validate_data()?;
+        courier_ready_signature_frame_data(&self.data)?;
+        let bytes = serde_json::to_vec(self)?;
+        ensure!(bytes.len() <= MAX_COURIER_READY_BYTES, "backup_courier_ready_bound");
+        Ok(bytes)
+    }
+
+    /// Signature/transcript comparison ONLY. Actual caller must separately
+    /// retain/qualify native actors, physical clocks and BOTH original lineages.
+    pub(in crate::security_epoch::native_enrollment) fn verify_data(
+        &self,
+        policy: &EnrollmentPolicy,
+        expected_issuer_generation: &Digest,
+        frozen_request: &[u8],
+    ) -> Result<()> {
+        // Programmatically constructed DATA gets the same complete shape and
+        // two cap checks as the encoder/decoder; no trusted-constructor shortcut.
+        self.encode_data()?;
+        let request = decode_courier_request_data(frozen_request)?;
+        let selected = policy.scheduled_backup.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("backup_courier_ready_disabled"))?;
+        ensure!(
+            &self.data.issuer_generation == expected_issuer_generation
+                && self.data.job.code == selected.executable
+                && self.data.courier_request == courier_request_commitment_data(frozen_request)?
+                && self.data.intent == request.intent
+                && self.data.pending == request.pending
+                && self.data.receiver_challenge == request.receiver_challenge
+                && self.data.job_original == request.original
+                && self.data.policy == policy.digest()?,
+            "backup_courier_ready_request_changed"
+        );
+        self.certificate.verify(policy)
+            .map_err(|_| anyhow::anyhow!("backup_courier_ready_root_refused"))?;
+        verify(&self.certificate.data.public_key, COURIER_READY_PURPOSE, &self.data, &self.signature)
+            .map_err(|_| anyhow::anyhow!("backup_courier_ready_signature_refused"))
+    }
+}
+
+fn courier_ready_map_nodes(value: &serde_json::Value) -> Result<()> {
+    for path in ["", "/certificate", "/certificate/data", "/certificate/data/process",
+        "/certificate/data/provisioner", "/certificate/data/process/namespaces",
+        "/certificate/data/provisioner/namespaces", "/data", "/data/issuer_self",
+        "/data/job_message", "/data/job_connection", "/data/issuer", "/data/job",
+        "/data/issuer/namespaces", "/data/job/namespaces", "/data/job_original",
+        "/data/issuer_original"] {
+        ensure!(value.pointer(path).is_some_and(serde_json::Value::is_object),
+            "backup_courier_ready_map");
+    }
+    for actor in ["issuer", "job"] {
+        for name in ["cgroup", "mnt", "pid", "time", "time_for_children", "user"] {
+            ensure!(value.pointer(&format!("/data/{actor}/namespaces/{name}"))
+                .is_some_and(serde_json::Value::is_object), "backup_courier_ready_map");
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::security_epoch::native_enrollment) fn decode_courier_ready_data(
+    bytes: &[u8],
+) -> Result<SignedCourierReadyData> {
+    ensure!(!bytes.is_empty() && bytes.len() <= MAX_COURIER_READY_BYTES,
+        "backup_courier_ready_bound");
+    let value: serde_json::Value = crate::json::decode(bytes)
+        .map_err(|_| anyhow::anyhow!("backup_courier_ready_wire"))?;
+    courier_ready_map_nodes(&value)?;
+    ensure!(value.get("kind").and_then(serde_json::Value::as_str) == Some(COURIER_READY_KIND),
+        "backup_courier_ready_kind");
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Wire {
+        kind: String,
+        certificate: IssuerCertificate,
+        data: CourierReadyData,
+        signature: String,
+    }
+    let wire: Wire = serde_json::from_value(value)
+        .map_err(|_| anyhow::anyhow!("backup_courier_ready_wire"))?;
+    ensure!(wire.kind == COURIER_READY_KIND, "backup_courier_ready_kind");
+    let signed = SignedCourierReadyData {
+        certificate: wire.certificate,
+        data: wire.data,
+        signature: wire.signature,
+    };
+    signed.encode_data()?;
+    Ok(signed)
+}
+
 #[cfg(test)]
 pub(in crate::security_epoch) mod tests;
