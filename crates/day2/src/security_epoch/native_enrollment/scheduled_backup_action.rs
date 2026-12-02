@@ -887,37 +887,62 @@ mod requester_loan_source_tests {
     fn forwarding_body_tokens(block: &syn::Block) -> String {
         fn calls(block: &mut syn::Block) {
             for statement in &mut block.stmts {
-                let syn::Stmt::Expr(expression, _) = statement else {continue;};
+                let syn::Stmt::Expr(expression, _) = statement else {
+                    continue;
+                };
                 match expression {
                     syn::Expr::Block(value) => calls(&mut value.block),
                     syn::Expr::Call(value) => {
-                        value.args=std::mem::take(&mut value.args).into_iter().collect();
+                        value.args = std::mem::take(&mut value.args).into_iter().collect();
                     }
                     syn::Expr::MethodCall(value) => {
-                        value.args=std::mem::take(&mut value.args).into_iter().collect();
+                        value.args = std::mem::take(&mut value.args).into_iter().collect();
                     }
                     _ => (),
                 }
             }
         }
-        let mut block=block.clone();
+        let mut block = block.clone();
         calls(&mut block);
         block.to_token_stream().to_string()
     }
 
     #[test]
     fn forwarding_call_layout_never_erases_tuple_arguments_operands_or_order() {
-        let expected:syn::Block=syn::parse_quote!({self.f((a,),b);});
-        let layout:syn::Block=syn::parse_quote!({self.f((a,),b,);});
-        assert_eq!(forwarding_body_tokens(&expected),forwarding_body_tokens(&layout));
+        let expected: syn::Block = syn::parse_quote!({
+            self.f((a,), b);
+        });
+        let layout: syn::Block = syn::parse_quote!({
+            self.f((a,), b);
+        });
+        assert_eq!(
+            forwarding_body_tokens(&expected),
+            forwarding_body_tokens(&layout)
+        );
         for changed in [
-            syn::parse_quote!({self.f((a),b);}),
-            syn::parse_quote!({self.f(b,(a,));}),
-            syn::parse_quote!({self.g((a,),b);}),
-            syn::parse_quote!({self.f((a,),b,c);}),
-            syn::parse_quote!({#[cfg(target_os="linux")] {self.f((a,),b);}}),
+            syn::parse_quote!({
+                self.f((a), b);
+            }),
+            syn::parse_quote!({
+                self.f(b, (a,));
+            }),
+            syn::parse_quote!({
+                self.g((a,), b);
+            }),
+            syn::parse_quote!({
+                self.f((a,), b, c);
+            }),
+            syn::parse_quote!({
+                #[cfg(target_os = "linux")]
+                {
+                    self.f((a,), b);
+                }
+            }),
         ] {
-            assert_ne!(forwarding_body_tokens(&expected),forwarding_body_tokens(&changed));
+            assert_ne!(
+                forwarding_body_tokens(&expected),
+                forwarding_body_tokens(&changed)
+            );
         }
     }
 
