@@ -813,7 +813,6 @@ impl Listener {
             socket: File::from(socket),
         })
     }
-
 }
 
 use std::os::fd::AsFd;
