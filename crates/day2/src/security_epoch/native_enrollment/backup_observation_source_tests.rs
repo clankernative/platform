@@ -9267,9 +9267,11 @@ fn fixed_issuer_prefix_contract(service: &str, root: &str) -> bool {
                 &mut self.native,
             ),
             Purpose::Courier => {
-                self.native.capture_courier_self_root(self.original.as_mut().expect("same request original"))?;
-                self.serve_courier_closed(costs).map(|never|match never{})
-            },
+                self.native.capture_courier_self_root(
+                    self.original.as_mut().expect("same request original"),
+                )?;
+                self.serve_courier_closed(costs).map(|never| match never {})
+            }
         }
     });
     let visibility: syn::Visibility = syn::parse_quote!(pub(super));
@@ -10122,8 +10124,11 @@ fn issuer_courier_closed_contract(source: &str) -> bool {
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
             .admit_courier_borrowed(packet, &selected.executable, original)?;
-        self.courier.greeting_sender.as_mut().context("native_issuer_courier_sender_missing")?
-            .compare_issuer_self_borrowed(&mut self.native,packet,original)?;
+        self.courier
+            .greeting_sender
+            .as_mut()
+            .context("native_issuer_courier_sender_missing")?
+            .compare_issuer_self_borrowed(&mut self.native, packet, original)?;
         self.courier
             .greeting_sender
             .as_mut()
@@ -10320,138 +10325,239 @@ fn actual_courier_runtime_observation_keeps_real_sender_fixed_before_source_and_
     assert!(!retained_courier_runtime_contract(&changed));
 }
 
-
 fn courier_self_native_contract(service: &str, root: &str, anchor: &str, process: &str) -> bool {
     let body = |source: &str, owner: &str, name: &str| {
-        canonical(outer_selected_method(source, owner, name).block.to_token_stream()).to_string()
+        canonical(
+            outer_selected_method(source, owner, name)
+                .block
+                .to_token_stream(),
+        )
+        .to_string()
     };
     let ordered = |actual: &str, required: &[&str]| {
         let mut tail = actual;
         for required in required {
             let expected = fragment(required);
-            let Some(at) = tail.find(&expected) else { return false; };
+            let Some(at) = tail.find(&expected) else {
+                return false;
+            };
             tail = &tail[at + expected.len()..];
         }
         true
     };
-    let capture = body(service,"IssuerConnectionAttempt","capture_courier_self_root");
-    let post = body(service,"IssuerConnectionAttempt","post_courier_self_root");
-    let compare = body(service,"IssuerConnectionAttempt","compare_courier_self_fixed");
-    let pending = body(anchor,"PendingJobSender","compare_issuer_self_borrowed");
-    let packet = body(process,"MessageProcess","require_courier_packet_root");
-    let posts = body(root,"IssuerRequestRoot < 'issuer >","posts");
-    let moved = body(anchor,"PendingJobSender","move_checked");
-    ordered(&capture,&[
-        "!std::mem::replace(&mut self.courier_self_attempted,true)",
-        "self.courier_self_original=Some(super::owner::BackupSubmitOriginal::capture(original)?);",
-        "self.current.as_mut().context(\"native_issuer_snapshot_missing\")?.check(original)?;",
-        "self.courier_self_root=Some(std::fs::File::from(rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty(),)?));",
-        "self.courier_self_data=Some(super::process::pidfs_data(self.courier_self_root.as_ref().expect(\"installed actual issuer self root\").as_fd(),original,)?);",
-        "self.current.as_mut().expect(\"same actual request snapshot\").check(original)?;",
-        "let resource=std::panic::catch_unwind",
-        "self.post_courier_self_root(original)",
-        "let original_post=std::panic::catch_unwind",
-        "self.refused=true;original.refuse();",
-        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,resource,original_post])",
-    ]) && ordered(&post,&[
-        "let binding=std::panic::catch_unwind",
-        "self.courier_self_original.as_mut().context(\"native_issuer_courier_self_original_missing\")?.check(original)",
-        "let resource=std::panic::catch_unwind",
-        "let actual=super::process::pidfs_data(root.as_fd(),original)?;",
-        "let expected=self.courier_self_data.as_ref().context(\"native_issuer_courier_self_baseline_missing\")?;",
-        "ensure!(&actual==expected,\"native_issuer_courier_self_changed\");",
-        "self.current.as_ref().context(\"native_issuer_snapshot_missing\")?.data==data.issuer",
-        "self.refused=true;original.refuse();",
-        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([binding,resource])",
-    ]) && !post.contains(&fragment("self.courier_self_data="))
-       && !post.contains("get_or_insert")
-       && ordered(&compare,&[
-        "!std::mem::replace(&mut self.courier_comparison_attempted,true)",
-        "self.post_courier_self_root(original)?;",
-        "self.current.as_mut().context(\"native_issuer_snapshot_missing\")?.check(original)?;",
-        "MessageProcess::check_same_actor(&mut [&mut *message,&mut *connector],original,&super::issuer_costs::HashCosts::disabled())?;",
-        "message.require_courier_packet_root(received,original)?;",
-        "connector.require_courier_packet_root(received,original)?;",
-        "let current=self.current.as_ref().expect(\"same actual request snapshot\");",
-        "let peer=message.data();",
-        "compare_courier_clock_data(&current.data,peer)?;",
-        "self.courier_comparison=",
-        "let self_root=std::panic::catch_unwind",
-        "self.post_courier_self_root(original)",
-        "let process=std::panic::catch_unwind",
-        "self.post_process(original)",
-        "let namespace=std::panic::catch_unwind",
-        "self.post_namespace(original)",
-        "let message_post=std::panic::catch_unwind",
-        "message.check_identity(original,&super::issuer_costs::HashCosts::disabled())",
-        "let connector_post=std::panic::catch_unwind",
-        "connector.check_identity(original,&super::issuer_costs::HashCosts::disabled())",
-        "let packet=std::panic::catch_unwind",
-        "super::process::pidfs_data(received.process.as_fd(),original).map(|_|())",
-        "let original_post=std::panic::catch_unwind",
-        "self.refused=true;original.refuse();",
-        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,self_root,process,namespace,message_post,connector_post,packet,original_post,])",
-    ]) && ordered(&pending,&[
-        "!std::mem::replace(&mut self.issuer_comparison_attempted,true)",
-        "self.require_checked()?;",
-        "sender.check(original)?;",
-        "issuer_attempt.compare_courier_self_fixed(&mut sender.process,&mut sender.connector,received,original)",
-        "let retained=std::panic::catch_unwind",
-        "self.post_retained(original)",
-        "let issuer=std::panic::catch_unwind",
-        "issuer_attempt.post_courier_self_root(original)",
-        "let packet=std::panic::catch_unwind",
-        "let original_post=std::panic::catch_unwind",
-        "self.refuse();original.refuse();",
-        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,retained,issuer,packet,original_post])",
-    ]) && ordered(&packet,&[
-        "!self.refused",
-        "pidfs_data(self.pidfd.as_fd(),original)?==pidfs_data(received.process.as_fd(),original)?",
-        "original.remaining().map(|_|())",
-        "self.refused=true;original.refuse();",
-    ]) && ordered(&posts,&[
-        "let saved=std::panic::catch_unwind",
-        "let self_root=std::panic::catch_unwind",
-        "self.native.post_courier_self_root(self.original.as_mut().context(\"native_issuer_request_not_entered\")?)",
-        "let original=std::panic::catch_unwind",
-        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process,namespace,peer,anchors,saved,self_root,original,resource,greeting,capture,greeting_sender,capture_sender,final_original,])",
-    ]) && moved.contains(&fragment("!self.issuer_comparison_attempted"))
-       && fixed_issuer_prefix_contract(service,root) && issuer_courier_closed_contract(root)
+    let capture = body(
+        service,
+        "IssuerConnectionAttempt",
+        "capture_courier_self_root",
+    );
+    let post = body(service, "IssuerConnectionAttempt", "post_courier_self_root");
+    let compare = body(
+        service,
+        "IssuerConnectionAttempt",
+        "compare_courier_self_fixed",
+    );
+    let pending = body(anchor, "PendingJobSender", "compare_issuer_self_borrowed");
+    let packet = body(process, "MessageProcess", "require_courier_packet_root");
+    let posts = body(root, "IssuerRequestRoot < 'issuer >", "posts");
+    let moved = body(anchor, "PendingJobSender", "move_checked");
+    ordered(
+        &capture,
+        &[
+            "!std::mem::replace(&mut self.courier_self_attempted,true)",
+            "self.courier_self_original=Some(super::owner::BackupSubmitOriginal::capture(original)?);",
+            "self.current.as_mut().context(\"native_issuer_snapshot_missing\")?.check(original)?;",
+            "self.courier_self_root=Some(std::fs::File::from(rustix::process::pidfd_open(rustix::process::getpid(),rustix::process::PidfdFlags::empty(),)?));",
+            "self.courier_self_data=Some(super::process::pidfs_data(self.courier_self_root.as_ref().expect(\"installed actual issuer self root\").as_fd(),original,)?);",
+            "self.current.as_mut().expect(\"same actual request snapshot\").check(original)?;",
+            "let resource=std::panic::catch_unwind",
+            "self.post_courier_self_root(original)",
+            "let original_post=std::panic::catch_unwind",
+            "self.refused=true;original.refuse();",
+            "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,resource,original_post])",
+        ],
+    ) && ordered(
+        &post,
+        &[
+            "let binding=std::panic::catch_unwind",
+            "self.courier_self_original.as_mut().context(\"native_issuer_courier_self_original_missing\")?.check(original)",
+            "let resource=std::panic::catch_unwind",
+            "let actual=super::process::pidfs_data(root.as_fd(),original)?;",
+            "let expected=self.courier_self_data.as_ref().context(\"native_issuer_courier_self_baseline_missing\")?;",
+            "ensure!(&actual==expected,\"native_issuer_courier_self_changed\");",
+            "self.current.as_ref().context(\"native_issuer_snapshot_missing\")?.data==data.issuer",
+            "self.refused=true;original.refuse();",
+            "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([binding,resource])",
+        ],
+    ) && !post.contains(&fragment("self.courier_self_data="))
+        && !post.contains("get_or_insert")
+        && ordered(
+            &compare,
+            &[
+                "!std::mem::replace(&mut self.courier_comparison_attempted,true)",
+                "self.post_courier_self_root(original)?;",
+                "self.current.as_mut().context(\"native_issuer_snapshot_missing\")?.check(original)?;",
+                "MessageProcess::check_same_actor(&mut [&mut *message,&mut *connector],original,&super::issuer_costs::HashCosts::disabled())?;",
+                "message.require_courier_packet_root(received,original)?;",
+                "connector.require_courier_packet_root(received,original)?;",
+                "let current=self.current.as_ref().expect(\"same actual request snapshot\");",
+                "let peer=message.data();",
+                "compare_courier_clock_data(&current.data,peer)?;",
+                "self.courier_comparison=",
+                "let self_root=std::panic::catch_unwind",
+                "self.post_courier_self_root(original)",
+                "let process=std::panic::catch_unwind",
+                "self.post_process(original)",
+                "let namespace=std::panic::catch_unwind",
+                "self.post_namespace(original)",
+                "let message_post=std::panic::catch_unwind",
+                "message.check_identity(original,&super::issuer_costs::HashCosts::disabled())",
+                "let connector_post=std::panic::catch_unwind",
+                "connector.check_identity(original,&super::issuer_costs::HashCosts::disabled())",
+                "let packet=std::panic::catch_unwind",
+                "super::process::pidfs_data(received.process.as_fd(),original).map(|_|())",
+                "let original_post=std::panic::catch_unwind",
+                "self.refused=true;original.refuse();",
+                "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,self_root,process,namespace,message_post,connector_post,packet,original_post,])",
+            ],
+        )
+        && ordered(
+            &pending,
+            &[
+                "!std::mem::replace(&mut self.issuer_comparison_attempted,true)",
+                "self.require_checked()?;",
+                "sender.check(original)?;",
+                "issuer_attempt.compare_courier_self_fixed(&mut sender.process,&mut sender.connector,received,original)",
+                "let retained=std::panic::catch_unwind",
+                "self.post_retained(original)",
+                "let issuer=std::panic::catch_unwind",
+                "issuer_attempt.post_courier_self_root(original)",
+                "let packet=std::panic::catch_unwind",
+                "let original_post=std::panic::catch_unwind",
+                "self.refuse();original.refuse();",
+                "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,retained,issuer,packet,original_post])",
+            ],
+        )
+        && ordered(
+            &packet,
+            &[
+                "!self.refused",
+                "pidfs_data(self.pidfd.as_fd(),original)?==pidfs_data(received.process.as_fd(),original)?",
+                "original.remaining().map(|_|())",
+                "self.refused=true;original.refuse();",
+            ],
+        )
+        && ordered(
+            &posts,
+            &[
+                "let saved=std::panic::catch_unwind",
+                "let self_root=std::panic::catch_unwind",
+                "self.native.post_courier_self_root(self.original.as_mut().context(\"native_issuer_request_not_entered\")?)",
+                "let original=std::panic::catch_unwind",
+                "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([process,namespace,peer,anchors,saved,self_root,original,resource,greeting,capture,greeting_sender,capture_sender,final_original,])",
+            ],
+        )
+        && moved.contains(&fragment("!self.issuer_comparison_attempted"))
+        && fixed_issuer_prefix_contract(service, root)
+        && issuer_courier_closed_contract(root)
 }
 
 #[test]
 fn actual_courier_self_comparison_retains_native_roots_same_original_and_independent_posts() {
-    let service=include_str!("service.rs");
-    let root=include_str!("channel/issuer_request.rs");
-    let anchor=include_str!("process/backup_anchor.rs");
-    let process=include_str!("process.rs");
-    assert!(courier_self_native_contract(service,root,anchor,process));
-    for (method,from,to) in [
-        ("capture_courier_self_root","rustix::process::getpid()","rustix::process::Pid::from_raw(1).unwrap()"),
-        ("capture_courier_self_root","super::owner::BackupSubmitOriginal::capture(original)?","super::owner::BackupSubmitOriginal::capture(&mut foreign)?"),
-        ("capture_courier_self_root","self.current.as_mut().expect(\"same actual request snapshot\").check(original)?;",""),
-        ("post_courier_self_root","let expected=self.courier_self_data.as_ref().context(\"native_issuer_courier_self_baseline_missing\")?;","let expected=&actual;"),
-        ("post_courier_self_root",".check(original)",".check(&mut foreign)"),
-        ("compare_courier_self_fixed","compare_courier_clock_data(&current.data,peer)?;",""),
-        ("compare_courier_self_fixed","message.require_courier_packet_root(received,original)?;",""),
-        ("compare_courier_self_fixed","connector.require_courier_packet_root(received,original)?;",""),
-        ("compare_courier_self_fixed","self.post_namespace(original)","Ok(())"),
-        ("compare_courier_self_fixed","message.check_identity(original,&super::issuer_costs::HashCosts::disabled())","Ok(())"),
-        ("compare_courier_self_fixed","connector.check_identity(original,&super::issuer_costs::HashCosts::disabled())","Ok(())"),
+    let service = include_str!("service.rs");
+    let root = include_str!("channel/issuer_request.rs");
+    let anchor = include_str!("process/backup_anchor.rs");
+    let process = include_str!("process.rs");
+    assert!(courier_self_native_contract(service, root, anchor, process));
+    for (method, from, to) in [
+        (
+            "capture_courier_self_root",
+            "rustix::process::getpid()",
+            "rustix::process::Pid::from_raw(1).unwrap()",
+        ),
+        (
+            "capture_courier_self_root",
+            "super::owner::BackupSubmitOriginal::capture(original)?",
+            "super::owner::BackupSubmitOriginal::capture(&mut foreign)?",
+        ),
+        (
+            "capture_courier_self_root",
+            "self.current.as_mut().expect(\"same actual request snapshot\").check(original)?;",
+            "",
+        ),
+        (
+            "post_courier_self_root",
+            "let expected=self.courier_self_data.as_ref().context(\"native_issuer_courier_self_baseline_missing\")?;",
+            "let expected=&actual;",
+        ),
+        (
+            "post_courier_self_root",
+            ".check(original)",
+            ".check(&mut foreign)",
+        ),
+        (
+            "compare_courier_self_fixed",
+            "compare_courier_clock_data(&current.data,peer)?;",
+            "",
+        ),
+        (
+            "compare_courier_self_fixed",
+            "message.require_courier_packet_root(received,original)?;",
+            "",
+        ),
+        (
+            "compare_courier_self_fixed",
+            "connector.require_courier_packet_root(received,original)?;",
+            "",
+        ),
+        (
+            "compare_courier_self_fixed",
+            "self.post_namespace(original)",
+            "Ok(())",
+        ),
+        (
+            "compare_courier_self_fixed",
+            "message.check_identity(original,&super::issuer_costs::HashCosts::disabled())",
+            "Ok(())",
+        ),
+        (
+            "compare_courier_self_fixed",
+            "connector.check_identity(original,&super::issuer_costs::HashCosts::disabled())",
+            "Ok(())",
+        ),
     ] {
-        let changed=outer_mutate_method(service,"IssuerConnectionAttempt",method,from,to);
-        assert!(!courier_self_native_contract(&changed,root,anchor,process),"self mutation escaped {method}: {from}");
+        let changed = outer_mutate_method(service, "IssuerConnectionAttempt", method, from, to);
+        assert!(
+            !courier_self_native_contract(&changed, root, anchor, process),
+            "self mutation escaped {method}: {from}"
+        );
     }
-    for (from,to) in [
-        ("&mut sender.process","&mut foreign"),
-        ("self.require_checked()?;",""),
-        ("self.post_retained(original)","Ok(())"),
-        ("issuer_attempt.post_courier_self_root(original)","Ok(())"),
-        ("self.refuse();original.refuse();",""),
+    for (from, to) in [
+        ("&mut sender.process", "&mut foreign"),
+        ("self.require_checked()?;", ""),
+        ("self.post_retained(original)", "Ok(())"),
+        ("issuer_attempt.post_courier_self_root(original)", "Ok(())"),
+        ("self.refuse();original.refuse();", ""),
     ] {
-        let changed=outer_mutate_method(anchor,"PendingJobSender","compare_issuer_self_borrowed",from,to);
-        assert!(!courier_self_native_contract(service,root,&changed,process),"pending mutation escaped {from}");
+        let changed = outer_mutate_method(
+            anchor,
+            "PendingJobSender",
+            "compare_issuer_self_borrowed",
+            from,
+            to,
+        );
+        assert!(
+            !courier_self_native_contract(service, root, &changed, process),
+            "pending mutation escaped {from}"
+        );
     }
-    let changed=outer_mutate_method(process,"MessageProcess","require_courier_packet_root","self.pidfd.as_fd()","received.process.as_fd()");
-    assert!(!courier_self_native_contract(service,root,anchor,&changed));
+    let changed = outer_mutate_method(
+        process,
+        "MessageProcess",
+        "require_courier_packet_root",
+        "self.pidfd.as_fd()",
+        "received.process.as_fd()",
+    );
+    assert!(!courier_self_native_contract(
+        service, root, anchor, &changed
+    ));
 }
