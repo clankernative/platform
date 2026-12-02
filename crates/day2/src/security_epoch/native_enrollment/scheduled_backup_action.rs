@@ -902,19 +902,25 @@ mod requester_loan_source_tests {
             fn capture_ack_attempt_fixed(&mut self, stage: &mut super::EnrolledRoleStage<'_>)
                 -> Result<std::convert::Infallible>
         );
-        let Some(actual_ack) = methods.iter().find(|method| method.sig.ident == "capture_ack_attempt_fixed") else {
+        let Some(actual_ack) = methods
+            .iter()
+            .find(|method| method.sig.ident == "capture_ack_attempt_fixed")
+        else {
             return false;
         };
         let mut actual_ack_signature = actual_ack.sig.clone();
         actual_ack_signature.inputs = actual_ack_signature.inputs.into_iter().collect();
         ack_signature.inputs = ack_signature.inputs.into_iter().collect();
-        if actual_ack_signature.to_token_stream().to_string() != ack_signature.to_token_stream().to_string() {
+        if actual_ack_signature.to_token_stream().to_string()
+            != ack_signature.to_token_stream().to_string()
+        {
             return false;
         }
         let ack: syn::Block = syn::parse_quote!({
             #[cfg(target_os = "linux")]
             {
-                self.requester.capture_ack_attempt_fixed(stage, self.original)
+                self.requester
+                    .capture_ack_attempt_fixed(stage, self.original)
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -998,9 +1004,13 @@ mod requester_loan_source_tests {
         ]
         .into_iter()
         .all(|(name, expected)| {
-            methods.iter().find(|method| method.sig.ident == name).is_some_and(|actual| {
-                actual.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
-            })
+            methods
+                .iter()
+                .find(|method| method.sig.ident == name)
+                .is_some_and(|actual| {
+                    actual.block.to_token_stream().to_string()
+                        == expected.to_token_stream().to_string()
+                })
         })
     }
 
@@ -1013,8 +1023,14 @@ mod requester_loan_source_tests {
             .to_token_stream()
             .to_string();
         for (old, new) in [
-            ("self.requester.capture_ack_attempt_fixed(stage,self.original)", "Ok(forged())"),
-            ("self.requester.capture_ack_attempt_fixed(stage,self.original)", "self.requester.capture_ack_attempt_fixed(stage,other)"),
+            (
+                "self.requester.capture_ack_attempt_fixed(stage,self.original)",
+                "Ok(forged())",
+            ),
+            (
+                "self.requester.capture_ack_attempt_fixed(stage,self.original)",
+                "self.requester.capture_ack_attempt_fixed(stage,other)",
+            ),
             ("self.requester.check(stage,self.original)", "Ok(())"),
             (
                 "self.requester.frozen_intent_data(stage,self.original)",
@@ -1050,29 +1066,49 @@ mod requester_loan_source_tests {
 
     #[test]
     fn ack_loan_cannot_gain_a_success_type_nonlinux_success_or_authority_getter() {
-        let source=include_str!("scheduled_backup_action.rs");
+        let source = include_str!("scheduled_backup_action.rs");
         assert!(forwarded_bodies(source));
         for change in 0..3 {
-            let mut file=syn::parse_file(source).unwrap();
-            let implementation=file.items.iter_mut().find_map(|item|match item {
-                syn::Item::Impl(i) if i.self_ty.to_token_stream().to_string()=="ScheduledBackupRequesterLoan < '_ >"=>Some(i),_=>None,
-            }).unwrap();
-            let ack=implementation.items.iter_mut().find_map(|item|match item {
-                syn::ImplItem::Fn(f) if f.sig.ident=="capture_ack_attempt_fixed"=>Some(f),_=>None,
-            }).unwrap();
-            if change==0 {
-                ack.sig.output=syn::parse_quote!(-> Result<()>);
-            } else if change==1 {
-                let before="anyhow :: bail ! (\"native_scheduled_backup_platform_unsupported\")";
-                let body=ack.block.to_token_stream().to_string();
-                assert_eq!(body.matches(before).count(),1);
-                ack.block=syn::parse_str(&body.replacen(before,"Ok(forged())",1)).unwrap();
+            let mut file = syn::parse_file(source).unwrap();
+            let implementation = file
+                .items
+                .iter_mut()
+                .find_map(|item| match item {
+                    syn::Item::Impl(i)
+                        if i.self_ty.to_token_stream().to_string()
+                            == "ScheduledBackupRequesterLoan < '_ >" =>
+                    {
+                        Some(i)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let ack = implementation
+                .items
+                .iter_mut()
+                .find_map(|item| match item {
+                    syn::ImplItem::Fn(f) if f.sig.ident == "capture_ack_attempt_fixed" => Some(f),
+                    _ => None,
+                })
+                .unwrap();
+            if change == 0 {
+                ack.sig.output = syn::parse_quote!(-> Result<()>);
+            } else if change == 1 {
+                let before = "anyhow :: bail ! (\"native_scheduled_backup_platform_unsupported\")";
+                let body = ack.block.to_token_stream().to_string();
+                assert_eq!(body.matches(before).count(), 1);
+                ack.block = syn::parse_str(&body.replacen(before, "Ok(forged())", 1)).unwrap();
             } else {
                 implementation.items.push(syn::parse_quote!(
-                    fn authority_getter(&mut self) -> &mut NativeAcquisition { self.original }
+                    fn authority_getter(&mut self) -> &mut NativeAcquisition {
+                        self.original
+                    }
                 ));
             }
-            assert!(!forwarded_bodies(&file.to_token_stream().to_string()),"ACK boundary mutation {change} survived");
+            assert!(
+                !forwarded_bodies(&file.to_token_stream().to_string()),
+                "ACK boundary mutation {change} survived"
+            );
         }
     }
 
