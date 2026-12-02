@@ -1599,7 +1599,9 @@ fn submit_contract(
         && receive.matches(&fragment("requester::decode_hello_data")).count() == 1
         && receive.matches(&fragment("requester::decode_submit_data")).count() == 1
         && [
-            "MessageProcess::receive(self.packet.take().expect(\"installed actual sender packet\"), expected_code, original, &costs)?",
+            "self.prepare_actor(expected_code, original)",
+            "if let Some(packet) = self.packet.take()",
+            "MessageProcess::receive(packet, expected_code, original, &costs)?",
             "self.proc = Some(require_proc_view(original)?);",
             "pid.get() == self.process.as_ref().expect(\"installed actual sender\").data.process && credentials.uid() == 10001 && credentials.gid() == 10001",
             "require_pidfd(self.proc.as_ref().expect(\"installed actual proc\"), &self.process.as_ref().expect(\"installed actual sender\").pidfd, pid, original)?;",
@@ -1647,9 +1649,10 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
     let receive = submit_exchange_source(socket);
     let check = selected_method(socket, "CapturedScheduledBackupSubmit", "check");
     let sender_receive = format!(
-        "{} {} {}",
+        "{} {} {} {}",
         selected_method(sender, "ScheduledJobSender", "receive"),
         selected_method(sender, "PendingJobSender", "prepare"),
+        selected_method(sender, "PendingJobSender", "prepare_actor"),
         selected_method(sender, "PendingJobSender", "post_retained")
     );
     let sender_check = selected_method(sender, "ScheduledJobSender", "check");
@@ -1755,7 +1758,9 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
     }
     for (from, to) in [
         (
-            "MessageProcess::receive(self.packet.take().expect(\"installed actual sender packet\"), expected_code, original, &costs)?",
+            "self.prepare_actor(expected_code, original)",
+            "if let Some(packet) = self.packet.take()",
+            "MessageProcess::receive(packet, expected_code, original, &costs)?",
             "process_from_numeric_pid()?",
         ),
         (
@@ -5041,7 +5046,7 @@ fn job_sender_custody_contract(methods: &std::collections::BTreeMap<(&str, &str)
         true
     };
     let receive = &methods[&("ScheduledJobSender", "receive")];
-    let prepare = &methods[&("PendingJobSender", "prepare")];
+    let prepare = &format!("{} {}", methods[&("PendingJobSender", "prepare")], methods[&("PendingJobSender", "prepare_actor")]);
     let post = &methods[&("PendingJobSender", "post_retained")];
     let process = &methods[&("PendingJobSender", "post_process")];
     let connector = &methods[&("PendingJobSender", "post_connector")];
@@ -5075,12 +5080,14 @@ fn job_sender_custody_contract(methods: &std::collections::BTreeMap<(&str, &str)
                 "let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_connector(original).map(|_| ()) }));",
                 "let raw_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { self.post_connector_input(original).map(|_| ()) }));",
                 "let packet_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &self.packet { Some(packet) => super::live_borrowed(packet.process.as_fd(), original), None => Ok(()), }));",
-                "settle_scheduled_backup_posts([socket_post, proc_post, process_post, connector_post, raw_post, packet_post])",
+                "let courier_input_post = std::panic::catch_unwind",
+                "pidfs_data(input.as_fd(), original).map(|_| ())",
+                "settle_scheduled_backup_posts([socket_post, proc_post, process_post, connector_post, raw_post, packet_post, courier_input_post])",
                 "if !matches!(&posts, Ok(Ok(()))) { self.refuse(); original.refuse(); }",
                 "Err(panic) => std::panic::resume_unwind(panic)",
             ],
         )
-        && post.matches(&fragment("std::panic::catch_unwind")).count() == 6
+        && post.matches(&fragment("std::panic::catch_unwind")).count() == 7
         && ordered(
             prepare,
             &[
@@ -5089,8 +5096,9 @@ fn job_sender_custody_contract(methods: &std::collections::BTreeMap<(&str, &str)
                 "self.packet = Some(received);",
                 "let received = self.packet.as_ref().expect(\"installed actual sender packet\");",
                 "received.credentials.user == 10001 && received.credentials.group == 10001",
+                "self.prepare_actor(expected_code, original)",
                 "self.proc = Some(require_proc_view(original)?);",
-                "self.process = Some(MessageProcess::receive(self.packet.take().expect(\"installed actual sender packet\"), expected_code, original, &costs)?);",
+                "self.process = Some(if let Some(packet) = self.packet.take() { MessageProcess::receive(packet, expected_code, original, &costs)? } else",
                 "let credentials = nix::sys::socket::getsockopt",
                 "self.connector_input = Some(File::from(nix::sys::socket::getsockopt(&self.socket, nix::sys::socket::sockopt::PeerPidfd)?));",
                 "require_pidfd",
@@ -5103,6 +5111,8 @@ fn job_sender_custody_contract(methods: &std::collections::BTreeMap<(&str, &str)
                 "self.progress = SenderProgress::Checked;",
             ],
         )
+        && methods[&("PendingJobSender", "prepare")].matches(&fragment("self.prepare_actor(expected_code, original)")).count() == 1
+        && prepare.contains(&fragment("self.packet.take()"))
         && [(process, "process"), (connector, "connector")]
             .iter()
             .all(|(text, field)| {
@@ -5140,6 +5150,8 @@ fn job_sender_custody_contract(methods: &std::collections::BTreeMap<(&str, &str)
             "self.connector.is_none()",
             "self.connector_input.is_none()",
             "self.proc.is_none()",
+            "self.courier_message_input.is_none()",
+            "self.courier_message_visibility.is_none()",
         ]
         .iter()
         .all(|needle| checked.contains(&fragment(needle)))
@@ -5162,6 +5174,7 @@ fn actual_job_sender_installs_each_admitted_owner_before_later_work_and_posts_be
         ("ScheduledJobSender", "receive"),
         ("PendingJobSender", "post_retained"),
         ("PendingJobSender", "prepare"),
+        ("PendingJobSender", "prepare_actor"),
         ("PendingJobSender", "post_process"),
         ("PendingJobSender", "post_connector"),
         ("PendingJobSender", "post_connector_input"),
@@ -5177,6 +5190,7 @@ fn actual_job_sender_installs_each_admitted_owner_before_later_work_and_posts_be
     // Mutate the actual parsed method tokens. Canonical comparison omits commas
     // (including formatter-only trailing commas), so mutants are never reparsed.
     for (owner, method, from, to) in [
+        ("PendingJobSender", "prepare", "self.prepare_actor(expected_code, original)", "Ok(())"),
         (
             "PendingJobSender",
             "post_retained",
@@ -5209,19 +5223,19 @@ fn actual_job_sender_installs_each_admitted_owner_before_later_work_and_posts_be
         ),
         (
             "PendingJobSender",
-            "prepare",
-            "self.process = Some(MessageProcess::receive(self.packet.take().expect(\"installed actual sender packet\"), expected_code, original, &costs)?);",
-            "let process = MessageProcess::receive(self.packet.take().expect(\"installed actual sender packet\"), expected_code, original, &costs)?;",
+            "prepare_actor",
+            "self.process = Some",
+            "let process = Some",
         ),
         (
             "PendingJobSender",
-            "prepare",
+            "prepare_actor",
             "self.connector = Some(self.process.as_mut().expect(\"installed actual sender\").retain_message_anchor(original, &costs)?);",
             "let connector = self.process.as_mut().expect(\"installed actual sender\").retain_message_anchor(original, &costs)?;",
         ),
         (
             "PendingJobSender",
-            "prepare",
+            "prepare_actor",
             "self.sender.as_mut().expect(\"installed whole actual sender\").check(original)?;",
             "Ok::<(), anyhow::Error>(())?;",
         ),
@@ -5251,6 +5265,112 @@ fn actual_job_sender_installs_each_admitted_owner_before_later_work_and_posts_be
         assert!(!job_sender_custody_contract(&changed));
     }
 }
+
+fn borrowed_courier_sender_contract(source: &str) -> bool {
+    let admit = outer_selected_method(source, "PendingJobSender", "admit_courier_borrowed");
+    let expected: syn::Signature = syn::parse_quote! {
+        fn admit_courier_borrowed(&mut self, received: &rustix::net::ReceivedPidfdPacket,
+            expected_code: &Digest, original: &mut NativeAcquisition) -> Result<()>
+    };
+    if canonical(admit.sig.to_token_stream()).to_string() != canonical(expected.to_token_stream()).to_string() {
+        return false;
+    }
+    for (index, name, expected) in [
+        (1, "retained_post", "self.post_retained(original)"),
+        (2, "original_packet_post", "pidfs_data(received.process.as_fd(), original).map(|_| ())"),
+    ] {
+        let Some(actual) = admit.block.stmts.get(index).and_then(|s| outer_caught_expression(s, name)) else { return false; };
+        if canonical(outer_post_expression(actual).to_token_stream()).to_string() != fragment(expected) {
+            return false;
+        }
+    }
+    let prepare = outer_selected_method(source, "PendingJobSender", "prepare_courier_borrowed");
+    let native = outer_selected_method(source, "PendingJobSender", "prepare_actor");
+    let a = canonical(admit.block.to_token_stream()).to_string();
+    let p = canonical(prepare.block.to_token_stream()).to_string();
+    let n = canonical(native.block.to_token_stream()).to_string();
+    let ordered = |body: &str, pieces: &[&str]| {
+        let mut suffix = body;
+        for piece in pieces {
+            let expected = fragment(piece);
+            let Some(at) = suffix.find(&expected) else { return false; };
+            suffix = &suffix[at+expected.len()..];
+        }
+        true
+    };
+    ordered(&a, &[
+        "let requested=std::panic::catch_unwind",
+        "self.prepare_courier_borrowed(received, expected_code, original)?;",
+        "self.require_checked()",
+        "let retained_post=",
+        "let original_packet_post=",
+        "!matches!(&requested,Ok(Ok(()))) || !matches!(&retained_post,Ok(Ok(()))) || !matches!(&original_packet_post,Ok(Ok(())))",
+        "self.refuse(); original.refuse();",
+        "settle_scheduled_backup_posts([requested,retained_post,original_packet_post])",
+        "Err(panic)=>std::panic::resume_unwind(panic)",
+        "Ok(result)=>result",
+    ]) && a.matches(&fragment("std::panic::catch_unwind")).count()==3
+        && ordered(&p, &[
+            "self.progress==SenderProgress::Captured && self.packet.is_none() && self.courier_message_input.is_none() && self.courier_message_visibility.is_none()",
+            "self.progress=SenderProgress::Preparing;",
+            "self.courier_message_input=Some(File::from(rustix::io::fcntl_dupfd_cloexec(received.process.as_fd(),0,)?));",
+            "self.courier_message_visibility=Some(received.credentials.process);",
+            "received.credentials.user==10001 && received.credentials.group==10001",
+            "let actual=pidfs_data(received.process.as_fd(),original)?;",
+            "let duplicate=pidfs_data(self.courier_message_input.as_ref().expect(\"installed actual courier duplicate\").as_fd(), original,)?;",
+            "actual==duplicate",
+            "self.prepare_actor(expected_code,original)",
+        ])
+        && p.matches(&fragment("fcntl_dupfd_cloexec")).count()==1
+        && p.matches(&fragment("self.prepare_actor(expected_code,original)")).count()==1
+        && ordered(&n, &[
+            "socket_profile(&self.socket,original)?;",
+            "self.proc=Some(require_proc_view(original)?);",
+            "(self.packet.is_some() && self.courier_message_input.is_none() && self.courier_message_visibility.is_none()) || (self.packet.is_none() && self.courier_message_input.is_some() && self.courier_message_visibility.is_some())",
+            "self.process=Some(if let Some(packet)=self.packet.take()",
+            "MessageProcess::receive(packet,expected_code,original,&costs)?",
+            "MessageProcess::observe(self.courier_message_input.take().expect(\"installed actual courier duplicate\").into(),self.courier_message_visibility.take().expect(\"same received kernel visibility\"),expected_code,original,&costs,)?",
+            "let credentials=nix::sys::socket::getsockopt",
+            "self.connector_input=Some",
+            "MessageProcess::check_same_actor",
+            "self.sender=Some(ScheduledJobSender",
+            "self.sender.as_mut().expect(\"installed whole actual sender\").check(original)?;",
+        ])
+        && ![a,p,n].iter().any(|v| v.contains(&fragment("NativeAcquisition::begin")) || v.contains("ReceivedPidfdPacket {"))
+}
+
+#[test]
+fn actual_borrowed_courier_admission_retains_real_input_uses_shared_native_body_and_posts_original_independently() {
+    let source=include_str!("process/backup_anchor.rs");
+    assert!(borrowed_courier_sender_contract(source));
+    let actual_duplicate = outer_actual_call_target(
+        source, "PendingJobSender", "prepare_courier_borrowed", "rustix::io::fcntl_dupfd_cloexec",
+    );
+    let changed = outer_mutate_method(
+        source, "PendingJobSender", "prepare_courier_borrowed", &actual_duplicate,
+        "rustix::io::fcntl_dupfd_cloexec(foreign.as_fd(),0)",
+    );
+    assert!(!borrowed_courier_sender_contract(&changed));
+    for (method, from, to) in [
+        ("prepare_courier_borrowed", "self.progress=SenderProgress::Preparing;", ""),
+        ("prepare_courier_borrowed", "let actual=pidfs_data", "let actual=unrelated"),
+        ("prepare_courier_borrowed", "self.courier_message_visibility=Some(received.credentials.process);", "self.courier_message_visibility=Some(foreign);") ,
+        ("prepare_courier_borrowed", "received.credentials.user==10001 && received.credentials.group==10001", "true"),
+        ("prepare_courier_borrowed", "actual==duplicate", "true"),
+        ("prepare_courier_borrowed", "self.prepare_actor(expected_code,original)", "Ok(())"),
+        ("prepare_actor", "MessageProcess::receive(packet,expected_code,original,&costs)?", "unrelated()?"),
+        ("prepare_actor", "self.courier_message_input.take()", "foreign.take()"),
+        ("prepare_actor", "self.courier_message_visibility.take()", "foreign.take()"),
+        ("prepare_actor", "self.sender.as_mut().expect(\"installed whole actual sender\").check(original)?;", ""),
+        ("admit_courier_borrowed", "self.post_retained(original)", "Ok(())"),
+        ("admit_courier_borrowed", "pidfs_data(received.process.as_fd(),original)", "unrelated()"),
+        ("admit_courier_borrowed", "[requested,retained_post,original_packet_post,]", "[retained_post,requested,original_packet_post,]"),
+    ] {
+        let changed = outer_mutate_method(source, "PendingJobSender", method, from, to);
+        assert!(!borrowed_courier_sender_contract(&changed), "mutation escaped {method}/{from}");
+    }
+}
+
 
 fn retained_sender_attempt_contract(channel: &str, process: &str) -> bool {
     let receive = outer_selected_method(process, "ScheduledJobSender", "receive");
@@ -6165,7 +6285,7 @@ fn actual_forwarded_anchor_admission_keeps_borrowed_parent_and_each_success_thro
         ),
         (
             "PendingForwardedAnchors",
-            "prepare",
+            "prepare_actor",
             "self.connector = Some(self.process.as_mut().expect(\"installed actual process\").retain_message_anchor(original, costs)?);",
             "let connector = self.process.as_mut().expect(\"installed actual process\").retain_message_anchor(original, costs)?;",
         ),
