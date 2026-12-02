@@ -152,3 +152,30 @@ its produced artifact/database through the canonical verifier and exercises
 irreversible output-tamper refusal twice. Full verification requires the normal
 F Build and this artifact-dependent case; FAST retains its declared exclusion.
 Local component success does not qualify Controller/Shell/F or a live backup.
+
+
+The fixed issuer ingress borrows the actual whole born issuer for one request and
+retains one generation's existing enrollment and issuance state. The selector
+uses only the held ordinary/courier listeners, chooses purpose before bytes and
+keeps a fair tie preference. Idle waiting grants no request authority. One
+five-second original is installed before accept; the actual File is retained
+before allocation, configuration or native checks. The fixed shared initializer
+only moves that already-owned File after allocation. Both partial raw and shared
+resource forms survive failure until the independent posts complete.
+
+The common issuer policy/process/namespace/node-init/certificate prefix runs
+once before either purpose. The ordinary role engine and signing stay shared.
+The courier retains the real strict NoRights greeting and its actual sender
+observation, then refuses at the unavailable ready supplier. It does not enter
+FourRights capture, CREATE, recipient authentication, new courier signing,
+forwarding, successful ACK, retirement, Known or upload. A private construction
+seal prevents rebuilding a born issuer from equal DATA; it is not native proof.
+
+Setup and ParentBefore failure or unwind remain fatal after all applicable
+posts. Only a passed ParentBefore permits the existing distinct five-second
+health acquisition after request posts; health failure remains fatal even when
+an earlier error is primary. Complete request disposal precedes bounded DATA
+export. Source guards and portable schedules do not qualify kernel resources
+or genuine owners: the five explicit isolated Linux listener cases and joined
+native F qualification are still required. No profile/deployment or cloud change
+is supplied here.
