@@ -3488,6 +3488,26 @@ fn outer_actual_call_target(source: &str, owner: &str, method: &str, function: &
     calls.targets.pop().expect("one actual call")
 }
 
+#[test]
+fn actual_call_mutation_lookup_refuses_absent_duplicate_and_qualified_lookalike_targets() {
+    const TARGET: &str = "super::super::protocol::backup_handoff::controller_process_commitment_data";
+    const CALL: &str = "super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key, &identity.controller,)";
+    // Parsed syntax only: this fixture constructs no process, role or owner.
+    let fixture = |body: &str| format!("impl AdmittedScheduledBackupRequest {{ fn probe() {{ {body} }} }}");
+    let valid = fixture(&format!("{CALL};"));
+    let actual = outer_actual_call_target(&valid, "AdmittedScheduledBackupRequest", "probe", TARGET);
+    assert_eq!(fragment(&actual), fragment(CALL));
+    for source in [
+        fixture(""),
+        fixture(&format!("{CALL}; {CALL};")),
+        fixture("other::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key, &identity.controller);"),
+    ] {
+        assert!(std::panic::catch_unwind(|| outer_actual_call_target(
+            &source, "AdmittedScheduledBackupRequest", "probe", TARGET,
+        )).is_err());
+    }
+}
+
 fn outer_replace_tokens(
     source: proc_macro2::TokenStream,
     from: &proc_macro2::TokenStream,
