@@ -244,30 +244,6 @@ fn require_root(stamp: &fs::Statx) -> Result<()> {
     Ok(())
 }
 
-const _: () = {
-    macro_rules! assert_not_impl {
-        ($bound:path) => {{
-            trait Ambiguous<T> {
-                fn check() {}
-            }
-            impl<T: ?Sized> Ambiguous<()> for T {}
-            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
-            let _ = <IssuerCourierListener as Ambiguous<_>>::check;
-        }};
-    }
-    assert_not_impl!(Clone);
-    assert_not_impl!(Copy);
-    assert_not_impl!(Default);
-    assert_not_impl!(Send);
-    assert_not_impl!(Sync);
-    assert_not_impl!(std::fmt::Debug);
-    assert_not_impl!(serde::Serialize);
-    assert_not_impl!(serde::Deserialize<'static>);
-    assert_not_impl!(std::ops::Deref);
-    assert_not_impl!(rustix::fd::AsFd);
-    assert_not_impl!(std::os::fd::AsRawFd);
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;

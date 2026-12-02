@@ -77,6 +77,27 @@ const _: () = {
     assert_not_impl!(Sync);
     assert_not_impl!(serde::Serialize);
     assert_not_impl!(serde::Deserialize<'static>);
+    // Same owning-source family; the original policy assertions above remain
+    // intact. The raw courier resource cannot escape through sharing/getters.
+    macro_rules! assert_courier_not_impl {
+        ($bound:path) => {{
+            trait Ambiguous<T> { fn check() {} }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <IssuerCourierListener as Ambiguous<_>>::check;
+        }};
+    }
+    assert_courier_not_impl!(Clone);
+    assert_courier_not_impl!(Copy);
+    assert_courier_not_impl!(Default);
+    assert_courier_not_impl!(Send);
+    assert_courier_not_impl!(Sync);
+    assert_courier_not_impl!(std::fmt::Debug);
+    assert_courier_not_impl!(serde::Serialize);
+    assert_courier_not_impl!(serde::Deserialize<'static>);
+    assert_courier_not_impl!(std::ops::Deref);
+    assert_courier_not_impl!(rustix::fd::AsFd);
+    assert_courier_not_impl!(std::os::fd::AsRawFd);
 };
 
 fn open_policy_file(path: &'static str, acquisition: &mut NativeAcquisition) -> Result<File> {
@@ -506,12 +527,12 @@ impl IssuerOwner {
                 && parent.data() == grant_parent.data(),
             "native_enrollment_birth_binding"
         );
-        current.check(&mut acquisition)?;
-        parent.check_identity(&mut acquisition, &HashCosts::disabled())?;
-        grant_parent.check_identity(&mut acquisition, &HashCosts::disabled())?;
         if let Some(listener) = &mut courier {
             listener.check(&mut acquisition)?;
         }
+        current.check(&mut acquisition)?;
+        parent.check_identity(&mut acquisition, &HashCosts::disabled())?;
+        grant_parent.check_identity(&mut acquisition, &HashCosts::disabled())?;
         Ok(Self {
             policy,
             key,
