@@ -1211,6 +1211,8 @@ impl Operations {
             "maintenance-operation-claim" => self.maintenance()?.claim_operation(),
             "maintenance-online-prepared" => self.maintenance()?.online_prepared(),
             "maintenance-rehearsal-copy" => self.maintenance()?.prepare_rehearsal(),
+            "maintenance-checkpoint-discard" => self.maintenance()?.checkpoint_discard(),
+            "maintenance-checkpoint-wait" => self.maintenance()?.checkpoint_wait(),
             "maintenance-stop" => self.maintenance()?.stop(),
             "maintenance-measure" => self.maintenance()?.measure(),
             "maintenance-pod" => self.maintenance()?.start_pod(),

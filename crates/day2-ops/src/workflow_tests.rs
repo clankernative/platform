@@ -2607,6 +2607,8 @@ fn maintain_activate_retakes_unadmitted_checkpoints_and_restarts_after_a_stop() 
     let mut expected: Vec<&str> = Vec::new();
     expected.extend(preparation);
     expected.extend(checkpoint);
+    // The recipe discards the declined online copy and waits before its retake.
+    expected.extend(["checkpoint-discard", "checkpoint-wait"]);
     expected.extend(checkpoint);
     expected.extend(["online-prepared", "stop", "verify-preparation"]);
     expected.extend(checkpoint);

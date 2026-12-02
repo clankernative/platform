@@ -909,3 +909,90 @@ fn a_migration_leaves_blocked_work_to_an_operator() -> Result<()> {
     );
     Ok(())
 }
+
+/// What a maintenance session counts in `world`'s store when a migration
+/// refuses it, decided from the instance the migration loads and the
+/// operations `operations` names, as the session reads them from artifacts.
+fn undrained(world: &World, operations: &[day2::artifact::Operation]) -> Result<u64> {
+    let instance = day2::artifact::Instance::load(world.runtime.instance_path())?;
+    let abandons =
+        recovery::MigrationAbandons::for_instance(&instance, world.runtime.app(), operations)?;
+    day2::migration::undrained_invocations(
+        &rusqlite::Connection::open(world.runtime.db())?,
+        &abandons,
+    )
+}
+
+/// The count is runnable work exactly when the migration refuses the store.
+fn agrees(world: &World, activated: &[day2::artifact::Operation]) -> Result<u64> {
+    let count = undrained(world, activated)?;
+    let migrated = migrate(world);
+    match &migrated {
+        Err(error) if format!("{error:#}").contains("migration_requires_drained_invocations") => {
+            assert!(count > 0, "refused with nothing counted")
+        }
+        Err(error) => panic!("unexpected refusal: {error:#}"),
+        Ok(_) => assert_eq!(count, 0, "migrated with {count} counted"),
+    }
+    Ok(count)
+}
+
+#[test]
+fn a_sessions_drain_count_is_exactly_the_work_a_migration_refuses_on() -> Result<()> {
+    let world = World::new()?;
+    // The store's activated artifact names what its scheduler resumes.
+    let activated = world.runtime.artifact().contract().operations.clone();
+    let instance = day2::artifact::Instance::load(world.runtime.instance_path())?;
+    assert_eq!(
+        recovery::MigrationAbandons::for_instance(&instance, world.runtime.app(), &activated)?,
+        recovery::MigrationAbandons::of(&world.runtime)?
+    );
+    // A read cut off before it ran is orphaned; a directly requested command,
+    // and a read another app asked for, still drain.
+    interrupted_read(&world, "cut-off-read")?;
+    interrupted_read(&world, "delegated-read")?;
+    world.runtime.accept(
+        "reports.submit",
+        "alice",
+        "direct-submit",
+        &serde_json::json!({"title":"x","text":"y"}),
+        100,
+    )?;
+    let db = rusqlite::Connection::open(world.runtime.db())?;
+    db.execute(
+        "UPDATE day2_invocations SET trigger='delegated' WHERE id='delegated-read'",
+        [],
+    )?;
+    assert_eq!(agrees(&world, &activated)?, 2);
+    // A target that renamed or removed `reports.submit` changes nothing: the
+    // migration judges by the store's activated artifact, which still
+    // declares it. Counting by the target's declarations would miss it.
+    let renamed: Vec<_> = activated
+        .iter()
+        .filter(|operation| operation.name != "reports.submit")
+        .cloned()
+        .collect();
+    assert_eq!(undrained(&world, &renamed)?, 1);
+    // A direct request of an operation the activated artifact does not
+    // declare, admitted by an earlier one, is never resumed: orphaned.
+    interrupted_read(&world, "retired-request")?;
+    db.execute(
+        "UPDATE day2_invocations SET operation='reports.retired' WHERE id='retired-request'",
+        [],
+    )?;
+    assert_eq!(agrees(&world, &activated)?, 2);
+    db.execute(
+        "UPDATE day2_invocations SET status='success' WHERE id='delegated-read'",
+        [],
+    )?;
+    assert_eq!(agrees(&world, &activated)?, 1);
+    assert!(
+        invocations::drain(&world.runtime, 16)?
+            .iter()
+            .all(|item| item.status == "success")
+    );
+    // Drained: the migration abandons both requests and admits the store.
+    assert_eq!(agrees(&world, &activated)?, 0);
+    assert_eq!((pending(&world)?, abandonments(&world)?), (0, 2));
+    Ok(())
+}

@@ -684,22 +684,25 @@ pub(crate) fn drain_paced(
 /// of anything else is never resumed: only the request that admitted it was
 /// running it.
 pub(crate) fn scheduled_operations(runtime: &Runtime) -> Vec<String> {
-    runtime
-        .artifact()
-        .contract()
-        .operations
+    let contract = runtime.artifact().contract();
+    scheduled_operation_names(&contract.operations, &contract.pages, runtime.rolling())
+}
+
+/// [`scheduled_operations`] of an artifact declaring `operations` and `pages`,
+/// in a store that is `rolling` or not.
+pub(crate) fn scheduled_operation_names(
+    operations: &[crate::artifact::Operation],
+    pages: &[crate::artifact::Page],
+    rolling: bool,
+) -> Vec<String> {
+    operations
         .iter()
-        .filter(|operation| {
-            operation.kind == "command" || (runtime.rolling() && operation.kind == "query")
-        })
+        .filter(|operation| operation.kind == "command" || (rolling && operation.kind == "query"))
         .map(|operation| operation.name.clone())
         .chain(
-            runtime
-                .artifact()
-                .contract()
-                .pages
+            pages
                 .iter()
-                .filter(|_| runtime.rolling())
+                .filter(|_| rolling)
                 .map(|page| format!("$page.{}", page.name)),
         )
         .collect()

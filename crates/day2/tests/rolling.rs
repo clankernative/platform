@@ -1613,6 +1613,26 @@ fn a_rolling_store_drains_every_kind_so_nothing_there_is_an_orphaned_request() -
         format!("{error:#}").contains("migration_requires_drained_invocations"),
         "{error:#}"
     );
+    // A maintenance session's count, decided from the same instance, agrees:
+    // the read is work to drain, not an orphan.
+    let instance = day2::artifact::Instance::load(world.runtime.instance_path())?;
+    let abandons = day2::recovery::MigrationAbandons::for_instance(
+        &instance,
+        world.runtime.app(),
+        &world.runtime.artifact().contract().operations,
+    )?;
+    assert_eq!(abandons, day2::recovery::MigrationAbandons::Nothing);
+    assert_eq!(
+        abandons,
+        day2::recovery::MigrationAbandons::of(&world.runtime)?
+    );
+    let count = || -> Result<u64> {
+        day2::migration::undrained_invocations(
+            &rusqlite::Connection::open(world.runtime.db())?,
+            &abandons,
+        )
+    };
+    assert_eq!(count()?, 1);
     assert_eq!(
         invocations::drain(&world.runtime, 16)?
             .iter()
@@ -1620,5 +1640,6 @@ fn a_rolling_store_drains_every_kind_so_nothing_there_is_an_orphaned_request() -
             .collect::<Vec<_>>(),
         vec!["interrupted-read"]
     );
+    assert_eq!(count()?, 0);
     Ok(())
 }

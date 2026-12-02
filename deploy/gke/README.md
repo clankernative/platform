@@ -594,24 +594,32 @@ What the session guarantees, whatever the recipe does:
   cause, records `target-admission-refused` in the journal, and restores the
   app on its image. Host checks (kernel, sandbox, security runtime evidence)
   still run only when the new pod starts.
-- `activate` stops a serving source only at a quiet moment. While it serves, a
-  rehearsal the migration refuses with `migration_requires_drained_invocations`
-  is retaken 15 seconds later, journalled `online-not-drained` with its count of
-  runnable invocations (orphaned requests, which the migration abandons, are
-  not counted). An admitted snapshot is the last before the stop only if no
-  occurrence of a schedule the instance binds falls between it and the stop,
-  allowing 15 seconds for the source's schedule tick and clock skew and 45 for
-  the stop; otherwise the session waits past the occurrence and retakes it
-  (`online-schedule-ahead`). Occurrences come from the source artifact's
-  schedule grid, so this holds for every runtime already deployed. A count
-  that does not fall over three snapshots in a row with no occurrence between
-  them, or that outlasts 10 minutes of snapshots, fails with
-  `activation_source_not_drained`, naming it, before anything stops. Work the
-  final rehearsal finds in the stopped store (`final-not-drained`; for example
-  a command requested in between, or a schedule more frequent than twice the
-  time from snapshot to stop) restores the source on its image before the
-  confirmation and the fence (`restart`), and the run prepares again in a new
-  session and journal; the third session fails with
+- `activate` stops a serving source only at a quiet moment. While it serves, the
+  session declines a rehearsal the migration refuses with
+  `migration_requires_drained_invocations`, journalled `online-not-drained`
+  with the work it held, counted by the migration's own rule
+  (`day2::recovery::MigrationAbandons`): what the migration does not abandon,
+  judged by the operations the store's activated (source) artifact resumes, and
+  in a rolling store every runnable invocation. A refusal that rule counts no
+  work in fails at once (`activation_drain_count_disagrees`). An admitted
+  snapshot is the last before the stop only if no occurrence of a schedule the
+  instance binds, nor the catch-up a source offers on becoming Ready, falls
+  between it and the stop, allowing 15 seconds for the source's schedule tick
+  and clock skew and 45 for the stop; otherwise the session declines it until
+  past that moment (`online-schedule-ahead`). `Maintain.roc` discards each
+  declined copy (`checkpoint-discarded`), waits as long as the session says
+  (15 seconds, or up to a minute past an occurrence) and retakes it.
+  Occurrences come from the source artifact's schedule grid, so this holds for
+  every runtime already deployed. A count that does not fall over three
+  intervals in a row between snapshots, none spanning an occurrence, or that
+  outlasts 10 minutes of snapshots, fails with `activation_source_not_drained`,
+  naming it, before anything stops. The grid cannot show work a source offers
+  off it: a run in flight defers its schedule's next occurrence until it
+  finishes, and a command can arrive at any time. Work the final rehearsal
+  finds in the stopped store (`final-not-drained`; that, or a schedule more
+  frequent than twice the time from snapshot to stop) restores the source on
+  its image before the confirmation and the fence (`restart`), and the run
+  prepares again in a new session and journal; the third session fails with
   `activation_source_not_drained_at_stop` instead. Each restart repeats the
   stop's downtime. See [operator recovery](../../docs/OPERATOR-RECOVERY.md#gke-activation-waits-for-work-in-flight).
 - The fence needs a verified local backup, a migration plan, the target's store
@@ -636,7 +644,20 @@ What the session guarantees, whatever the recipe does:
   the same patch (see
   [the release workflow](../../docs/RELEASE-WORKFLOW.md#image-changes)).
 - Every step is journalled to `~/day2-backups/<namespace>/<stamp>.session.json`
-  before it runs, for recovery after the operator's machine dies mid-session.
+  (or the request's `backup_dir`) before it runs, for recovery after the
+  operator's machine dies mid-session. One `activate` run writes a journal per
+  session, up to three, and prints each one's path as it opens
+  (`== activate … journal`, then `== activation attempt N of 3; journal …`) and
+  again when an attempt is cleaned up. Recover the session that owns the
+  activation checkpoint: the StatefulSet's `day2.dev/activation` annotation
+  names it as `owner`, so its journal is `<backup_dir>/<owner>.session.json`
+  (`kubectl -n NAMESPACE get statefulset NAME -o
+  jsonpath='{.metadata.annotations.day2\.dev/activation}'`). A restart ends
+  its session with the checkpoint `restored`; an earlier session's journal is
+  then refused. A restarted session removes its own checkpoint copies once the
+  source serves again, since nothing changed the store before the fence; the
+  run keeps the last session's online and final copies, two copies of the
+  store, beside the journals.
 
 #### Compatible same-node SQLite rolling releases
 
@@ -869,6 +890,20 @@ has `prevent_destroy`. Principals in `offsite_backup_readers` get
 
 Watch for failed `day2-<app>-backup` Jobs (`kubectl -n app-<app> get jobs`) and
 for the age of the newest `COMPLETE` object; a missed schedule creates no Job.
+
+A run and `maintain activate` exclude each other through the app's operation
+lease (`--operation-lock`), in both directions. A run that starts while an
+activation's helper holds the lease fails at once with
+`another_backup_or_release_owns_this_app`, retries once, and leaves a failed
+Job; an activation holds it from its operation claim until it finishes, which
+now includes up to 10 minutes of online snapshots per session while the source
+drains, and up to three sessions. Conversely, activation's first claim in each
+session waits up to 5 minutes, polling every 10 seconds while the source
+serves, for a run that holds the lease, and refuses only then, before anything
+stops. That covers a run that starts on the restored source between two
+sessions of one activation, after the first session's stop. Dispatch
+activations away from `backup_schedule` (default minute 17) to keep both
+apart.
 Each hourly prefix holds the full, uncompressed bundle (databases and
 artifact), so storage is about 24 × 30 bundles at the default settings.
 

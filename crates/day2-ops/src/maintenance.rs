@@ -6,11 +6,12 @@
 //! - the maintenance pod is removed on every exit;
 //! - activation prepares its helper and rehearses an online SQLite snapshot
 //!   while the incumbent serves, under native backup/release exclusion;
-//! - activation stops the source only at a quiet moment: it retakes that
-//!   snapshot until the source has drained its runnable work and no bound
-//!   schedule occurrence falls before the stop, and a stopped store that
-//!   still holds runnable work restores the source on its image, before the
-//!   fence, for a bounded number of new attempts (`quiet`);
+//! - activation stops the source only at a quiet moment: it declines that
+//!   snapshot, for the recipe to discard, wait out and retake, until the
+//!   source has drained its runnable work and no bound schedule occurrence
+//!   falls before the stop, and a stopped store that still holds runnable
+//!   work restores the source on its image, before the fence, for a bounded
+//!   number of new attempts (`quiet`);
 //! - after stopping, activation rechecks the original placement and scratch
 //!   bound before taking its fresh final recovery backup;
 //! - before the migration fence, any failure restores the app on its image;
@@ -2420,10 +2421,19 @@ impl Session {
         self.require_operation_helper()?;
         self.require_coordinated_backups()?;
         let app = self.request.app.clone();
-        let raw = self.exec(
-            &[DAY2, "operation-claim", "/srv/day2/.state", &app],
-            Duration::from_secs(60),
-        )?;
+        // A scheduled backup holding the lease delays activation's first
+        // claim, within a bound, while nothing has stopped (see `quiet`).
+        let mut busy_since = None;
+        let raw = loop {
+            match self.exec(
+                &[DAY2, "operation-claim", "/srv/day2/.state", &app],
+                Duration::from_secs(60),
+            ) {
+                Ok(raw) => break raw,
+                Err(error) if self.lease_wait(&format!("{error:#}"), &mut busy_since)? => {}
+                Err(error) => return Err(error),
+            }
+        };
         let claimed: Value = day2::json::decode(raw.trim().as_bytes())?;
         ensure!(
             claimed["claimed"] == true
@@ -3538,7 +3548,8 @@ impl Session {
     /// the confirmation and the fence, so the app is restored on its image.
     /// For activation it answers `admitted: false` when only runnable work,
     /// or a schedule occurrence before the stop, kept this checkpoint from
-    /// being the last (see `quiet`); the copy is discarded, never confirmed.
+    /// being the last (see `quiet`); it is never confirmed, and Maintain.roc
+    /// discards a declined online one before its retake.
     pub fn admission(&mut self) -> Result<Value> {
         ensure!(
             matches!(self.operation, Operation::Activate | Operation::Rollout)
@@ -5154,6 +5165,13 @@ impl Drop for Session {
             return;
         }
         eprintln!("== maintenance did not finish; cleaning up");
+        if self.operation == Operation::Activate {
+            eprintln!(
+                "   activation attempt {} journal: {}",
+                self.attempt,
+                self.journal.display()
+            );
+        }
         let fenced = self.state.fenced;
         let outcome = self.close();
         self.state.finished = true;

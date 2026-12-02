@@ -208,6 +208,20 @@ struct FakeCluster {
     /// repeats. With it, each backup is a real SQLite store holding that
     /// work, taking `BACKUP_MS`, and the rehearsal's migration refuses it.
     snapshots: Option<Rc<RefCell<VecDeque<u64>>>>,
+    /// The operation and trigger of each pending invocation a scripted
+    /// backup holds.
+    pending_kind: (&'static str, &'static str),
+    /// The commands of the artifact the scripted store activated: the
+    /// source's, which the migration resumes rather than abandons.
+    source_commands: Vec<&'static str>,
+    /// The migration refuses for runnable work whatever the store holds.
+    always_undrained: bool,
+    /// When the incumbent became Ready.
+    ready_at: Option<&'static str>,
+    /// Operation claims a scheduled backup's lease refuses first.
+    busy_claims: usize,
+    /// Each scripted backup also holds a direct read still in flight.
+    in_flight_read: bool,
 }
 
 /// A store whose credential unit predates the target's schema.
@@ -275,7 +289,10 @@ impl FakeCluster {
                 "replicaset-uid"} else {"controller-uid"},"controller":true}]},
             "spec":{"nodeName":"node-a","containers":[{"name":"day2","image":self.running_image}],
                 "volumes":[{"name":"state","persistentVolumeClaim":{"claimName":self.rollout_claim}}]},
-            "status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}))
+            "status":{"phase":"Running","conditions":[match self.ready_at {
+                Some(at) => json!({"type":"Ready","status":"True","lastTransitionTime":at}),
+                None => json!({"type":"Ready","status":"True"}),
+            }]}}))
     }
 
     fn template_annotations(&self) -> Value {
@@ -389,13 +406,22 @@ impl FakeCluster {
                     store.execute_batch(
                         "CREATE TABLE day2_invocations(id TEXT PRIMARY KEY, operation TEXT NOT NULL,
                            status TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT 'request');
-                         INSERT INTO day2_invocations VALUES('done','check_meeting','success','schedule');
-                         INSERT INTO day2_invocations VALUES('read','calendar','pending','request');",
+                         INSERT INTO day2_invocations VALUES('done','check_meeting','success','schedule');",
                     )?;
+                    if self.in_flight_read {
+                        store.execute(
+                            "INSERT INTO day2_invocations VALUES('read','calendar','pending','request')",
+                            [],
+                        )?;
+                    }
                     for index in 0..pending {
                         store.execute(
-                            "INSERT INTO day2_invocations VALUES(?1,'check_meeting','pending','command_request')",
-                            [format!("work-{index}")],
+                            "INSERT INTO day2_invocations VALUES(?1,?2,'pending',?3)",
+                            [
+                                format!("work-{index}"),
+                                self.pending_kind.0.into(),
+                                self.pending_kind.1.into(),
+                            ],
                         )?;
                     }
                     self.clock.set(self.clock.get() + BACKUP_MS);
@@ -672,21 +698,39 @@ impl Cluster for FakeCluster {
                     abandoned.is_empty() || self.denied_operator.as_deref() != Some(*operator),
                     "Error: recovery_operator_required"
                 );
-                // Like `day2 migration-apply`: runnable work refuses the store.
+                // Like `day2 migration-apply`: it abandons the direct requests the
+                // activated (source) artifact's scheduler never resumes, unless
+                // the instance it loads binds a rolling runtime; any other
+                // runnable work refuses the store.
                 if self.snapshots.is_some() && *instance == ADMISSION_INSTANCE {
+                    let loaded: Value = serde_json::from_slice(&fs::read(self.pod_path(instance))?)?;
+                    let rolling = loaded["apps"]["example_app"]["runtime"]["kind"] == "linux_sqlite_rwo_v1";
                     let store = rusqlite::Connection::open(
                         self.pod_path(&format!("{ADMISSION}/.state/example_app.sqlite")),
                     )?;
-                    let pending: i64 = store.query_row(
-                        "SELECT count(*) FROM day2_invocations WHERE status='pending' AND trigger<>'request'",
-                        [],
-                        |row| row.get(0),
+                    let mut statement = store.prepare(
+                        "SELECT operation,trigger FROM day2_invocations WHERE status='pending'",
                     )?;
-                    ensure!(pending == 0, "Error: migration_requires_drained_invocations");
+                    let rows = statement
+                        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    let runnable = rows.iter().filter(|(operation, trigger)| {
+                        rolling || trigger != "request" || self.source_commands.contains(&operation.as_str())
+                    }).count();
+                    ensure!(
+                        runnable == 0 && !self.always_undrained,
+                        "Error: migration_requires_drained_invocations"
+                    );
                 }
                 serde_json::to_string(&json!({"applied": true, "abandoned": abandoned}))?
             }
-            ["exec", _, "--", DAY2, "operation-claim", ..] => r#"{"claimed":true}"#.into(),
+            ["exec", _, "--", DAY2, "operation-claim", ..] => {
+                if self.busy_claims > 0 {
+                    self.busy_claims -= 1;
+                    bail!("Error: another_backup_or_release_owns_this_app");
+                }
+                r#"{"claimed":true}"#.into()
+            }
             ["exec", _, "--", DAY2, "recovery-abandon", CURRENT, "example_app", operator, requests] => {
                 ensure!(self.denied_operator.as_deref() != Some(*operator), "Error: recovery_operator_required");
                 let requests: Vec<day2::recovery::Request> = serde_json::from_str(requests)?;
@@ -766,7 +810,15 @@ impl Harness {
     }
 
     fn instance(artifact: &str) -> String {
-        json!({"apps": {"example_app": {"artifact": format!("artifacts/{artifact}")}}}).to_string()
+        Self::instance_binding(json!({"artifact": format!("artifacts/{artifact}")})).to_string()
+    }
+
+    /// An instance, as day2 reads it, binding `example_app` as `binding` says.
+    fn instance_binding(mut binding: Value) -> Value {
+        binding["readers"] = json!([]);
+        binding["writers"] = json!([]);
+        json!({"installation": "exampleco", "environment": "production",
+            "apps": {"example_app": binding}})
     }
 
     fn request(&self, operation: Operation) -> PathBuf {
@@ -863,6 +915,12 @@ impl Harness {
             lose_activation_reply: false,
             clock: self.clock.clone(),
             snapshots: None,
+            pending_kind: ("check_meeting", "command_request"),
+            source_commands: Vec::new(),
+            always_undrained: false,
+            ready_at: None,
+            busy_claims: 0,
+            in_flight_read: true,
         };
         configure(&mut cluster);
         fs::create_dir_all(cluster.pod_path(STATE)).unwrap();
@@ -3952,6 +4010,8 @@ fn online_until_admitted(session: &mut Session) -> Result<usize> {
             session.online_prepared()?;
             return Ok(snapshots);
         }
+        session.checkpoint_discard()?;
+        session.checkpoint_wait()?;
     }
 }
 
@@ -4101,12 +4161,12 @@ fn a_backlog_fails_within_its_bound_naming_the_count_and_never_stops_the_source(
         (
             vec![992],
             4,
-            "the count did not fall in 3 snapshots in a row",
+            "the count did not fall over the last 3 intervals between snapshots",
         ),
         (
             vec![992, 990, 991, 991, 991],
             5,
-            "did not fall in 3 snapshots",
+            "none of which spanned a schedule occurrence",
         ),
         (slow, 16, "they did not drain within 600 s"),
     ] {
@@ -4172,8 +4232,8 @@ fn a_schedule_occurrence_before_the_stop_is_waited_out_while_the_source_serves()
         Operation::Activate,
         |cluster| {
             scripted(&snapshots)(cluster);
-            cluster.instance = json!({"apps":{"example_app":{"artifact":format!("artifacts/{running}"),
-                "schedules":{"sweep_meetings":{"actor":"svc"},"paused":{"actor":"svc","disabled":true}}}}})
+            cluster.instance = Harness::instance_binding(json!({"artifact":format!("artifacts/{running}"),
+                "schedules":{"sweep_meetings":{"actor":"svc"},"paused":{"actor":"svc","disabled":true}}}))
             .to_string();
         },
         true,
@@ -4247,6 +4307,16 @@ fn work_that_reaches_the_stopped_store_restores_the_source_and_prepares_again() 
         serde_json::from_str(&harness.annotations.borrow()[activation::ANNOTATION])?;
     assert_eq!(intent.phase, ActivationPhase::Restored);
     assert_eq!(*harness.asked.borrow(), 0);
+    // Superseded once the source serves again, its copies are removed;
+    // only the journal stays.
+    let left: Vec<_> = fs::read_dir(harness.directory.path().join("backups"))?
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        left.len() == 1 && left[0].ends_with(".session.json"),
+        "{left:?}"
+    );
     harness.helper_volume_lost()?;
     // The second attempt waits for the source to finish that work.
     *snapshots.borrow_mut() = VecDeque::from([2, 0]);
@@ -4387,5 +4457,185 @@ fn the_stop_window_reads_each_schedule_grid_exactly() -> Result<()> {
     );
     assert_eq!(occurrence(&[daily], 1, 86_399_999), None);
     assert_eq!(occurrence(&[], -1, 86_400_000), None);
+    Ok(())
+}
+
+#[test]
+fn work_a_renamed_command_left_is_counted_by_the_source_artifact_that_resumes_it() -> Result<()> {
+    // The target renames the source's command; the store still activates
+    // the source, whose scheduler resumes the pending direct requests.
+    let mut harness = Harness::new();
+    let declaring = |worker: &[u8], command: &str| {
+        image_declaring(
+            worker,
+            None,
+            json!({"operations":[{"name":command,"kind":"command","input_type":"{}"},
+                {"name":"calendar","kind":"query","input_type":"{}"}]}),
+        )
+    };
+    harness.running = declaring(b"old worker", "share_artifact");
+    harness.target = declaring(b"new worker", "share_file");
+    let mut session = harness.open(
+        Operation::Activate,
+        |cluster| {
+            scripted(&script(&[3, 0]))(cluster);
+            cluster.pending_kind = ("share_artifact", "request");
+            cluster.source_commands = vec!["share_artifact"];
+        },
+        true,
+    )?;
+    prepare_activation(&mut session)?;
+    assert_eq!(online_until_admitted(&mut session)?, 2);
+    // The in-flight direct read is a query: orphaned, never counted.
+    assert_eq!(
+        harness.journal_details("online-not-drained")[0]["pending"],
+        3
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rolling_store_counts_every_runnable_invocation_its_migration_drains() -> Result<()> {
+    let harness = Harness::new();
+    let path = harness.request(Operation::Activate);
+    let mut request: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    request["workload_kind"] = json!("deployment");
+    fs::write(&path, serde_json::to_vec(&request)?)?;
+    let running = harness.running.artifact_id.clone();
+    let mut session = Session::open(
+        "activate",
+        &path,
+        harness.tools(
+            |cluster| {
+                scripted(&script(&[2, 0]))(cluster);
+                cluster.pending_kind = ("calendar", "request");
+                cluster.in_flight_read = false;
+                cluster.instance = Harness::instance_binding(json!({
+                    "artifact": format!("artifacts/{running}"),
+                    "runtime": {"kind":"linux_sqlite_rwo_v1","resources":{"memory_mib":512,
+                        "cpu_millis":1000,"process_limit":128,"http_concurrency":16,"shutdown_seconds":30}}}))
+                .to_string();
+            },
+            true,
+        ),
+    )?;
+    prepare_activation(&mut session)?;
+    assert_eq!(online_until_admitted(&mut session)?, 2);
+    // A rolling store drains direct reads too: nothing there is orphaned.
+    assert_eq!(
+        harness.journal_details("online-not-drained")[0]["pending"],
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn a_refusal_the_migrations_rule_cannot_count_fails_at_once_before_any_stop() -> Result<()> {
+    let harness = Harness::new();
+    let mut session = harness.open(
+        Operation::Activate,
+        |cluster| {
+            scripted(&script(&[0]))(cluster);
+            cluster.always_undrained = true;
+        },
+        true,
+    )?;
+    prepare_activation(&mut session)?;
+    let error = format!("{:#}", online_until_admitted(&mut session).unwrap_err());
+    assert!(
+        error.starts_with("activation_drain_count_disagrees:") && error.contains(".session.json"),
+        "{error}"
+    );
+    drop(session);
+    assert!(!harness.stopped());
+    assert_eq!(harness.clock.get(), TICK_MS + BACKUP_MS);
+    assert!(harness.journal_details("online-not-drained").is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_declined_checkpoint_is_discarded_then_waited_out_before_its_retake() -> Result<()> {
+    let harness = Harness::new();
+    let mut session = harness.open(Operation::Activate, scripted(&script(&[4, 0])), true)?;
+    prepare_activation(&mut session)?;
+    session.claim_operation()?;
+    assert!(!checkpoint(&mut session)?);
+    ensure!(
+        session.checkpoint_wait().is_err()
+            && session.online_prepared().is_err()
+            && session.stop().is_err(),
+        "a declined checkpoint is discarded first, and never kept"
+    );
+    session.checkpoint_discard()?;
+    ensure!(session.checkpoint_discard().is_err(), "discarded once");
+    let early = format!("{:#}", session.workflow("backup").unwrap_err());
+    assert!(
+        early.contains("online_checkpoint_retake_out_of_order"),
+        "{early}"
+    );
+    let before = harness.clock.get();
+    session.checkpoint_wait()?;
+    assert_eq!(harness.clock.get() - before, 15_000);
+    ensure!(session.checkpoint_wait().is_err(), "waited once");
+    assert!(checkpoint(&mut session)?);
+    session.online_prepared()?;
+    assert_eq!(harness.journal_details("checkpoint-discarded").len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_source_that_just_became_ready_is_waited_out_like_an_occurrence() -> Result<()> {
+    // The source became Ready 5 s before the snapshot: the catch-up it
+    // offers for occurrences missed while stopped may not be in it yet.
+    let harness = Harness::new();
+    harness.clock.set(TICK_MS + 100_000);
+    let mut session = harness.open(
+        Operation::Activate,
+        |cluster| {
+            scripted(&script(&[0]))(cluster);
+            cluster.ready_at = Some("2026-12-01T23:01:35Z");
+        },
+        true,
+    )?;
+    prepare_activation(&mut session)?;
+    assert_eq!(online_until_admitted(&mut session)?, 2);
+    let ahead = harness.journal_details("online-schedule-ahead");
+    assert_eq!(ahead.len(), 1, "{ahead:?}");
+    assert_eq!(ahead[0]["schedule"], "source start");
+    assert_eq!(ahead[0]["occurrence"], "20261201T230135Z");
+    Ok(())
+}
+
+#[test]
+fn a_scheduled_backup_holding_the_lease_delays_activation_within_a_bound() -> Result<()> {
+    for (busy, claimed) in [(3, true), (1_000, false)] {
+        let harness = Harness::new();
+        let mut session = harness.open(
+            Operation::Activate,
+            |cluster| {
+                scripted(&script(&[0]))(cluster);
+                cluster.busy_claims = busy;
+            },
+            true,
+        )?;
+        prepare_activation(&mut session)?;
+        let result = session.claim_operation();
+        assert_eq!(result.is_ok(), claimed, "{result:?}");
+        let waited = harness.clock.get() - TICK_MS;
+        if claimed {
+            assert_eq!(waited, 30_000);
+            online_until_admitted(&mut session)?;
+        } else {
+            assert!(
+                format!("{:#}", result.unwrap_err())
+                    .contains("another_backup_or_release_owns_this_app")
+                    && (290_000..=300_000).contains(&waited),
+                "{waited}"
+            );
+        }
+        assert_eq!(harness.journal_details("operation-lease-busy").len(), 1);
+        drop(session);
+        assert!(!harness.stopped());
+    }
     Ok(())
 }

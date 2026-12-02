@@ -438,13 +438,16 @@ fn runnable_pending(connection: &Connection) -> Result<i64> {
     Ok(connection.query_row(&query, [], |row| row.get(0))?)
 }
 
-/// The runnable work in a snapshot of an exclusive (non-rolling) store that a
-/// migration requires drained, counted read-only before it abandons anything:
-/// every runnable pending invocation except a direct request of an operation
-/// that is not one of the artifact's `commands`, which the migration abandons
-/// as an orphaned request instead ([`crate::recovery`]). A maintenance session
-/// names this count when a migration refuses its rehearsal copy.
-pub fn undrained_invocations(connection: &Connection, commands: &[String]) -> Result<u64> {
+/// The runnable work in a snapshot of a store that a migration requires
+/// drained, counted read-only before it abandons anything: every runnable
+/// pending invocation except those `abandons` names, exactly as
+/// [`apply`]'s drain check sees the store after its own abandonment. A
+/// maintenance session names this count when a migration refuses its
+/// rehearsal copy.
+pub fn undrained_invocations(
+    connection: &Connection,
+    abandons: &crate::recovery::MigrationAbandons,
+) -> Result<u64> {
     let blocks: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='day2_authority_blocks')",
         [],
@@ -463,7 +466,8 @@ pub fn undrained_invocations(connection: &Connection, commands: &[String]) -> Re
     while let Some(row) = rows.next()? {
         let operation: String = row.get(0)?;
         let trigger: String = row.get(1)?;
-        if trigger != crate::audit::Trigger::Request.as_str() || commands.contains(&operation) {
+        // A runnable invocation is pending and unblocked.
+        if !abandons.abandons("pending", &trigger, &operation, false) {
             undrained += 1;
         }
     }
@@ -598,7 +602,8 @@ mod tests {
     }
 
     #[test]
-    fn undrained_work_excludes_finished_blocked_and_orphanable_requests() -> Result<()> {
+    fn undrained_work_excludes_finished_blocked_and_abandoned_requests() -> Result<()> {
+        use crate::recovery::MigrationAbandons;
         let connection = Connection::open_in_memory()?;
         connection.execute_batch(
             "CREATE TABLE day2_invocations(id TEXT PRIMARY KEY, operation TEXT NOT NULL,
@@ -610,17 +615,28 @@ mod tests {
                ('asked','share','pending','request'),
                ('read','page','pending','request');",
         )?;
-        let commands = ["share".to_owned(), "sweep".to_owned(), "check".to_owned()];
+        let ordinary = MigrationAbandons::OrphanedRequests {
+            scheduled: vec!["share".into(), "sweep".into(), "check".into()],
+        };
         // A direct read is orphaned once its request ends; a direct command drains.
-        assert_eq!(undrained_invocations(&connection, &commands)?, 3);
+        assert_eq!(undrained_invocations(&connection, &ordinary)?, 3);
+        // A rolling store abandons nothing, so every runnable invocation drains.
+        assert_eq!(
+            undrained_invocations(&connection, &MigrationAbandons::Nothing)?,
+            4
+        );
         assert_eq!(runnable_pending(&connection)?, 4);
         connection.execute_batch(
             "CREATE TABLE day2_authority_blocks(invocation TEXT PRIMARY KEY);
              INSERT INTO day2_authority_blocks VALUES('child');",
         )?;
         // Blocked work waits for an operator; draining never finishes it.
-        assert_eq!(undrained_invocations(&connection, &commands)?, 2);
-        assert_eq!(undrained_invocations(&connection, &[])?, 1);
+        assert_eq!(undrained_invocations(&connection, &ordinary)?, 2);
+        // A command the activated artifact no longer declares is not resumed.
+        let renamed = MigrationAbandons::OrphanedRequests {
+            scheduled: vec!["sweep".into()],
+        };
+        assert_eq!(undrained_invocations(&connection, &renamed)?, 1);
         Ok(())
     }
 

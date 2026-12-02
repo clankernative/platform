@@ -70,10 +70,10 @@ Maintain :: [].{
 	}
 
 	# Activation prepares while the source serves and stops it only at a quiet
-	# moment: the session does not admit, and discards, the checkpoint while
-	# the online snapshot still holds runnable work or a schedule occurrence
-	# would fall before the stop, pausing before each retake and failing a
-	# backlog it can name. Work that still reaches the stopped store
+	# moment: the session declines the checkpoint while the online snapshot
+	# still holds runnable work or a schedule occurrence would fall before the
+	# stop, and fails a backlog it can name; the recipe discards each declined
+	# copy, waits and retakes it. Work that still reaches the stopped store
 	# restores the source on its image, before the confirmation and the fence,
 	# and activation prepares again in a new session; the session bounds both.
 	activate! : Str, (Str => Try(Str, Str)) => Try(Str, Str)
@@ -94,6 +94,12 @@ Maintain :: [].{
 				var $drained = Bool.False
 				while !$drained {
 					$drained = checkpoint!(host!)?
+					if !$drained {
+						# Discard the declined copy, then wait as long as the session
+						# says: for running work to drain, or past a schedule occurrence.
+						_ = Capability.call!("maintenance-checkpoint-discard", "{}", host!)?
+						_ = Capability.call!("maintenance-checkpoint-wait", "{}", host!)?
+					}
 				}
 				_ = Capability.call!("maintenance-online-prepared", "{}", host!)?
 			}
