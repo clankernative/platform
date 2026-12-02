@@ -298,6 +298,33 @@ impl PendingPageBorrow<'_> {
 }
 
 impl PendingArchiveTransferState {
+    pub(in crate::security_epoch) fn receive_issuer_challenge_fixed(
+        &mut self,
+        requester: &mut crate::security_epoch::native_enrollment::ScheduledBackupRequesterLoan<'_>,
+        stage: &mut crate::security_epoch::native_enrollment::EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let requested = catch_unwind(AssertUnwindSafe(|| {
+            ensure!(
+                !self.refused && self.page_sending_attempted && self.capture_posts_complete,
+                "backup_source_challenge_before_page"
+            );
+            requester.receive_issuer_challenge_fixed(
+                stage,
+                self.pending.as_ref().ok_or_else(|| anyhow::anyhow!("backup_pending_missing"))?,
+                self.envelope.ok_or_else(|| anyhow::anyhow!("backup_pending_envelope_missing"))?,
+            )
+        }));
+        if !matches!(&requested, Ok(Ok(()))) {
+            self.refuse_data();
+            requester.refuse();
+            stage.refuse_serving();
+        }
+        match requested {
+            Err(panic) => resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     /// The actual fixed transfer selects its SAME retained requester. This is
     /// untrusted ACK custody only and cannot return successful completion.
     pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
@@ -618,6 +645,9 @@ impl CapturedNativeBackupArchive<'_, '_, '_, '_, '_, '_, '_> {
             self.transfer.capture_posts_complete = true;
             let source = &mut *self.source;
             source.loan.send_page_fixed(self.transfer)?;
+            self.check_source()?;
+            let source = &mut *self.source;
+            source.loan.receive_issuer_challenge_fixed(self.transfer)?;
             self.check_source()?;
             self.transfer.prepare_publication_fixed()?;
             self.check_source()?;
