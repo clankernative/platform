@@ -2662,6 +2662,11 @@ fn courier_ready_rejects_nested_alias_missing_unknown_and_duplicate_maps() -> Re
 fn courier_ready_field_types_and_canonical_spellings_are_closed() -> Result<()> {
     let (_, signed, _) = courier_ready_fixture()?;
     let value = serde_json::to_value(&signed)?;
+    for wrong in [json!("another_ready_kind"), json!(1), json!(null)] {
+        let mut changed = value.clone();
+        changed["kind"] = wrong;
+        assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err());
+    }
     for path in [
         "/data/issuer/code",
         "/data/job/code",
