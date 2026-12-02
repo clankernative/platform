@@ -909,40 +909,27 @@ mod requester_loan_source_tests {
 
     #[test]
     fn forwarding_call_layout_never_erases_tuple_arguments_operands_or_order() {
-        let expected: syn::Block = syn::parse_quote!({
-            self.f((a,), b);
-        });
-        let layout: syn::Block = syn::parse_quote!({
-            self.f((a,), b);
-        });
-        assert_eq!(
-            forwarding_body_tokens(&expected),
-            forwarding_body_tokens(&layout)
-        );
-        for changed in [
-            syn::parse_quote!({
-                self.f((a), b);
-            }),
-            syn::parse_quote!({
-                self.f(b, (a,));
-            }),
-            syn::parse_quote!({
-                self.g((a,), b);
-            }),
-            syn::parse_quote!({
-                self.f((a,), b, c);
-            }),
-            syn::parse_quote!({
-                #[cfg(target_os = "linux")]
-                {
-                    self.f((a,), b);
-                }
-            }),
+        // Strings keep the intentionally different syntax intact under the
+        // native source formatter. Both call AST branches must do real work.
+        for (plain, trailing) in [
+            ("{self.f((a,),b);}", "{self.f((a,),b,);}"),
+            ("{f((a,),b);}", "{f((a,),b,);}"),
         ] {
-            assert_ne!(
-                forwarding_body_tokens(&expected),
-                forwarding_body_tokens(&changed)
-            );
+            let plain: syn::Block = syn::parse_str(plain).unwrap();
+            let trailing: syn::Block = syn::parse_str(trailing).unwrap();
+            assert_ne!(plain.to_token_stream().to_string(), trailing.to_token_stream().to_string());
+            assert_eq!(forwarding_body_tokens(&plain), forwarding_body_tokens(&trailing));
+        }
+        let expected: syn::Block = syn::parse_str("{self.f((a,),b);}").unwrap();
+        for changed in [
+            "{self.f((a),b);}",
+            "{self.f(b,(a,));}",
+            "{self.g((a,),b);}",
+            "{self.f((a,),b,c);}",
+            "{#[cfg(target_os=\"linux\")] {self.f((a,),b);}}",
+        ] {
+            let changed: syn::Block = syn::parse_str(changed).unwrap();
+            assert_ne!(forwarding_body_tokens(&expected), forwarding_body_tokens(&changed));
         }
     }
 
