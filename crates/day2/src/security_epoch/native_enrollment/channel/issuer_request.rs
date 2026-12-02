@@ -6,12 +6,14 @@ use super::super::issuer_ingress::{LoopControl, Purpose, finish_request};
 use super::super::{
     birth::IssuerOwner,
     issuer_costs::{Costs, Operation, Outcome, Recorder, Subject},
-    process::{backup_anchor::PendingJobSender, pidfs_data},
     protocol::{PidfsComparisonData, backup_handoff},
     service::{self, IssuerConnectionAttempt, IssuerState},
 };
 use super::{Channel, configure, wait};
-use crate::security_epoch::native_clock::NativeAcquisition;
+use crate::security_epoch::{
+    native_clock::NativeAcquisition,
+    native_enrollment::process::{backup_anchor::PendingJobSender, pidfs_data},
+};
 use anyhow::{Context, Result, ensure};
 use rustix::event::{PollFd, PollFlags};
 use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags, StatxFlags};
