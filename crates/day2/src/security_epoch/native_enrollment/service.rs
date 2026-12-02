@@ -5,7 +5,7 @@ use crate::security_epoch::native_enrollment::{
     birth::{self, IssuerOwner},
     channel::Channel,
     policy::{EnrollmentPolicy, decode_key},
-    process::{MessageProcess, SelfSnapshot, backup_anchor::ForwardedJobAnchors},
+    process::{MessageProcess, SelfSnapshot, backup_anchor::ForwardedJobAnchors, pidfs_data},
     protocol::{self, Packet, ProcessData, SignedStage, StageData},
     runtime::{self, RuntimeBinding},
 };
@@ -672,7 +672,7 @@ impl IssuerConnectionAttempt {
                 rustix::process::getpid(),
                 rustix::process::PidfdFlags::empty(),
             )?));
-            self.courier_self_data = Some(super::process::pidfs_data(
+            self.courier_self_data = Some(pidfs_data(
                 self.courier_self_root
                     .as_ref()
                     .expect("installed actual issuer self root")
@@ -736,7 +736,7 @@ impl IssuerConnectionAttempt {
                 .courier_self_root
                 .as_ref()
                 .context("native_issuer_courier_self_root_missing")?;
-            let actual = super::process::pidfs_data(root.as_fd(), original)?;
+            let actual = pidfs_data(root.as_fd(), original)?;
             let expected = self
                 .courier_self_data
                 .as_ref()
@@ -809,7 +809,7 @@ impl IssuerConnectionAttempt {
                     .context("native_issuer_courier_self_baseline_missing")?
                     .clone(),
                 issuer: current.data.clone(),
-                courier_root: super::process::pidfs_data(received.process.as_fd(), original)?,
+                courier_root: pidfs_data(received.process.as_fd(), original)?,
                 courier: peer.clone(),
             });
             Ok(())
@@ -829,7 +829,7 @@ impl IssuerConnectionAttempt {
             connector.check_identity(original, &super::issuer_costs::HashCosts::disabled())
         }));
         let packet = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::process::pidfs_data(received.process.as_fd(), original).map(|_| ())
+            pidfs_data(received.process.as_fd(), original).map(|_| ())
         }));
         let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             original.remaining().map(|_| ())
@@ -2740,6 +2740,11 @@ mod courier_clock_data_tests {
             for cuts in 0..128u32 {
                 let issuer = data();
                 let mut job = data();
+                // Actor-local PID/code/birth differ legitimately; real native
+                // checks bind each projection before this DATA-only relation.
+                job.process = 23;
+                job.start_ticks = 97;
+                job.code = day2_capabilities::Digest::new(b"different checked Job DATA");
                 let names = ["time", "time_for_children", "user", "pid", "mnt", "cgroup"];
                 for (i, name) in names.into_iter().enumerate() {
                     if cuts & (1 << i) != 0 {
