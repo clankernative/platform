@@ -1071,7 +1071,10 @@ mod requester_loan_source_tests {
         }
         let controller_response: syn::Block = syn::parse_quote!({
             #[cfg(target_os = "linux")]
-            { self.requester.send_controller_response_fixed(stage, self.original) }
+            {
+                self.requester
+                    .send_controller_response_fixed(stage, self.original)
+            }
             #[cfg(not(target_os = "linux"))]
             {
                 self.refuse();
@@ -1081,7 +1084,9 @@ mod requester_loan_source_tests {
         });
         let issuer_actor: syn::Block = syn::parse_quote!({
             #[cfg(target_os = "linux")]
-            { self.requester.check_issuer_challenge_actor(self.original) }
+            {
+                self.requester.check_issuer_challenge_actor(self.original)
+            }
             #[cfg(not(target_os = "linux"))]
             {
                 self.refuse();
@@ -1095,7 +1100,11 @@ mod requester_loan_source_tests {
             #[cfg(target_os = "linux")]
             {
                 self.requester.prepare_controller_source_data(
-                    stage, self.original, pending, wire, envelope,
+                    stage,
+                    self.original,
+                    pending,
+                    wire,
+                    envelope,
                 )
             }
             #[cfg(not(target_os = "linux"))]
@@ -1108,7 +1117,14 @@ mod requester_loan_source_tests {
         });
         let retain_source: syn::Block = syn::parse_quote!({
             #[cfg(target_os = "linux")]
-            { self.requester.retain_controller_source_data(stage, self.original, signed, pending_wire) }
+            {
+                self.requester.retain_controller_source_data(
+                    stage,
+                    self.original,
+                    signed,
+                    pending_wire,
+                )
+            }
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = (signed, pending_wire);
@@ -1265,16 +1281,46 @@ mod requester_loan_source_tests {
             .to_token_stream()
             .to_string();
         for (old, new) in [
-            ("self.requester.send_controller_response_fixed(stage,self.original)", "Ok(())"),
-            ("self.requester.send_controller_response_fixed(stage,self.original)", "self.requester.send_controller_response_fixed(stage,other)"),
-            ("self.requester.check_issuer_challenge_actor(self.original)", "Ok(())"),
-            ("self.requester.check_issuer_challenge_actor(self.original)", "self.requester.check_issuer_challenge_actor(other)"),
-            ("super::owner::sign_scheduled_backup_controller_source(stage,self,transfer)", "Ok(())"),
-            ("super::owner::sign_scheduled_backup_controller_source(stage,self,transfer)", "super::owner::sign_scheduled_backup_controller_source(stage,other,transfer)"),
-            ("self.requester.prepare_controller_source_data(stage,self.original,pending,wire,envelope,)", "Ok(forged())"),
-            ("self.requester.prepare_controller_source_data(stage,self.original,pending,wire,envelope,)", "self.requester.prepare_controller_source_data(stage,other,pending,wire,envelope,)"),
-            ("self.requester.retain_controller_source_data(stage,self.original,signed,pending_wire)", "Ok(())"),
-            ("self.requester.retain_controller_source_data(stage,self.original,signed,pending_wire)", "self.requester.retain_controller_source_data(stage,other,signed,pending_wire)"),
+            (
+                "self.requester.send_controller_response_fixed(stage,self.original)",
+                "Ok(())",
+            ),
+            (
+                "self.requester.send_controller_response_fixed(stage,self.original)",
+                "self.requester.send_controller_response_fixed(stage,other)",
+            ),
+            (
+                "self.requester.check_issuer_challenge_actor(self.original)",
+                "Ok(())",
+            ),
+            (
+                "self.requester.check_issuer_challenge_actor(self.original)",
+                "self.requester.check_issuer_challenge_actor(other)",
+            ),
+            (
+                "super::owner::sign_scheduled_backup_controller_source(stage,self,transfer)",
+                "Ok(())",
+            ),
+            (
+                "super::owner::sign_scheduled_backup_controller_source(stage,self,transfer)",
+                "super::owner::sign_scheduled_backup_controller_source(stage,other,transfer)",
+            ),
+            (
+                "self.requester.prepare_controller_source_data(stage,self.original,pending,wire,envelope,)",
+                "Ok(forged())",
+            ),
+            (
+                "self.requester.prepare_controller_source_data(stage,self.original,pending,wire,envelope,)",
+                "self.requester.prepare_controller_source_data(stage,other,pending,wire,envelope,)",
+            ),
+            (
+                "self.requester.retain_controller_source_data(stage,self.original,signed,pending_wire)",
+                "Ok(())",
+            ),
+            (
+                "self.requester.retain_controller_source_data(stage,self.original,signed,pending_wire)",
+                "self.requester.retain_controller_source_data(stage,other,signed,pending_wire)",
+            ),
             (
                 "self.requester.receive_issuer_challenge_fixed(stage,self.original,pending,envelope)",
                 "Ok(())",
