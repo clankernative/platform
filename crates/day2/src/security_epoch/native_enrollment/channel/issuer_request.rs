@@ -14,7 +14,6 @@ use anyhow::{Context, Result, ensure};
 use rustix::event::{PollFd, PollFlags};
 use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags, StatxFlags};
 use rustix::net::{self, AddressFamily, SocketFlags, SocketType};
-use std::os::fd::AsFd;
 use std::{fs::File, marker::PhantomData, path::Path, rc::Rc};
 
 /// The one request borrows the actual whole issuer. No caller can substitute
