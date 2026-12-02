@@ -2072,7 +2072,11 @@ mod tests {
                 "[exclusion . as_fd () , descriptor . as_fd ()]",
             ),
             (true, "self . capture_packet = Some", "let unrelated = Some"),
-            (true, "self . capture_packet . as_ref ()", "other_packet . as_ref ()"),
+            (
+                true,
+                "self . capture_packet . as_ref ()",
+                "other_packet . as_ref ()",
+            ),
             (true, "IoSlice :: new (packet)", "IoSlice :: new (frame)"),
             (true, "ScmRights (2)", "ScmRights (1)"),
             (true, "bytes == packet . len ()", "bytes > 0"),
@@ -2449,12 +2453,22 @@ mod tests {
                 });
             }
         }
-        let parsed = syn::parse_file(immutable).unwrap().to_token_stream().to_string();
+        let parsed = syn::parse_file(immutable)
+            .unwrap()
+            .to_token_stream()
+            .to_string();
         let constructor = owned_method(&parsed, "ImageDescriptorAttempt", "capture_data");
         let actual = constructor.to_token_stream().to_string();
         assert_eq!(actual.matches("capture_packet : None").count(), 1);
-        let occupied = actual.replacen("capture_packet : None", "capture_packet : Some (foreign_packet ())", 1);
-        assert!(!inert_transfer_capture_guard(source, &parsed.replacen(&actual, &occupied, 1)));
+        let occupied = actual.replacen(
+            "capture_packet : None",
+            "capture_packet : Some (foreign_packet ())",
+            1,
+        );
+        assert!(!inert_transfer_capture_guard(
+            source,
+            &parsed.replacen(&actual, &occupied, 1)
+        ));
     }
 
     #[test]
