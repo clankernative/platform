@@ -169,4 +169,65 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn partial_setup_and_before_failure_histories_keep_every_post_before_disposal_and_never_rearm() {
+        use std::{cell::RefCell, rc::Rc};
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Mark { Ok, Error(u8), Panic(u8) }
+        struct Held(Rc<RefCell<Vec<usize>>>, usize);
+        impl Drop for Held { fn drop(&mut self) { self.0.borrow_mut().push(self.1); } }
+        // Cuts: wait; original; raw File; shared File; ParentBefore; serve.
+        // These are DATA-only custody models, never substitute kernel owners.
+        for replay in 0..2 {
+            for cut in 0..6 {
+                for kind in 1..=2 {
+                    for failed_post in 0..=12 {
+                        for health in 0..=2 {
+                            let trace=Rc::new(RefCell::new(Vec::new()));
+                            let held=(0..[0,1,2,2,3,3][cut]).map(|i|Held(Rc::clone(&trace),200+i)).collect::<Vec<_>>();
+                            let event=|id:usize, failure:u8| {
+                                trace.borrow_mut().push(id);
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<()> {
+                                    match failure {
+                                        1=>Err(std::io::Error::from_raw_os_error(id as i32+1).into()),
+                                        2=>std::panic::panic_any(id as u8),
+                                        _=>Ok(()),
+                                    }
+                                }))
+                            };
+                            let requested=event(cut,kind);
+                            let posted=(0..12).map(|post|event(20+post,if post==failed_post { kind }else{0})).collect::<Vec<_>>();
+                            let posted:[std::thread::Result<Result<()>>;12]=posted.try_into().unwrap_or_else(|_|unreachable!());
+                            let posts=crate::security_epoch::bootstrap::settle_scheduled_backup_posts(posted);
+                            let checked=if cut==5 {event(40,health)}else{Ok(Ok(()))};
+                            let fatal=cut<5 || !matches!(&checked,Ok(Ok(())));
+                            let settled=crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,posts,checked]);
+                            drop(held);
+                            trace.borrow_mut().push(300); // DATA exporter after whole disposal.
+                            let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+                                let primary=match settled {Err(panic)=>std::panic::resume_unwind(panic),Ok(value)=>value};
+                                finish_request(if fatal {LoopControl::Stop}else{LoopControl::Continue},primary,Ok(()))
+                            }));
+                            let observed=match result {
+                                Ok(Ok(()))=>Mark::Ok,
+                                Ok(Err(error))=>Mark::Error((error.downcast_ref::<std::io::Error>().expect("same original primary").raw_os_error().unwrap()-1) as u8),
+                                Err(panic)=>Mark::Panic(*panic.downcast::<u8>().unwrap()),
+                            };
+                            let expected=if kind==2 {Mark::Panic(cut as u8)}else if fatal {Mark::Error(cut as u8)}else{Mark::Ok};
+                            assert_eq!(observed,expected,"replay {replay}, cut {cut}");
+                            let trace=trace.borrow();
+                            assert_eq!(&trace[1..13],&(20..32).collect::<Vec<_>>());
+                            assert_eq!(trace.iter().filter(|id|**id==40).count(),usize::from(cut==5));
+                            let last_post=if cut==5 {40}else{31};
+                            let boundary=trace.iter().position(|id|*id==last_post).unwrap();
+                            assert!(trace.iter().enumerate().all(|(at,id)|!(200..300).contains(id)||at>boundary));
+                            assert_eq!(trace.last(),Some(&300));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
 }
