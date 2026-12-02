@@ -9705,6 +9705,7 @@ fn issuer_root_accept_contract(source: &str) -> bool {
 #[test]
 fn actual_issuer_root_installs_raw_accept_before_allocation_and_all_partial_resource_posts() {
     let source = include_str!("channel/issuer_request.rs");
+    let cyclic = outer_actual_call_target(source,"IssuerRequestRoot < 'issuer >","accept_next","Rc::new_cyclic");
     assert!(issuer_root_accept_contract(source));
     for (method, from, to) in [
         (
@@ -9729,7 +9730,7 @@ fn actual_issuer_root_installs_raw_accept_before_allocation_and_all_partial_reso
         ),
         (
             "accept_next",
-            "Rc::new_cyclic(|_| raw.take().expect(\"prevalidated accepted file\"))",
+            cyclic.as_str(),
             "Rc::new(raw.take().expect(\"prevalidated accepted file\"))",
         ),
         (
