@@ -23134,6 +23134,7 @@
       "consuming_methods": [],
       "owning_children": [],
       "methods": [
+        "fn admit_issuer_prefix (& mut self , issuer : & IssuerOwner , acquisition : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
         "pub (super) fn admit_received_backup (& mut self , bytes : & [u8] , code : & day2_capabilities :: Digest , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition , costs : & super :: issuer_costs :: HashCosts) -> Result < Option < super :: handshake :: Frame > >",
         "pub (super) fn admit_received_hello (& mut self , bytes : & [u8] , policy : & EnrollmentPolicy , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition , costs : & super :: issuer_costs :: HashCosts) -> Result < Option < super :: handshake :: Frame > >",
         "pub (super) fn begin_backup (& mut self , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition) -> Result < () >",
@@ -23163,6 +23164,10 @@
         {
           "owner": null,
           "signature": "fn serve (issuer : & mut IssuerOwner , enrolled : & mut BTreeMap < (u32 , u64 , super :: NativeRole) , Enrollment > , issuance : & mut Issuance , channel : & mut Channel , acquisition : & mut NativeAcquisition , costs : & Costs , attempt : & mut IssuerConnectionAttempt) -> Result < () >"
+        },
+        {
+          "owner": "IssuerConnectionAttempt",
+          "signature": "fn admit_issuer_prefix (& mut self , issuer : & IssuerOwner , acquisition : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
         },
         {
           "owner": "IssuerConnectionAttempt",
