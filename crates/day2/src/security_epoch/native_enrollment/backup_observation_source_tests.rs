@@ -9461,8 +9461,13 @@ fn issuer_endpoint_isolated_tests_contract(endpoint: &str) -> bool {
 fn actual_issuer_endpoint_requires_the_exact_five_explicit_isolated_resource_cases() {
     let endpoint=include_str!("birth/issuer_courier_listener.rs");
     assert!(issuer_endpoint_isolated_tests_contract(endpoint));
-    let needle="#[ignore = \"isolated Linux UID/GID0 with CHOWN and SO_PASSPIDFD; mandatory F resource qualification\"]";
-    assert_eq!(endpoint.matches(needle).count(),5);
-    let changed=endpoint.replacen(needle,"",1);
-    assert!(!issuer_endpoint_isolated_tests_contract(&changed));
+    let mut file=syn::parse_file(endpoint).unwrap();
+    let tests=file.items.iter_mut().find_map(|item|match item {
+        syn::Item::Mod(module) if module.ident=="tests"=>module.content.as_mut(),_=>None,
+    }).unwrap();
+    let function=tests.1.iter_mut().find_map(|item|match item {
+        syn::Item::Fn(function) if function.attrs.iter().any(|a|a.path().is_ident("test"))=>Some(function),_=>None,
+    }).unwrap();
+    function.attrs.retain(|a|!a.path().is_ident("ignore"));
+    assert!(!issuer_endpoint_isolated_tests_contract(&file.to_token_stream().to_string()));
 }
