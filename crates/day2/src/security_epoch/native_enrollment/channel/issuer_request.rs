@@ -258,11 +258,11 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
                 costs,
                 &mut self.native,
             ),
-            Purpose::Courier => self.serve_courier_closed().map(|never| match never {}),
+            Purpose::Courier => self.serve_courier_closed(costs).map(|never| match never {}),
         }
     }
 
-    fn serve_courier_closed(&mut self) -> Result<std::convert::Infallible> {
+    fn serve_courier_closed(&mut self, costs: &Costs) -> Result<std::convert::Infallible> {
         let original = self
             .original
             .as_mut()
@@ -306,7 +306,9 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
             .as_mut()
             .context("native_issuer_courier_sender_missing")?
             .admit_courier_borrowed(packet, &selected.executable, original)?;
-        // This local process/code observation is NOT the missing protected Job,
+        self.courier.greeting_sender.as_mut().context("native_issuer_courier_sender_missing")?
+            .observe_before_source_borrowed(packet, &self.issuer.policy, original, costs)?;
+        // This local process/code/runtime DATA is NOT the missing protected Job,
         // common-clock projection, CREATE or authenticated ready producer.
         // Do not enter FourRights receive or sign/forward anything after it.
         anyhow::bail!("native_backup_issuer_ready_unavailable")

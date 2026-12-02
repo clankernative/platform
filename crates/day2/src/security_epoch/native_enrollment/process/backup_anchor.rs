@@ -333,6 +333,10 @@ pub(in crate::security_epoch::native_enrollment) struct PendingJobSender {
     connector: Option<MessageProcess>,
     connector_input: Option<File>,
     sender: Option<ScheduledJobSender>,
+    // Historical comparison DATA only. It cannot become an actor, CREATE,
+    // common-clock proof, recipient or permission for a later capture.
+    observation_attempted: bool,
+    observation: Option<ScheduledRuntimeData>,
     progress: SenderProgress,
 }
 
@@ -369,6 +373,8 @@ impl PendingJobSender {
             connector: None,
             connector_input: None,
             sender: None,
+            observation_attempted: false,
+            observation: None,
             progress: SenderProgress::Captured,
         }
     }
@@ -429,6 +435,65 @@ impl PendingJobSender {
             requested,
             retained_post,
             original_packet_post,
+        ]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    /// One fixed real runtime observation of this retained native sender.
+    /// Output stays here as historical DATA: no getter, ready message, CREATE,
+    /// issuer/Job self or common-clock claim, role or authority is produced.
+    /// Outer custody still owes its whole packet/original posts independently.
+    pub(in crate::security_epoch::native_enrollment) fn observe_before_source_borrowed(
+        &mut self,
+        received: &rustix::net::ReceivedPidfdPacket,
+        policy: &EnrollmentPolicy,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.observation_attempted, true)
+                    && self.observation.is_none(),
+                "backup_courier_observation_spent"
+            );
+            self.require_checked()?;
+            let sender = self.sender.as_mut().context("backup_courier_checked_sender_missing")?;
+            sender.check(original)?;
+            ensure!(
+                pidfs_data(received.process.as_fd(), original)?
+                    == pidfs_data(sender.process.pidfd.as_fd(), original)?,
+                "backup_courier_observation_packet_changed"
+            );
+            self.observation = Some(scheduled_runtime::current(
+                policy,
+                &mut sender.process,
+                scheduled_runtime::WorkloadPurpose::BeforeSource,
+                original,
+                costs,
+            )?);
+            Ok(())
+        }));
+        let retained_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_retained(original)
+        }));
+        let packet_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pidfs_data(received.process.as_fd(), original).map(|_| ())
+        }));
+        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            original.remaining().map(|_| ())
+        }));
+        if !matches!(&requested, Ok(Ok(())))
+            || !matches!(&retained_post, Ok(Ok(())))
+            || !matches!(&packet_post, Ok(Ok(())))
+            || !matches!(&original_post, Ok(Ok(())))
+        {
+            self.refuse();
+            original.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            requested, retained_post, packet_post, original_post,
         ]) {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(result) => result,
@@ -707,7 +772,9 @@ impl PendingJobSender {
                 && self.process.is_none()
                 && self.connector.is_none()
                 && self.connector_input.is_none()
-                && self.sender.is_none();
+                && self.sender.is_none()
+                && !self.observation_attempted
+                && self.observation.is_none();
             if !empty {
                 self.refuse();
                 original.refuse();
@@ -840,6 +907,7 @@ impl PendingJobSender {
     }
 
     fn move_checked(&mut self) -> ScheduledJobSender {
+        assert!(!self.observation_attempted && self.observation.is_none(), "observed courier cannot transfer a normal sender");
         self.progress = SenderProgress::Transferred;
         self.sender
             .take()
