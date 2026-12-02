@@ -101,7 +101,9 @@ const _: () = {
     assert_courier_not_impl!(std::os::fd::AsRawFd);
     macro_rules! assert_born_not_impl {
         ($bound:path) => {{
-            trait Ambiguous<T> { fn check() {} }
+            trait Ambiguous<T> {
+                fn check() {}
+            }
             impl<T: ?Sized> Ambiguous<()> for T {}
             impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
             let _ = <BornIssuer as Ambiguous<_>>::check;

@@ -17,7 +17,11 @@ pub(super) enum LoopControl {
 /// Loop control and first-primary error are independent DATA. A request error
 /// alone does not close the issuer; setup/parent/health/export failure does.
 /// No native owner, clock, callback or accepting result is supplied here.
-pub(super) fn finish_request(control: LoopControl, primary: Result<()>, exported: Result<()>) -> Result<()> {
+pub(super) fn finish_request(
+    control: LoopControl,
+    primary: Result<()>,
+    exported: Result<()>,
+) -> Result<()> {
     if control == LoopControl::Stop || exported.is_err() {
         super::issuer_costs::preserve_error(primary, exported)?;
         anyhow::bail!("native_issuer_fatal_without_error");
@@ -59,20 +63,45 @@ mod tests {
 
     #[test]
     fn fatality_never_disappears_behind_an_earlier_request_error_and_primary_is_preserved() {
-        for stop in [false,true] {
-            for request_error in [false,true] {
-                for export_error in [false,true] {
-                    let first=std::sync::Arc::new(());
-                    let second=std::sync::Arc::new(());
-                    let request=if request_error {Err(anyhow::Error::new(Cause(first.clone())))} else {Ok(())};
-                    let export=if export_error {Err(anyhow::Error::new(Cause(second.clone())))} else {Ok(())};
-                    let result=finish_request(if stop {LoopControl::Stop}else{LoopControl::Continue},request,export);
-                    let must_stop=stop||export_error;
-                    assert_eq!(result.is_err(),must_stop);
-                    if must_stop && (request_error||export_error) {
-                        let error=match result {Err(error)=>error,Ok(())=>unreachable!()};
-                        let actual=&error.downcast_ref::<Cause>().expect("original typed cause").0;
-                        assert!(std::sync::Arc::ptr_eq(actual,if request_error {&first}else{&second}));
+        for stop in [false, true] {
+            for request_error in [false, true] {
+                for export_error in [false, true] {
+                    let first = std::sync::Arc::new(());
+                    let second = std::sync::Arc::new(());
+                    let request = if request_error {
+                        Err(anyhow::Error::new(Cause(first.clone())))
+                    } else {
+                        Ok(())
+                    };
+                    let export = if export_error {
+                        Err(anyhow::Error::new(Cause(second.clone())))
+                    } else {
+                        Ok(())
+                    };
+                    let result = finish_request(
+                        if stop {
+                            LoopControl::Stop
+                        } else {
+                            LoopControl::Continue
+                        },
+                        request,
+                        export,
+                    );
+                    let must_stop = stop || export_error;
+                    assert_eq!(result.is_err(), must_stop);
+                    if must_stop && (request_error || export_error) {
+                        let error = match result {
+                            Err(error) => error,
+                            Ok(()) => unreachable!(),
+                        };
+                        let actual = &error
+                            .downcast_ref::<Cause>()
+                            .expect("original typed cause")
+                            .0;
+                        assert!(std::sync::Arc::ptr_eq(
+                            actual,
+                            if request_error { &first } else { &second }
+                        ));
                     }
                 }
             }
@@ -85,16 +114,16 @@ mod tests {
             let mut preferred = initial;
             let mut observed = Vec::new();
             for _ in 0..32 {
-                let (selected,next)=select_ready(true,true,preferred)?;
+                let (selected, next) = select_ready(true, true, preferred)?;
                 observed.push(selected);
-                preferred=next;
+                preferred = next;
             }
-            for (index,selected) in observed.iter().enumerate() {
-                let expected=match (initial,index%2) {
-                    (Purpose::Enrollment,0)|(Purpose::Courier,1)=>Purpose::Enrollment,
-                    _=>Purpose::Courier,
+            for (index, selected) in observed.iter().enumerate() {
+                let expected = match (initial, index % 2) {
+                    (Purpose::Enrollment, 0) | (Purpose::Courier, 1) => Purpose::Enrollment,
+                    _ => Purpose::Courier,
                 };
-                assert_eq!(*selected,expected);
+                assert_eq!(*selected, expected);
             }
         }
         Ok(())
@@ -103,34 +132,40 @@ mod tests {
     #[test]
     fn generated_readiness_histories_replay_twice_against_independent_index_oracle() -> Result<()> {
         for seed in 0..64u64 {
-            let mut state=seed.wrapping_add(1);
-            let mut history=Vec::new();
+            let mut state = seed.wrapping_add(1);
+            let mut history = Vec::new();
             for _ in 0..128 {
-                state=state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                history.push((state>>32)as usize&3);
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                history.push((state >> 32) as usize & 3);
             }
-            let mut replays=Vec::new();
+            let mut replays = Vec::new();
             for _ in 0..2 {
-                let mut preferred=Purpose::Enrollment;
-                let mut oracle_next=0usize;
-                let mut trace=Vec::new();
+                let mut preferred = Purpose::Enrollment;
+                let mut oracle_next = 0usize;
+                let mut trace = Vec::new();
                 for ready in &history {
-                    let observed=select_ready(ready&1!=0,ready&2!=0,preferred);
-                    if *ready==0 {
+                    let observed = select_ready(ready & 1 != 0, ready & 2 != 0, preferred);
+                    if *ready == 0 {
                         assert!(observed.is_err());
                         trace.push(None);
                         continue;
                     }
-                    let index=if *ready==3 {oracle_next} else {ready.trailing_zeros()as usize};
-                    let (selected,next)=observed?;
-                    assert_eq!(selected,[Purpose::Enrollment,Purpose::Courier][index]);
-                    oracle_next=1-index;
-                    preferred=next;
+                    let index = if *ready == 3 {
+                        oracle_next
+                    } else {
+                        ready.trailing_zeros() as usize
+                    };
+                    let (selected, next) = observed?;
+                    assert_eq!(selected, [Purpose::Enrollment, Purpose::Courier][index]);
+                    oracle_next = 1 - index;
+                    preferred = next;
                     trace.push(Some(selected));
                 }
                 replays.push(trace);
             }
-            assert_eq!(replays[0],replays[1]);
+            assert_eq!(replays[0], replays[1]);
         }
         Ok(())
     }

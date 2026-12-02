@@ -54,7 +54,9 @@ impl IssuerState {
             );
             Ok(())
         })();
-        if checked.is_err() { self.refused = true; }
+        if checked.is_err() {
+            self.refused = true;
+        }
         checked
     }
 }
@@ -446,17 +448,50 @@ const _: () = {
     assert_not_impl!(IssuerState, serde::Serialize);
     assert_not_impl!(IssuerState, serde::Deserialize<'static>);
     assert_not_impl!(IssuerState, std::ops::Deref);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, Clone);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, Copy);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, Default);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, Send);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, Sync);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, std::fmt::Debug);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, serde::Serialize);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, serde::Deserialize<'static>);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, std::ops::Deref);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, rustix::fd::AsFd);
-    assert_not_impl!(super::channel::issuer_request::IssuerRequestRoot<'static>, std::os::fd::AsRawFd);
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        Clone
+    );
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        Copy
+    );
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        Default
+    );
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        Send
+    );
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        Sync
+    );
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        std::fmt::Debug
+    );
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        serde::Serialize
+    );
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        serde::Deserialize<'static>
+    );
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        std::ops::Deref
+    );
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        rustix::fd::AsFd
+    );
+    assert_not_impl!(
+        super::channel::issuer_request::IssuerRequestRoot<'static>,
+        std::os::fd::AsRawFd
+    );
     assert_not_impl!(AppConfirmationAttempt<'static, 'static>, Clone);
     assert_not_impl!(AppConfirmationAttempt<'static, 'static>, Copy);
     assert_not_impl!(AppConfirmationAttempt<'static, 'static>, Default);
@@ -746,14 +781,22 @@ impl IssuerConnectionAttempt {
         Ok(())
     }
 
-    pub(super) fn post_peer(&mut self, original: &mut NativeAcquisition, costs: &Costs) -> Result<()> {
+    pub(super) fn post_peer(
+        &mut self,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
         if let Some(peer) = &mut self.peer {
             peer.check_identity(original, &costs.hashes(Subject::Requester))?;
         }
         Ok(())
     }
 
-    pub(super) fn post_anchors(&mut self, original: &mut NativeAcquisition, costs: &Costs) -> Result<()> {
+    pub(super) fn post_anchors(
+        &mut self,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
         if let Some(anchors) = &mut self.anchors {
             anchors.check(original, &costs.hashes(Subject::Requester))?;
         }
@@ -769,9 +812,15 @@ impl IssuerConnectionAttempt {
         Ok(())
     }
 
-    pub(super) fn refuse_exchange(&mut self, channel: Option<&mut Channel>, original: &mut NativeAcquisition) {
+    pub(super) fn refuse_exchange(
+        &mut self,
+        channel: Option<&mut Channel>,
+        original: &mut NativeAcquisition,
+    ) {
         self.refused = true;
-        if let Some(channel) = channel { channel.refuse(); }
+        if let Some(channel) = channel {
+            channel.refuse();
+        }
         original.refuse();
     }
 }
@@ -803,7 +852,9 @@ pub(super) fn serve(
     attempt: &mut IssuerConnectionAttempt,
 ) -> Result<()> {
     state.require_issuer(issuer)?;
-    let IssuerState { enrolled, issuance, .. } = state;
+    let IssuerState {
+        enrolled, issuance, ..
+    } = state;
     // The closed selector installs the actual packet/sender before later
     // remaining/transcript checks. No success-only tuple may escape first.
     costs.measure(Operation::Hello, || {
