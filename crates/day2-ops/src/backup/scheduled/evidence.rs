@@ -8,15 +8,54 @@ use serde_json::Value;
 
 pub(super) const MAX_RECORD_BYTES: usize = 2048;
 
-#[derive(Serialize, Deserialize)]
-enum Kind {
-    #[serde(rename = "scheduled_backup_evidence")]
-    ScheduledBackup,
+const KIND: &str = "scheduled_backup_evidence";
+
+struct Kind;
+
+impl Serialize for Kind {
+    fn serialize<S: serde::Serializer>(&self, encoder: S) -> Result<S::Ok, S::Error> {
+        encoder.serialize_str(KIND)
+    }
+}
+
+impl<'de> Deserialize<'de> for Kind {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(decoder)?;
+        if value == KIND {
+            Ok(Self)
+        } else {
+            Err(serde::de::Error::custom("scheduled_backup_evidence_kind"))
+        }
+    }
+}
+
+// Derived records accept positional sequences too. Every actual protocol
+// object passes through this map-only wrapper without a second field catalog.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        struct ObjectOnly<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectOnly<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a scheduled backup evidence object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        decoder.deserialize_map(ObjectOnly::<T>(std::marker::PhantomData))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Selection {
+struct SelectionFields {
     manifest_commitment: Digest,
     app_commitment: Digest,
     scope_commitment: Digest,
@@ -28,7 +67,7 @@ struct Selection {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
-enum Completion {
+enum CompletionFields {
     Verified {},
     Uploaded {
         destination_commitment: Digest,
@@ -40,12 +79,16 @@ enum Completion {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Summary {
+struct RecordFields {
     format: u8,
     kind: Kind,
-    selection: Selection,
-    completion: Completion,
+    selection: Object<SelectionFields>,
+    completion: Object<CompletionFields>,
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Summary(Object<RecordFields>);
 
 #[derive(Serialize)]
 struct Stamp(String);
@@ -121,7 +164,7 @@ fn destination_commitment(bucket: &str, prefix: &str) -> Result<Digest> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct UploadedReply {
+struct UploadFields {
     bucket: String,
     prefix: String,
     complete: String,
@@ -131,10 +174,10 @@ struct UploadedReply {
 
 impl Summary {
     pub(super) fn verified(manifest: &Manifest) -> Result<Self> {
-        Ok(Self {
+        Ok(Self(Object(RecordFields {
             format: 1,
-            kind: Kind::ScheduledBackup,
-            selection: Selection {
+            kind: Kind,
+            selection: Object(SelectionFields {
                 // Existing semantic metadata identity, explicitly distinct
                 // from a native archive's complete bytes and inventory.
                 manifest_commitment: manifest.security_restore_digest()?,
@@ -144,9 +187,9 @@ impl Summary {
                 database: manifest.database.clone().try_into()?,
                 provider_database_count: manifest.provider_databases.len().try_into()?,
                 companion_state_count: manifest.companion_state.len().try_into()?,
-            },
-            completion: Completion::Verified {},
-        })
+            }),
+            completion: Object(CompletionFields::Verified {}),
+        })))
     }
 
     pub(super) fn uploaded(
@@ -156,8 +199,9 @@ impl Summary {
         run_stamp: &str,
         reply: Value,
     ) -> Result<Self> {
+        let record = &mut self.0.0;
         ensure!(
-            matches!(self.completion, Completion::Verified { .. }),
+            matches!(record.completion.0, CompletionFields::Verified { .. }),
             "scheduled_backup_evidence_order"
         );
         let stamp = Stamp::parse(run_stamp)?;
@@ -167,7 +211,7 @@ impl Summary {
                 .is_some_and(|(_, tail)| tail == run_stamp),
             "scheduled_backup_destination"
         );
-        let reply: UploadedReply = serde_json::from_value(reply)
+        let Object(reply): Object<UploadFields> = serde_json::from_value(reply)
             .map_err(|_| anyhow::anyhow!("scheduled_backup_upload_evidence"))?;
         ensure!(
             reply.bucket == bucket
@@ -177,18 +221,19 @@ impl Summary {
                 && reply.bytes > 0,
             "scheduled_backup_upload_evidence"
         );
-        self.completion = Completion::Uploaded {
+        record.completion = Object(CompletionFields::Uploaded {
             destination_commitment: destination_commitment(bucket, prefix)?,
             run_stamp: stamp,
             objects: reply.objects,
             bytes: reply.bytes,
-        };
+        });
         Ok(self)
     }
 
     pub(super) fn to_value(&self) -> Result<Value> {
-        ensure!(self.format == 1, "scheduled_backup_evidence_format");
-        if let Completion::Uploaded { objects, bytes, .. } = &self.completion {
+        let record = &self.0.0;
+        ensure!(record.format == 1, "scheduled_backup_evidence_format");
+        if let CompletionFields::Uploaded { objects, bytes, .. } = &record.completion.0 {
             ensure!(
                 *objects >= 3 && *bytes > 0,
                 "scheduled_backup_upload_evidence"
@@ -218,19 +263,20 @@ pub(super) fn verify_uploaded(
     );
     let summary: Summary = day2::json::decode(raw.trim().as_bytes())
         .map_err(|_| anyhow::anyhow!("scheduled_backup_evidence_codec"))?;
-    let Completion::Uploaded {
+    let record = &summary.0.0;
+    let CompletionFields::Uploaded {
         destination_commitment: observed,
         run_stamp,
         objects,
         bytes,
-    } = &summary.completion
+    } = &record.completion.0
     else {
         anyhow::bail!("scheduled_backup_upload_required");
     };
     let prefix = format!("{base_prefix}/{}", run_stamp.0);
     ensure!(
-        summary.selection.app_commitment == app_commitment(expected_app)?
-            && summary.selection.artifact == Digest::try_from(expected_artifact.to_owned())?
+        record.selection.0.app_commitment == app_commitment(expected_app)?
+            && record.selection.0.artifact == Digest::try_from(expected_artifact.to_owned())?
             && *observed == destination_commitment(bucket, &prefix)?
             && *objects >= 3
             && *bytes > 0,
@@ -493,10 +539,46 @@ mod tests {
     }
 
     #[test]
+    fn every_protocol_record_is_an_object_and_kind_is_only_the_exact_string() -> Result<()> {
+        let original = uploaded()?;
+        let selection = &original["selection"];
+        let completion = &original["completion"];
+        let root_array = json!([
+            original["format"], original["kind"], selection, completion
+        ]);
+        assert!(day2::json::decode::<Summary>(root_array.to_string().as_bytes()).is_err());
+        assert!(check(&root_array.to_string()).is_err());
+        for (field, replacement) in [
+            ("selection", json!([
+                selection["manifest_commitment"], selection["app_commitment"],
+                selection["scope_commitment"], selection["artifact"], selection["database"],
+                selection["provider_database_count"], selection["companion_state_count"]
+            ])),
+            ("completion", json!([
+                "uploaded", completion["destination_commitment"], completion["run_stamp"],
+                completion["objects"], completion["bytes"]
+            ])),
+            ("kind", json!({"scheduled_backup_evidence":null})),
+            ("kind", json!("other_evidence")),
+        ] {
+            let mut changed = original.clone();
+            changed[field] = replacement;
+            assert!(day2::json::decode::<Summary>(changed.to_string().as_bytes()).is_err(), "{field}");
+            assert!(check(&changed.to_string()).is_err(), "{field}");
+        }
+        let reply = reply();
+        let sequence = json!([
+            reply["bucket"], reply["prefix"], reply["complete"], reply["objects"], reply["bytes"]
+        ]);
+        assert!(Summary::verified(&manifest()?)?.uploaded(BUCKET, &prefix(), STAMP, sequence).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn complete_line_bound_holds_at_every_schema_counter_maximum() -> Result<()> {
         let mut summary = Summary::verified(&manifest()?)?;
-        summary.selection.provider_database_count = u64::MAX;
-        summary.selection.companion_state_count = u64::MAX;
+        summary.0.0.selection.0.provider_database_count = u64::MAX;
+        summary.0.0.selection.0.companion_state_count = u64::MAX;
         let maximal = json!({"bucket":BUCKET,"prefix":prefix(),"complete":format!("gs://{BUCKET}/{}/COMPLETE",prefix()),"objects":u64::MAX,"bytes":u64::MAX});
         let value = summary
             .uploaded(BUCKET, &prefix(), STAMP, maximal)?

@@ -26,14 +26,16 @@ and its derived `gs://.../COMPLETE` URI. The ordinary uploader's single existing
 pre-capture timestamp is retained; no new clock is sampled for the record.
 This timestamp route is not an admitted native scheduler slot.
 
-The rollout consumer uses this schema in place. It rejects duplicate/unknown
-fields, cross-phase data, trailing data and oversized lines, rederives the full
+The rollout consumer uses this schema in place. Every record is object-only,
+and the kind is the exact fixed string. It rejects duplicate/unknown fields,
+cross-phase data, trailing data and oversized lines, rederives the full
 prefix from its independently selected base and the checked stamp, and compares
 the app/artifact/destination plus the existing counter conditions. All existing
 Job/Pod/image/node/instance/PVC checks remain. Scope and manifest commitments
 are historical producer metadata, not independent consumer scope/archive checks.
-The complete Manifest remains owned by the broker through its final exclusion
-postcheck. Serialization and bounds checks occur before that post; its successful
+The terminal Stage retains its complete Manifest through the broker's final
+exclusion postcheck, including a terminal serialization refusal. Serialization
+and bounds checks occur before that post; its successful
 tail only returns the already prepared DATA. An invalid record after an upload
 withholds success and never retries or asserts the remote write was absent.
 Child/library stderr and the final parent error line are separate work; this

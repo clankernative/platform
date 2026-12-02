@@ -136,6 +136,7 @@ struct FakeCluster {
     helper_service: bool,
     backup_template: Option<Value>,
     backup_receipt: Option<Value>,
+    backup_receipt_mutation: Option<(String, Value)>,
     backup_failed: bool,
     operation_jobs: Option<Value>,
     operation_pods: Option<Value>,
@@ -442,7 +443,7 @@ impl Cluster for FakeCluster {
                 let source: Value = serde_json::from_str(&self.instance)?;
                 let artifact = source["apps"]["example_app"]["artifact"].as_str().unwrap().trim_start_matches("artifacts/");
                 // Independent wire fixture DATA, not an admitted archive or native owner.
-                let fixture = json!({"format":1,"kind":"scheduled_backup_evidence",
+                let mut fixture = json!({"format":1,"kind":"scheduled_backup_evidence",
                     "selection":{
                         "manifest_commitment":day2::digest(b"synthetic historical manifest"),
                         "app_commitment":day2_capabilities::Digest::of(&("day2-scheduled-backup-app-v1","example_app"))?,
@@ -453,6 +454,9 @@ impl Cluster for FakeCluster {
                         "destination_commitment":day2_capabilities::Digest::of(&(
                             "day2-scheduled-backup-destination-v1","example-backups",&prefix,
                             format!("gs://example-backups/{prefix}/COMPLETE")))?}});
+                if let Some((pointer, value)) = &self.backup_receipt_mutation {
+                    *fixture.pointer_mut(pointer).unwrap() = value.clone();
+                }
                 self.backup_receipt.clone().unwrap_or(fixture).to_string()
             }
             ["get", "pods", "-l", _, "-o", "json"] => json!({"items":[self.incumbent()]}).to_string(),
@@ -758,6 +762,7 @@ impl Harness {
             rollout_claim: "data".into(),
             backup_template: None,
             backup_receipt: None,
+            backup_receipt_mutation: None,
             backup_failed: false,
             operation_jobs: None,
             operation_pods: None,
@@ -3572,6 +3577,36 @@ fn rolling_backup_template_changes_and_missing_completion_fail_before_preparatio
             call.iter()
                 .any(|arg| matches!(arg.as_str(), "scale" | "rollout-prepare"))
         }));
+    }
+    Ok(())
+}
+
+#[test]
+fn rolling_backup_rejects_otherwise_valid_foreign_or_incomplete_evidence() -> Result<()> {
+    for (pointer, value) in [
+        ("/selection/app_commitment", json!(day2_capabilities::Digest::of(&(
+            "day2-scheduled-backup-app-v1", "other_app"
+        ))?)),
+        ("/selection/artifact", json!(day2::digest(b"different artifact"))),
+        ("/completion/destination_commitment", json!(day2::digest(b"different destination"))),
+        ("/completion", json!({"phase":"verified"})),
+        ("/completion/objects", json!(2)),
+        ("/completion/bytes", json!(0)),
+    ] {
+        let harness = Harness::new();
+        let mut session = harness.open(
+            Operation::Rollout,
+            |cluster| cluster.backup_receipt_mutation = Some((pointer.to_owned(), value)),
+            true,
+        )?;
+        prepare(&mut session)?;
+        assert!(session.offsite_backup().is_err(), "{pointer}");
+        assert!(session.state.offsite_backup.is_none(), "{pointer}");
+        assert!(!session.state.operation_claimed, "{pointer}");
+        session.close()?;
+        assert!(!harness.calls.borrow().iter().any(|call| {
+            call.iter().any(|arg| matches!(arg.as_str(), "scale" | "rollout-prepare"))
+        }), "{pointer}");
     }
     Ok(())
 }
