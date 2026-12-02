@@ -1326,12 +1326,15 @@ mod tests {
                 >,
             >
         );
+        // A trailing generic comma is layout only. Keep every type/path and
+        // generic argument exact while accepting native formatter layout.
+        let type_tokens = |value: &syn::Type| value.to_token_stream().to_string().replace(", >", " >");
         let parsed = syn::parse_file(source).unwrap();
         let whole_outcome = parsed.items.iter().any(|item| match item {
             syn::Item::Struct(item) if item.ident == "PendingArchiveTransferState" => {
                 item.fields.iter().any(|f| {
                     f.ident.as_ref().is_some_and(|n| n == "prepared")
-                        && f.ty.to_token_stream().to_string() == field.to_token_stream().to_string()
+                        && type_tokens(&f.ty) == type_tokens(&field)
                 })
             }
             _ => false,
