@@ -77,6 +77,7 @@ pub(in crate::security_epoch::native_backup) struct ImageDescriptorAttempt {
     identity: Option<Identity>,
     commitment: Option<Digest>,
     frame: Option<[u8; IMAGE_FRAME_BYTES]>,
+    capture_packet: Option<Vec<u8>>,
     attempted: bool,
     send_attempted: bool,
     refused: bool,
@@ -91,6 +92,7 @@ impl ImageDescriptorAttempt {
             identity: None,
             commitment: None,
             frame: None,
+            capture_packet: None,
             attempted: false,
             send_attempted: false,
             refused: false,
@@ -142,6 +144,27 @@ impl ImageDescriptorAttempt {
         require_image_frame_data(frame, commitment, &metadata)
     }
 
+    /// Historical public bytes from the EXACT packet passed to sendmsg.
+    /// This neither exposes a descriptor nor proves the outer Source posts.
+    pub(in crate::security_epoch::native_backup) fn captured_pending_wire_data(
+        &self,
+    ) -> Result<&[u8]> {
+        ensure!(
+            self.send_attempted && !self.refused,
+            "backup_capture_not_sent"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            crate::security_epoch::native_enrollment::capture_pending_wire_data(
+                self.capture_packet
+                    .as_deref()
+                    .context("backup_capture_packet_missing")?,
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("backup_image_transfer_linux_required")
+    }
+
     /// Mechanical fixed transfer only. The native adapter must retain its
     /// actual Source/requester/original, select its real Submit socket and run
     /// every independent native post. This returns no ACK or completion grant.
@@ -173,10 +196,15 @@ impl ImageDescriptorAttempt {
                 );
                 let descriptor = self.readonly.as_ref().expect("checked retained descriptor");
                 let frame = self.frame.as_ref().expect("checked retained image frame");
-                let packet =
+                self.capture_packet = Some(
                     crate::security_epoch::native_enrollment::encode_scheduled_backup_capture_data(
                         pending, frame,
-                    )?;
+                    )?,
+                );
+                let packet = self
+                    .capture_packet
+                    .as_ref()
+                    .expect("retained exact capture packet");
                 // Fixed order and exact count: actual readonly image, then the
                 // SAME already-locked open-file description. Never reopen it.
                 let descriptors = [descriptor.as_fd(), exclusion.as_fd()];
@@ -188,7 +216,7 @@ impl ImageDescriptorAttempt {
                 );
                 let bytes = rustix::net::sendmsg(
                     socket,
-                    &[IoSlice::new(&packet)],
+                    &[IoSlice::new(packet)],
                     &mut ancillary,
                     SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
                 )?;
@@ -1725,12 +1753,14 @@ mod image_descriptor_tests {
                 "SocketType :: SEQPACKET",
                 "sockopt :: socket_domain",
                 "AddressFamily :: UNIX",
+                "self . capture_packet = Some",
                 "encode_scheduled_backup_capture_data (pending , frame ,)",
+                "let packet = self . capture_packet . as_ref ()",
                 "let descriptors = [descriptor . as_fd () , exclusion . as_fd ()]",
                 "ScmRights (2)",
                 "SendAncillaryMessage :: ScmRights (& descriptors)",
                 "rustix :: net :: sendmsg",
-                "IoSlice :: new (& packet)",
+                "IoSlice :: new (packet)",
                 "SendFlags :: DONTWAIT | SendFlags :: NOSIGNAL",
                 "bytes == packet . len ()",
                 "let checked",
@@ -1791,7 +1821,7 @@ mod image_descriptor_tests {
                 "encode_scheduled_backup_capture_data (pending , frame ,)",
                 "encode_scheduled_backup_capture_data (pending , other_frame ,)",
             ),
-            ("IoSlice :: new (& packet)", "IoSlice :: new (frame)"),
+            ("IoSlice :: new (packet)", "IoSlice :: new (frame)"),
             ("bytes == packet . len ()", "true"),
             ("bytes == packet . len ()", "bytes == IMAGE_FRAME_BYTES"),
         ] {

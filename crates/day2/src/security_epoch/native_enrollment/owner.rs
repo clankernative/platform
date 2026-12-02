@@ -3453,6 +3453,63 @@ pub(crate) struct EnrolledRoleStage<'a> {
     deadline: Duration,
 }
 
+/// Only the concrete whole Source/request pair can select this fixed
+/// statement. There is no general signing closure, key or bytes getter.
+pub(in crate::security_epoch::native_enrollment) fn sign_scheduled_backup_controller_source(
+    stage: &mut EnrolledRoleStage<'_>,
+    requester: &mut super::ScheduledBackupRequesterLoan<'_>,
+    transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+) -> Result<()> {
+    let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stage.require_current_role()?;
+        let scope = stage.storage()?.scheduled_backup_root_selection()?.scope;
+        stage.check_for(&scope, NativeRole::EpochController)?;
+        requester.check(stage)?;
+        let (raw, pending, envelope) = transfer.response_pending_data()?;
+        let data = requester.prepare_controller_source_data(stage, &pending, &raw, envelope)?;
+        ensure!(
+            data.issuer == stage.owner.certificate.digest()?
+                && data.policy == stage.owner.policy.digest()?,
+            "backup_controller_signing_cohort_changed"
+        );
+        let signature = stage.owner.key.sign(
+            super::protocol::backup_handoff::CONTROLLER_RESPONSE_PURPOSE,
+            &data,
+        )?;
+        // The actual request installs the whole signature before its
+        // first fallible check and keeps it through every outer post.
+        requester.retain_controller_source_data(
+            stage,
+            super::protocol::backup_handoff::SignedControllerSourceData { data, signature },
+            &raw,
+        )
+    }));
+    let actor_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        requester.post_issuer_challenge_actor()
+    }));
+    let requester_post =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| requester.check(stage)));
+    let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check()));
+    let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+        actor_post,
+        requester_post,
+        native_post,
+    ]);
+    if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+        requester.refuse();
+        stage.refuse_serving();
+        transfer.refuse_data();
+    }
+    match requested {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(Err(error)) => Err(error),
+        Ok(Ok(())) => match posts {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        },
+    }
+}
+
 impl EnrolledRoleStage<'_> {
     /// Compare public Pending DATA with THIS retained Controller's actual key,
     /// certificate and policy. This exposes no key, issuer or role getter.

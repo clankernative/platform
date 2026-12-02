@@ -271,9 +271,10 @@ pub(in crate::security_epoch::native_enrollment) fn decode_controller_offer_data
 // actual held Controller action; the generic enrollment frame stays 8192.
 const CONTROLLER_RESPONSE_MAGIC: &[u8; 16] = b"DAY2HELDREPLY\0\0\x01";
 const CONTROLLER_RESPONSE_PREFIX: usize = CONTROLLER_RESPONSE_MAGIC.len() + 3 * 4;
-const MAX_CONTROLLER_RESPONSE_BYTES: usize = CONTROLLER_RESPONSE_PREFIX
-    + crate::security_epoch::scheduled_backup::MAX_PAYLOAD
-    + 2 * MAX_DATA_BYTES;
+pub(in crate::security_epoch::native_enrollment) const MAX_CONTROLLER_RESPONSE_BYTES: usize =
+    CONTROLLER_RESPONSE_PREFIX
+        + crate::security_epoch::scheduled_backup::MAX_PAYLOAD
+        + 2 * MAX_DATA_BYTES;
 pub(in crate::security_epoch::native_enrollment) const CONTROLLER_RESPONSE_PURPOSE: &str =
     "scheduled-backup-held-controller-response-v1";
 pub(in crate::security_epoch::native_enrollment) const ISSUER_CONTROLLER_CHALLENGE_PURPOSE: &str =
@@ -1199,6 +1200,14 @@ pub(in crate::security_epoch) fn encode_capture_data(
 
 /// Exactly one binary framing and one strict map codec. No old standalone
 /// Pending JSON or third image packet is accepted as packet one.
+#[cfg(any(target_os = "linux", test))]
+pub(in crate::security_epoch) fn capture_pending_wire_data(bytes: &[u8]) -> Result<&[u8]> {
+    // Reuse the complete strict codec before returning the original slice.
+    // Reserialization must not select the response's Pending commitment.
+    decode_capture_data(bytes)?;
+    Ok(&bytes[CAPTURE_PREFIX_BYTES..])
+}
+
 pub(in crate::security_epoch) fn decode_capture_data(bytes: &[u8]) -> Result<CapturePacketData> {
     ensure!(
         bytes.len() > CAPTURE_PREFIX_BYTES
