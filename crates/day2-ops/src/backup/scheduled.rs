@@ -816,7 +816,9 @@ mod tests {
             return false;
         };
         let run: String = run.chars().filter(|c| !c.is_whitespace()).collect();
-        run.matches("letoutcome=automation::run_scheduled_backup(").count() == 1
+        run.matches("letoutcome=automation::run_scheduled_backup(")
+            .count()
+            == 1
             && !run.contains("automation::run(")
             && run.contains("&runner,&instance,&app,&output,session.upload.is_some(),")
             && run.matches("session.finish(outcome)").count() == 1
