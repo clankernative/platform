@@ -3405,7 +3405,9 @@ mod retained_narrow_tests {
         // Clock primitives only, never a native process/role or Ready owner.
         let mut original = parent(b"courier-negative-child");
         let mut pending = PendingNativeNarrow::empty();
-        let mut child = original.narrow_retained(5, Duration::from_secs(103), &mut pending).unwrap();
+        let mut child = original
+            .narrow_retained(5, Duration::from_secs(103), &mut pending)
+            .unwrap();
         assert_eq!(original.deadline, Duration::from_secs(105));
         assert_eq!(child.deadline, Duration::from_secs(103));
         assert!(Rc::ptr_eq(&original.observation, &child.observation));

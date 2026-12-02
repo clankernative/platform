@@ -178,15 +178,22 @@ impl CourierAttempt {
             native.post_namespace(original)?;
             native.post_courier_self_root(original)?;
             self.post_greeting_actual(original)?;
-            self.greeting_sender.as_mut().context("native_issuer_courier_sender_missing")?
+            self.greeting_sender
+                .as_mut()
+                .context("native_issuer_courier_sender_missing")?
                 .post_retained(original)?;
-            let comparison = native.courier_comparison.as_ref()
+            let comparison = native
+                .courier_comparison
+                .as_ref()
                 .context("native_issuer_courier_comparison_missing")?;
             // The preceding real retained process/namespace/sender checks bind
             // these immutable observations. Qualify boot/time/user BEFORE any
             // remote absolute sample comparison or narrowed deadline arithmetic.
             compare_courier_clock_data(&comparison.issuer, &comparison.courier)?;
-            let greeting = self.greeting.as_ref().context("native_issuer_courier_greeting_missing")?;
+            let greeting = self
+                .greeting
+                .as_ref()
+                .context("native_issuer_courier_greeting_missing")?;
             let sample = original.sample()?;
             ensure!(
                 std::time::Duration::from_nanos(greeting.original.sample_ns) <= sample.elapsed,
@@ -200,10 +207,18 @@ impl CourierAttempt {
                 std::time::Duration::from_nanos(greeting.original.deadline_ns),
                 &mut self.preparation_narrow,
             )?);
-            let child = self.preparation_child.as_mut().expect("installed actual negative child");
-            self.preparation_child_guard = Some(super::owner::BackupSubmitOriginal::capture(child)?);
-            self.preparation_parent.as_mut().expect("retained actual parent guard").check(original)?;
-            self.preparation_nonce = Some(protocol::nonce("scheduled-backup-courier-ready-challenge")?);
+            let child = self
+                .preparation_child
+                .as_mut()
+                .expect("installed actual negative child");
+            self.preparation_child_guard =
+                Some(super::owner::BackupSubmitOriginal::capture(child)?);
+            self.preparation_parent
+                .as_mut()
+                .expect("retained actual parent guard")
+                .check(original)?;
+            self.preparation_nonce =
+                Some(protocol::nonce("scheduled-backup-courier-ready-challenge")?);
             original.remaining()?;
             let child_sample = child.sample()?;
             // A sibling can advance the shared cached observation. Use THIS
@@ -222,40 +237,61 @@ impl CourierAttempt {
                 Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
                 _ => anyhow::bail!("native_issuer_courier_greeting_profile"),
             };
-            ensure!(packet.bytes > 0 && packet.bytes <= self.greeting_wire.len(),
-                "native_issuer_courier_greeting_bound");
+            ensure!(
+                packet.bytes > 0 && packet.bytes <= self.greeting_wire.len(),
+                "native_issuer_courier_greeting_bound"
+            );
             let actor = |data: &ProcessData| -> Result<backup_handoff::CourierActorData> {
                 let namespace = |name: &str| -> Result<backup_handoff::CourierNamespaceData> {
-                    let &(device, inode) = data.namespaces.get(name)
+                    let &(device, inode) = data
+                        .namespaces
+                        .get(name)
                         .context("native_issuer_courier_namespace_catalog")?;
                     Ok(backup_handoff::CourierNamespaceData { device, inode })
                 };
                 Ok(backup_handoff::CourierActorData {
-                    code: data.code.clone(), start_ticks: data.start_ticks, boot: data.boot.clone(),
+                    code: data.code.clone(),
+                    start_ticks: data.start_ticks,
+                    boot: data.boot.clone(),
                     namespaces: backup_handoff::CourierNamespaceCatalogData {
-                        cgroup: namespace("cgroup")?, mnt: namespace("mnt")?, pid: namespace("pid")?,
-                        time: namespace("time")?, time_for_children: namespace("time_for_children")?,
+                        cgroup: namespace("cgroup")?,
+                        mnt: namespace("mnt")?,
+                        pid: namespace("pid")?,
+                        time: namespace("time")?,
+                        time_for_children: namespace("time_for_children")?,
                         user: namespace("user")?,
                     },
                 })
             };
             self.preparation_data = Some(backup_handoff::CourierReadyData {
-                policy: issuer.policy.digest()?, issuer_generation: issuer.certificate.digest()?,
+                policy: issuer.policy.digest()?,
+                issuer_generation: issuer.certificate.digest()?,
                 courier_request: backup_handoff::courier_request_commitment_data(
-                    &self.greeting_wire[..packet.bytes])?,
-                intent: greeting.intent.clone(), pending: greeting.pending.clone(),
+                    &self.greeting_wire[..packet.bytes],
+                )?,
+                intent: greeting.intent.clone(),
+                pending: greeting.pending.clone(),
                 receiver_challenge: greeting.receiver_challenge.clone(),
-                issuer_challenge: self.preparation_nonce.as_ref().expect("retained actual nonce").clone(),
-                issuer_self: comparison.issuer_self_root.clone(), issuer: actor(&comparison.issuer)?,
+                issuer_challenge: self
+                    .preparation_nonce
+                    .as_ref()
+                    .expect("retained actual nonce")
+                    .clone(),
+                issuer_self: comparison.issuer_self_root.clone(),
+                issuer: actor(&comparison.issuer)?,
                 // BOTH actual roots were independently checked against this
                 // received packet before comparison was stored. Copying equal
                 // historical DATA does not replace either retained native root.
                 job_message: comparison.courier_root.clone(),
                 job_connection: comparison.courier_root.clone(),
-                job: actor(&comparison.courier)?, job_original: greeting.original.clone(),
+                job: actor(&comparison.courier)?,
+                job_original: greeting.original.clone(),
                 issuer_original: interval,
             });
-            self.preparation_data.as_ref().expect("retained unsigned DATA").validate_data()?;
+            self.preparation_data
+                .as_ref()
+                .expect("retained unsigned DATA")
+                .validate_data()?;
             Ok(())
         }));
         let bound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -271,16 +307,24 @@ impl CourierAttempt {
 
     /// Real parent and negative child are independent. A successful narrow
     /// never tightened the parent in place, and no DTO is a replacement clock.
-    pub(super) fn post_unsigned_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(super) fn post_unsigned_original(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
         if !self.preparation_attempted {
             return Ok(());
         }
         let parent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.preparation_parent.as_mut().context("native_issuer_courier_parent_missing")?
+            self.preparation_parent
+                .as_mut()
+                .context("native_issuer_courier_parent_missing")?
                 .check(original)
         }));
         let child_guard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match (&mut self.preparation_child, &mut self.preparation_child_guard) {
+            match (
+                &mut self.preparation_child,
+                &mut self.preparation_child_guard,
+            ) {
                 (Some(child), Some(guard)) => guard.check(child),
                 (Some(child), None) => {
                     // Capture may have failed after the actual child was
@@ -290,8 +334,12 @@ impl CourierAttempt {
                         child.remaining().map(|_| ())
                     }));
                     crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-                        Ok(Err(anyhow::anyhow!("native_issuer_courier_child_guard_missing"))), clock,
-                    ]).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                        Ok(Err(anyhow::anyhow!(
+                            "native_issuer_courier_child_guard_missing"
+                        ))),
+                        clock,
+                    ])
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
                 }
                 (None, _) => {
                     // narrow_retained may have installed a child in this SAME
@@ -308,14 +356,19 @@ impl CourierAttempt {
         let parent_clock = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             original.remaining().map(|_| ())
         }));
-        if [&parent, &child_guard, &parent_clock].iter()
-            .any(|post| !matches!(post, Ok(Ok(())))) {
+        if [&parent, &child_guard, &parent_clock]
+            .iter()
+            .any(|post| !matches!(post, Ok(Ok(()))))
+        {
             self.refuse();
             original.refuse();
         }
         crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            parent, child_guard, parent_clock,
-        ]).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            parent,
+            child_guard,
+            parent_clock,
+        ])
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     fn post_greeting_actual(&mut self, original: &mut NativeAcquisition) -> Result<()> {
@@ -324,7 +377,10 @@ impl CourierAttempt {
             _ => anyhow::bail!("native_issuer_courier_packet_unvalidated"),
         };
         let actual = pidfs_data(packet.process.as_fd(), original)?;
-        ensure!(Some(&actual) == self.greeting_pidfs.as_ref(), "native_issuer_courier_packet_changed");
+        ensure!(
+            Some(&actual) == self.greeting_pidfs.as_ref(),
+            "native_issuer_courier_packet_changed"
+        );
         Ok(())
     }
 
@@ -379,9 +435,15 @@ impl CourierAttempt {
         self.greeting_receive.refuse();
         self.capture_receive.refuse();
         self.preparation_narrow.refuse();
-        if let Some(parent) = &self.preparation_parent { parent.refuse(); }
-        if let Some(child) = &mut self.preparation_child { child.refuse(); }
-        if let Some(guard) = &self.preparation_child_guard { guard.refuse(); }
+        if let Some(parent) = &self.preparation_parent {
+            parent.refuse();
+        }
+        if let Some(child) = &mut self.preparation_child {
+            child.refuse();
+        }
+        if let Some(guard) = &self.preparation_child_guard {
+            guard.refuse();
+        }
         if let Some(sender) = &mut self.greeting_sender {
             sender.refuse();
         }
@@ -421,23 +483,37 @@ mod courier_preparation_clock_tests {
         // authenticated Ready or protected CREATE is fabricated here.
         let mut original = NativeAcquisition::fixture(
             day2_capabilities::Digest::new(b"courier-partial-clock-model"),
-            std::process::id(), Duration::from_secs(100), Duration::from_secs(5),
+            std::process::id(),
+            Duration::from_secs(100),
+            Duration::from_secs(5),
         );
         let mut attempt = CourierAttempt::empty();
         attempt.preparation_attempted = true;
-        attempt.preparation_parent = Some(super::super::owner::BackupSubmitOriginal::capture(&mut original).unwrap());
+        attempt.preparation_parent =
+            Some(super::super::owner::BackupSubmitOriginal::capture(&mut original).unwrap());
         (original, attempt)
     }
 
     #[test]
     fn actual_partial_courier_post_never_treats_no_returned_child_as_not_entered() {
         let (mut original, mut attempt) = entered_clock_only();
-        let failure = attempt.preparation_narrow.enter(&mut original, None).unwrap();
+        let failure = attempt
+            .preparation_narrow
+            .enter(&mut original, None)
+            .unwrap();
         assert!(attempt.preparation_child.is_none());
         let error = attempt.post_unsigned_original(&mut original).unwrap_err();
-        assert_eq!(error.to_string(), "native_issuer_courier_child_partial_or_missing");
+        assert_eq!(
+            error.to_string(),
+            "native_issuer_courier_child_partial_or_missing"
+        );
         assert!(original.remaining().is_err());
-        assert!(attempt.preparation_narrow.enter(&mut original, None).is_err());
+        assert!(
+            attempt
+                .preparation_narrow
+                .enter(&mut original, None)
+                .is_err()
+        );
         fixture_observe_at(&mut original, Duration::from_secs(101));
         assert!(attempt.post_unsigned_original(&mut original).is_err());
         assert!(original.remaining().is_err());
@@ -448,15 +524,26 @@ mod courier_preparation_clock_tests {
     #[test]
     fn actual_partial_courier_post_refuses_a_retained_child_without_its_captured_guard() {
         let (mut original, mut attempt) = entered_clock_only();
-        attempt.preparation_child = Some(original.narrow_retained(
-            5, Duration::from_secs(103), &mut attempt.preparation_narrow,
-        ).unwrap());
+        attempt.preparation_child = Some(
+            original
+                .narrow_retained(5, Duration::from_secs(103), &mut attempt.preparation_narrow)
+                .unwrap(),
+        );
         assert!(attempt.preparation_child_guard.is_none());
         let error = attempt.post_unsigned_original(&mut original).unwrap_err();
-        assert_eq!(error.to_string(), "native_issuer_courier_child_guard_missing");
-        assert_eq!(original.historical_interval_observation().2, Duration::from_secs(105));
+        assert_eq!(
+            error.to_string(),
+            "native_issuer_courier_child_guard_missing"
+        );
+        assert_eq!(
+            original.historical_interval_observation().2,
+            Duration::from_secs(105)
+        );
         let child = attempt.preparation_child.as_mut().unwrap();
-        assert_eq!(child.historical_interval_observation().2, Duration::from_secs(103));
+        assert_eq!(
+            child.historical_interval_observation().2,
+            Duration::from_secs(103)
+        );
         assert!(child.remaining().is_err());
         assert!(original.remaining().is_err());
         assert!(attempt.preparation_data.is_none());
@@ -465,18 +552,33 @@ mod courier_preparation_clock_tests {
     #[test]
     fn actual_partial_courier_post_samples_child_after_parent_failure_and_keeps_first_error() {
         let (mut original, mut attempt) = entered_clock_only();
-        attempt.preparation_child = Some(original.narrow_retained(
-            5, Duration::from_secs(103), &mut attempt.preparation_narrow,
-        ).unwrap());
+        attempt.preparation_child = Some(
+            original
+                .narrow_retained(5, Duration::from_secs(103), &mut attempt.preparation_narrow)
+                .unwrap(),
+        );
         attempt.preparation_parent = None;
-        fixture_observe_at(attempt.preparation_child.as_mut().unwrap(), Duration::from_secs(101));
+        fixture_observe_at(
+            attempt.preparation_child.as_mut().unwrap(),
+            Duration::from_secs(101),
+        );
         let error = attempt.post_unsigned_original(&mut original).unwrap_err();
         assert_eq!(error.to_string(), "native_issuer_courier_parent_missing");
         // Refusal alone cannot advance this observation. It proves the actual
         // child sample ran even after the independent parent post failed.
-        assert_eq!(original.historical_interval_observation().3, Duration::from_secs(101));
+        assert_eq!(
+            original.historical_interval_observation().3,
+            Duration::from_secs(101)
+        );
         assert!(original.remaining().is_err());
-        assert!(attempt.preparation_child.as_mut().unwrap().remaining().is_err());
+        assert!(
+            attempt
+                .preparation_child
+                .as_mut()
+                .unwrap()
+                .remaining()
+                .is_err()
+        );
     }
 }
 
