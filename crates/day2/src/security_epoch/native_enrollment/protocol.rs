@@ -88,10 +88,14 @@ impl PidfsComparisonData {
 
 /// Canonical UUID spelling only. This observes no boot or native authority.
 fn canonical_boot_data(value: &str) -> bool {
-    value.len() == 36 && value.bytes().enumerate().all(|(at, byte)| {
-        if [8, 13, 18, 23].contains(&at) { byte == b'-' }
-        else { byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte) }
-    })
+    value.len() == 36
+        && value.bytes().enumerate().all(|(at, byte)| {
+            if [8, 13, 18, 23].contains(&at) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+            }
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
