@@ -23364,6 +23364,10 @@
           "signature": "pub (super) fn serve (issuer : & mut IssuerOwner , state : & mut IssuerState , channel : & mut Channel , acquisition : & mut NativeAcquisition , costs : & Costs , attempt : & mut IssuerConnectionAttempt) -> Result < () >"
         },
         {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+        },
+        {
           "owner": "IssuerConnectionAttempt",
           "signature": "fn require_binding (& mut self , socket : & std :: rc :: Rc < std :: fs :: File > , original : & mut NativeAcquisition) -> Result < () >"
         },
