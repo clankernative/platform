@@ -9708,7 +9708,12 @@ fn issuer_root_accept_contract(source: &str) -> bool {
 #[test]
 fn actual_issuer_root_installs_raw_accept_before_allocation_and_all_partial_resource_posts() {
     let source = include_str!("channel/issuer_request.rs");
-    let cyclic = outer_actual_call_target(source,"IssuerRequestRoot < 'issuer >","accept_next","Rc::new_cyclic");
+    let cyclic = outer_actual_call_target(
+        source,
+        "IssuerRequestRoot < 'issuer >",
+        "accept_next",
+        "Rc::new_cyclic",
+    );
     assert!(issuer_root_accept_contract(source));
     for (method, from, to) in [
         (
@@ -9890,10 +9895,19 @@ fn issuer_root_owner_contract(birth: &str, service: &str, root: &str) -> bool {
     for source in [birth, service, root] {
         sites.visit_file(&syn::parse_file(source).unwrap());
     }
-    let capture = outer_selected_method(root,"IssuerRequestRoot < 'issuer >","capture");
-    let captured: syn::Block = syn::parse_quote!({ Self { issuer, purpose:None, original:None,
-        accepted_file:None, accepted:None, channel:None,
-        native:IssuerConnectionAttempt::empty(), courier:CourierAttempt::empty(), } });
+    let capture = outer_selected_method(root, "IssuerRequestRoot < 'issuer >", "capture");
+    let captured: syn::Block = syn::parse_quote!({
+        Self {
+            issuer,
+            purpose: None,
+            original: None,
+            accepted_file: None,
+            accepted: None,
+            channel: None,
+            native: IssuerConnectionAttempt::empty(),
+            courier: CourierAttempt::empty(),
+        }
+    });
     let state = outer_selected_method(service, "IssuerState", "require_issuer");
     let expected: syn::Block = syn::parse_quote!({
         let checked = (|| {
@@ -9917,7 +9931,8 @@ fn issuer_root_owner_contract(birth: &str, service: &str, root: &str) -> bool {
         .iter()
         .filter(|f| matches!(&f.ident,Some(i) if i=="_born"))
         .collect::<Vec<_>>();
-    canonical(capture.block.to_token_stream()).to_string()==canonical(captured.to_token_stream()).to_string()
+    canonical(capture.block.to_token_stream()).to_string()
+        == canonical(captured.to_token_stream()).to_string()
         && sites.0 == 1
         && seal.attrs.is_empty()
         && matches!(seal.vis, syn::Visibility::Inherited)
