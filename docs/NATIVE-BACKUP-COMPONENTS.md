@@ -4,8 +4,40 @@
 image and canonical archive components. No production requester, enrolled owner,
 native authorization constructor, destination grant, signing/CLI/HTTP route or
 live supplier is installed. The scheduled requester policy was adopted on
-November 22, 2026; adoption alone does not supply its native owners. Ordinary
+November 22, 2026; adoption alone supplies no native owners. Ordinary
 native-backup refusal and schedule suspension remain in place.
+
+The scheduled success record is one closed format-1 JSON line, at most 2,048
+bytes including its newline. It contains fixed kind/phase tags, semantic
+manifest/app/scope commitments, historical artifact/database digests,
+provider-database and companion-root counts, and, only after actual successful
+upload, the selected-destination commitment, canonical UTC run stamp and
+acknowledged object/byte counters. Local paths, instance identities, authority
+and resource objects, provider/companion maps, raw bucket/prefix/COMPLETE URLs
+and provider messages are excluded. The manifest digest is the existing
+`security_restore_digest`: semantic metadata, not the full native archive bytes
+and inventory. Counts and hashes are historical DATA, never current authority.
+
+App and scope commitments use compact JSON tuples with domains
+`day2-scheduled-backup-app-v1` and `day2-scheduled-backup-scope-v1`. The
+destination commitment hashes the compact JSON tuple of
+`day2-scheduled-backup-destination-v1`, selected bucket, full selected prefix
+and its derived `gs://.../COMPLETE` URI. The ordinary uploader's single existing
+pre-capture timestamp is retained; no new clock is sampled for the record.
+This timestamp route is not an admitted native scheduler slot.
+
+The rollout consumer uses this schema in place. It rejects duplicate/unknown
+fields, cross-phase data, trailing data and oversized lines, rederives the full
+prefix from its independently selected base and the checked stamp, and compares
+the app/artifact/destination plus the existing counter conditions. All existing
+Job/Pod/image/node/instance/PVC checks remain. Scope and manifest commitments
+are historical producer metadata, not independent consumer scope/archive checks.
+The complete Manifest remains owned by the broker through its final exclusion
+postcheck. Serialization and bounds checks occur before that post; its successful
+tail only returns the already prepared DATA. An invalid record after an upload
+withholds success and never retries or asserts the remote write was absent.
+Child/library stderr and the final parent error line are separate work; this
+success codec does not qualify the complete log or a genuine native backup.
 
 The RAM copier exclusively borrows the real read-only SQLite transaction, pins
 its main snapshot, and copies at most sixteen pages per explicit step. The borrow
