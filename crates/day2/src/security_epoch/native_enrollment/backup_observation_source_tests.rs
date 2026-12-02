@@ -5505,12 +5505,15 @@ fn ack_custody_contract(source: &str) -> bool {
     let refuse = selected_method(source, "PendingScheduledBackupAck", "refuse");
     let capture = selected_method(source, "PendingScheduledBackupAck", "capture");
     drop.contains(&fragment("self.refuse();"))
-        && refuse == fragment("fn refuse(&mut self) {
+        && refuse
+            == fragment(
+                "fn refuse(&mut self) {
             self.original.refuse();
             self.receive.refuse();
             self.sender_attempt.refuse();
             if let Some(sender) = &mut self.sender { sender.refuse(); }
-        }")
+        }",
+            )
         && capture.contains(&fragment("receive: net::PidfdReceiveAttempt::new()"))
         && capture.contains(&fragment("original: original.retained_refusal()"))
         && post.contains(&fragment(
