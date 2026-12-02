@@ -10204,8 +10204,8 @@ fn actual_courier_runtime_observation_keeps_real_sender_fixed_before_source_and_
     let source=include_str!("process/backup_anchor.rs");
     assert!(retained_courier_runtime_contract(source));
     let runtime=outer_actual_call_target(source,"PendingJobSender","observe_before_source_borrowed","scheduled_runtime::current");
-    let retention=format!("self.observation=Some({runtime});");
-    let bypass=format!("let observation={runtime};");
+    let retention=format!("self.observation=Some({runtime}?);");
+    let bypass=format!("let observation={runtime}?;");
     for(from,to)in[
         ("!std::mem::replace(&mut self.observation_attempted,true)","true"),
         ("self.require_checked()?;",""),
