@@ -1566,6 +1566,68 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn actual_courier_duplicate_exhaustion_is_isolated_and_keeps_the_original_packet() -> Result<()> {
+        const CASE: &str = "security_epoch::native_enrollment::process::backup_anchor::tests::courier_duplicate_exhaustion_child";
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", CASE, "--ignored", "--nocapture"])
+            .env("DAY2_BACKUP_COURIER_DUP_CHILD", "1")
+            .output()?;
+        ensure!(output.status.success(), "courier_duplicate_child_refused");
+        let stdout = std::str::from_utf8(&output.stdout)?;
+        ensure!(
+            stdout.contains(&format!("test {CASE} ... ok"))
+                && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+            "courier_duplicate_child_case_not_executed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "actual resource-exhaustion child; mandatory parent runs this exact case"]
+    fn courier_duplicate_exhaustion_child() -> Result<()> {
+        ensure!(std::env::var_os("DAY2_BACKUP_COURIER_DUP_CHILD").is_some());
+        let packet = self_packet()?;
+        let before = rustix::fs::fstat(&packet.process)?;
+        let (socket, _other) = pair()?;
+        let mut pending = PendingJobSender::capture(Rc::new(File::from(socket)));
+        let mut original = NativeAcquisition::begin(5)?;
+        // Only this fresh child changes its soft descriptor limit. No shared
+        // harness limit, process table, native permission or clock is changed.
+        let previous = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+        let limit = previous.current.unwrap_or(64).min(64);
+        ensure!(limit >= 16, "courier_duplicate_fixture_descriptor_limit");
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, rustix::process::Rlimit {
+            current: Some(limit), maximum: previous.maximum,
+        })?;
+        let mut held = Vec::new();
+        loop {
+            match rustix::fs::open("/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()) {
+                Ok(fd) => held.push(fd),
+                Err(rustix::io::Errno::MFILE) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let error = pending.admit_courier_borrowed(
+            &packet, &Digest::new(b"no actor may be admitted"), &mut original,
+        ).unwrap_err();
+        // Release only the fixture's filler descriptors after all real posts.
+        drop(held);
+        assert_eq!(error.downcast_ref::<rustix::io::Errno>(), Some(&rustix::io::Errno::MFILE));
+        assert!(matches!(pending.progress, SenderProgress::Refused));
+        assert!(pending.courier_message_input.is_none() && pending.courier_message_visibility.is_none());
+        assert!(pending.process.is_none() && pending.connector.is_none() && pending.sender.is_none());
+        let after = rustix::fs::fstat(&packet.process)?;
+        assert_eq!((before.st_dev, before.st_ino), (after.st_dev, after.st_ino));
+        let mut later = NativeAcquisition::begin(5)?;
+        assert!(pending.admit_courier_borrowed(
+            &packet, &Digest::new(b"recovery cannot restore the spent attempt"), &mut later,
+        ).is_err());
+        drop(pending);
+        assert!(rustix::io::fcntl_getfd(&packet.process)?.contains(rustix::io::FdFlags::CLOEXEC));
+        Ok(())
+    }
+
     fn received(process: &File, socket: &File) -> Result<net::ReceivedPidfdRightsPacket> {
         let (recv, send) = pair()?;
         receiver(&recv)?;
