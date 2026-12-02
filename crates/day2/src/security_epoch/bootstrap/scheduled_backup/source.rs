@@ -1667,6 +1667,9 @@ mod source_parent_tests {
                 let source = &mut *self.source;
                 source.loan.send_page_fixed(self.transfer)?;
                 self.check_source()?;
+                let source = &mut *self.source;
+                source.loan.receive_issuer_challenge_fixed(self.transfer)?;
+                self.check_source()?;
                 self.transfer.prepare_publication_fixed()?;
                 self.check_source()?;
                 self.source.loan.capture_ack_attempt_fixed(self.transfer)
@@ -1690,6 +1693,7 @@ mod source_parent_tests {
             "source.loan.send_capture_fixed(transfer)?;",
             "source.loan.send_page_fixed(self.transfer)?;",
             "self.transfer.prepare_publication_fixed()?;",
+            "source.loan.receive_issuer_challenge_fixed(self.transfer)?;",
         ] {
             let removed: syn::Stmt = syn::parse_str(removed).unwrap();
             let target = removed.layout_tokens();
