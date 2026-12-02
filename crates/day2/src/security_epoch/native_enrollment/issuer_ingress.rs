@@ -223,6 +223,25 @@ mod tests {
                             let boundary=trace.iter().position(|id|*id==last_post).unwrap();
                             assert!(trace.iter().enumerate().all(|(at,id)|!(200..300).contains(id)||at>boundary));
                             assert_eq!(trace.last(),Some(&300));
+                            let expected_held=[0,1,2,2,3,3][cut];
+                            let admitted=|events:&[usize]| {
+                                let Some(export)=events.iter().position(|id|*id==300) else {return false;};
+                                let mut disposed=events.iter().enumerate()
+                                    .filter(|(_,id)|(200..300).contains(*id))
+                                    .map(|(at,id)|(at,*id)).collect::<Vec<_>>();
+                                if disposed.iter().any(|(at,_)|*at<=boundary || *at>=export) {return false;}
+                                disposed.sort_by_key(|(_,id)|*id);
+                                disposed.iter().map(|(_,id)|*id).collect::<Vec<_>>()
+                                    == (200..200+expected_held).collect::<Vec<_>>()
+                            };
+                            assert!(admitted(&trace));
+                            if expected_held>0 {
+                                let omitted=trace.iter().copied().filter(|id|!(200..300).contains(id)).collect::<Vec<_>>();
+                                assert!(!admitted(&omitted),"missing explicit disposal must fail before automatic Drop");
+                                let mut delayed=omitted;
+                                delayed.extend(200..200+expected_held);
+                                assert!(!admitted(&delayed),"disposal after exporter must fail");
+                            }
                         }
                     }
                 }
