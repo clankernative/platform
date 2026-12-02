@@ -179,7 +179,9 @@ pub(in crate::security_epoch) struct PendingArchiveTransferState {
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
     sending: Option<day2_completion_page::PendingPublication>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
-    prepared: Option<Result<day2_completion_page::ReadyPublication, day2_completion_page::FailedPublication>>,
+    prepared: Option<
+        Result<day2_completion_page::ReadyPublication, day2_completion_page::FailedPublication>,
+    >,
 }
 
 /// Resource-only storage owned by the actual outer saved action. It supplies
@@ -332,9 +334,13 @@ impl PendingArchiveTransferState {
         let requested = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
             let spent = std::mem::replace(&mut self.publication_preparation_attempted, true);
             ensure!(
-                !spent && !self.refused && self.capture_posts_complete
-                    && self.capture_sending_attempted && self.page_sending_attempted
-                    && self.signing_attempted && self.pending.is_some(),
+                !spent
+                    && !self.refused
+                    && self.capture_posts_complete
+                    && self.capture_sending_attempted
+                    && self.page_sending_attempted
+                    && self.signing_attempted
+                    && self.pending.is_some(),
                 "backup_publication_preparation_spent"
             );
             #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8")))]
@@ -343,8 +349,12 @@ impl PendingArchiveTransferState {
             }
             #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
             {
-                ensure!(self.prepared.is_none(), "backup_publication_outcome_occupied");
-                self.sending.as_mut()
+                ensure!(
+                    self.prepared.is_none(),
+                    "backup_publication_outcome_occupied"
+                );
+                self.sending
+                    .as_mut()
                     .ok_or_else(|| anyhow::anyhow!("backup_pending_page_missing"))?
                     .prepare()?;
                 Ok(())
@@ -363,7 +373,8 @@ impl PendingArchiveTransferState {
         // the same backing; move the ENTIRE into_ready result, never only its
         // error. No source/descriptor post or rethrow precedes installation.
         #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
-        if self.publication_preparation_attempted && self.prepared.is_none()
+        if self.publication_preparation_attempted
+            && self.prepared.is_none()
             && let Some(page) = self.sending.take()
         {
             self.prepared = Some(page.into_ready());
@@ -375,7 +386,11 @@ impl PendingArchiveTransferState {
             Err(panic) => resume_unwind(panic),
             Ok(Err(error)) => Err(error),
             Ok(Ok(())) => {
-                #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8")))]
+                #[cfg(not(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_has_atomic = "8"
+                )))]
                 {
                     unreachable!("unsupported platform refused above")
                 }
@@ -1289,123 +1304,268 @@ mod tests {
     }
 
     fn publication_preparation_guard(source: &str) -> bool {
-        let prepare = owned_method(source, "PendingArchiveTransferState", "prepare_publication_fixed");
-        let retain = owned_method(source, "PendingArchiveTransferState", "retain_publication_preparation");
+        let prepare = owned_method(
+            source,
+            "PendingArchiveTransferState",
+            "prepare_publication_fixed",
+        );
+        let retain = owned_method(
+            source,
+            "PendingArchiveTransferState",
+            "retain_publication_preparation",
+        );
         let handoff = owned_method(source, "CapturedNativeBackupArchive", "handoff_fixed");
         let p = prepare.block.to_token_stream().to_string();
         let r = retain.block.to_token_stream().to_string();
         let h = handoff.block.to_token_stream().to_string();
-        let field: syn::Type = syn::parse_quote!(Option<Result<day2_completion_page::ReadyPublication, day2_completion_page::FailedPublication>>);
+        let field: syn::Type = syn::parse_quote!(
+            Option<
+                Result<
+                    day2_completion_page::ReadyPublication,
+                    day2_completion_page::FailedPublication,
+                >,
+            >
+        );
         let parsed = syn::parse_file(source).unwrap();
         let whole_outcome = parsed.items.iter().any(|item| match item {
-            syn::Item::Struct(item) if item.ident == "PendingArchiveTransferState" => item.fields.iter().any(|f| f.ident.as_ref().is_some_and(|n| n == "prepared") && f.ty.to_token_stream().to_string() == field.to_token_stream().to_string()),
+            syn::Item::Struct(item) if item.ident == "PendingArchiveTransferState" => {
+                item.fields.iter().any(|f| {
+                    f.ident.as_ref().is_some_and(|n| n == "prepared")
+                        && f.ty.to_token_stream().to_string() == field.to_token_stream().to_string()
+                })
+            }
             _ => false,
         });
-        whole_outcome && matches!(prepare.vis, syn::Visibility::Inherited)
+        whole_outcome
+            && matches!(prepare.vis, syn::Visibility::Inherited)
             && matches!(retain.vis, syn::Visibility::Inherited)
-            && ordered(&p, &["let requested = catch_unwind", "std :: mem :: replace (& mut self . publication_preparation_attempted , true)", "! spent && ! self . refused", "self . capture_posts_complete", "self . page_sending_attempted", "self . prepared . is_none", "self . sending . as_mut", ". prepare () ?", "self . retain_publication_preparation (requested)"])
+            && ordered(
+                &p,
+                &[
+                    "let requested = catch_unwind",
+                    "std :: mem :: replace (& mut self . publication_preparation_attempted , true)",
+                    "! spent && ! self . refused",
+                    "self . capture_posts_complete",
+                    "self . page_sending_attempted",
+                    "self . prepared . is_none",
+                    "self . sending . as_mut",
+                    ". prepare () ?",
+                    "self . retain_publication_preparation (requested)",
+                ],
+            )
             && p.matches(". prepare ()").count() == 1
-            && p.matches("self . retain_publication_preparation (requested)").count() == 1
-            && ordered(&r, &["self . publication_preparation_attempted && self . prepared . is_none", "let Some (page) = self . sending . take ()", "self . prepared = Some (page . into_ready ())", "if ! matches ! (& requested", "self . refuse_data ()", "match requested", "Err (panic) => resume_unwind (panic)", "Ok (Err (error)) => Err (error)", "match self . prepared . as_ref ()", "Some (Ok (_)) => Ok (())", "failed . error_data ()"])
+            && p.matches("self . retain_publication_preparation (requested)")
+                .count()
+                == 1
+            && ordered(
+                &r,
+                &[
+                    "self . publication_preparation_attempted && self . prepared . is_none",
+                    "let Some (page) = self . sending . take ()",
+                    "self . prepared = Some (page . into_ready ())",
+                    "if ! matches ! (& requested",
+                    "self . refuse_data ()",
+                    "match requested",
+                    "Err (panic) => resume_unwind (panic)",
+                    "Ok (Err (error)) => Err (error)",
+                    "match self . prepared . as_ref ()",
+                    "Some (Ok (_)) => Ok (())",
+                    "failed . error_data ()",
+                ],
+            )
             && r.matches("self . prepared =").count() == 1
             && r.matches("self . sending . take ()").count() == 1
             && !r.contains(" ?")
-            && !["prepared = None", "publication_preparation_attempted = false", ". publish (", "drop (", "dispose (", "unwrap_err ("].iter().any(|bad| p.contains(bad) || r.contains(bad))
-            && ordered(&h, &["source . loan . send_page_fixed (self . transfer) ?", "self . check_source () ?", "self . transfer . prepare_publication_fixed () ?", "self . check_source () ?", "self . source . loan . capture_ack_attempt_fixed (self . transfer)", "let source = catch_unwind", "let descriptor = catch_unwind"])
-            && h.matches("self . transfer . prepare_publication_fixed ()").count() == 1
+            && ![
+                "prepared = None",
+                "publication_preparation_attempted = false",
+                ". publish (",
+                "drop (",
+                "dispose (",
+                "unwrap_err (",
+            ]
+            .iter()
+            .any(|bad| p.contains(bad) || r.contains(bad))
+            && ordered(
+                &h,
+                &[
+                    "source . loan . send_page_fixed (self . transfer) ?",
+                    "self . check_source () ?",
+                    "self . transfer . prepare_publication_fixed () ?",
+                    "self . check_source () ?",
+                    "self . source . loan . capture_ack_attempt_fixed (self . transfer)",
+                    "let source = catch_unwind",
+                    "let descriptor = catch_unwind",
+                ],
+            )
+            && h.matches("self . transfer . prepare_publication_fixed ()")
+                .count()
+                == 1
     }
 
     #[test]
     fn actual_publication_preparation_retains_whole_outcome_before_every_post_and_primary_return() {
-        let source = include_str!("source.rs").split("\n#[cfg(test)]\nmod tests").next().unwrap();
+        let source = include_str!("source.rs")
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
         assert!(publication_preparation_guard(source));
         for (from, to) in [
             (".prepare()?;", ";"),
             ("self.retain_publication_preparation(requested)", "Ok(())"),
-            ("self.prepared = Some(page.into_ready());", "self.prepared = Some(page.into_ready()); self.prepared = None;"),
-            ("self.prepared = Some(page.into_ready());", "self.prepared = Some(Ok(page.into_ready().map_err(|failure| failure.error_data())?));"),
-            ("self.prepared = Some(page.into_ready());", "drop(page.into_ready());"),
-            ("self.prepared = Some(page.into_ready());", "self.prepared = Some(page.into_ready()); self.publication_preparation_attempted = false;"),
+            (
+                "self.prepared = Some(page.into_ready());",
+                "self.prepared = Some(page.into_ready()); self.prepared = None;",
+            ),
+            (
+                "self.prepared = Some(page.into_ready());",
+                "self.prepared = Some(Ok(page.into_ready().map_err(|failure| failure.error_data())?));",
+            ),
+            (
+                "self.prepared = Some(page.into_ready());",
+                "drop(page.into_ready());",
+            ),
+            (
+                "self.prepared = Some(page.into_ready());",
+                "self.prepared = Some(page.into_ready()); self.publication_preparation_attempted = false;",
+            ),
             ("self.transfer.prepare_publication_fixed()?;", ""),
-            ("self.transfer.prepare_publication_fixed()?;", "self.transfer.prepare_publication_fixed()?; self.transfer.prepare_publication_fixed()?;"),
+            (
+                "self.transfer.prepare_publication_fixed()?;",
+                "self.transfer.prepare_publication_fixed()?; self.transfer.prepare_publication_fixed()?;",
+            ),
         ] {
             assert_eq!(source.matches(from).count(), 1, "mutation target changed");
-            assert!(!publication_preparation_guard(&source.replacen(from,to,1)), "preparation mutation admitted");
+            assert!(
+                !publication_preparation_guard(&source.replacen(from, to, 1)),
+                "preparation mutation admitted"
+            );
         }
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
-    fn real_mechanical_preparation_fixture() -> Result<(PendingArchiveTransferState, day2_completion_page::ReceivedData)> {
+    fn real_mechanical_preparation_fixture() -> Result<(
+        PendingArchiveTransferState,
+        day2_completion_page::ReceivedData,
+    )> {
         use base64::Engine;
         use rustix::fd::AsFd;
         let (image, _unused_peer) = super::super::archive::resource_lifetime_fixture_data()?;
         // Deliberately invalid historical image/signature DATA: no Source,
         // enrolled role, CREATE owner or recipient authority is constructed.
         let binding = day2_completion_page::Binding {
-            controller:[1;32], requester:[2;32], connection:[3;32], requester_nonce:[4;32], controller_nonce:[5;32], original:[6;32], operation:[7;32], intent:[8;32], image:[9;32], destination:[10;32],
+            controller: [1; 32],
+            requester: [2; 32],
+            connection: [3; 32],
+            requester_nonce: [4; 32],
+            controller_nonce: [5; 32],
+            original: [6; 32],
+            operation: [7; 32],
+            intent: [8; 32],
+            image: [9; 32],
+            destination: [10; 32],
         };
         let fresh = day2_completion_page::FreshPage::create(binding)?;
         let frame = fresh.pending_envelope_data();
-        let (left,right) = rustix::net::socketpair(rustix::net::AddressFamily::UNIX, rustix::net::SocketType::SEQPACKET, rustix::net::SocketFlags::CLOEXEC, None)?;
-        rustix::net::sockopt::set_socket_passcred(&right,true)?;
-        rustix::net::sockopt::set_socket_passpidfd(&right,true)?;
+        let (left, right) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::SEQPACKET,
+            rustix::net::SocketFlags::CLOEXEC,
+            None,
+        )?;
+        rustix::net::sockopt::set_socket_passcred(&right, true)?;
+        rustix::net::sockopt::set_socket_passpidfd(&right, true)?;
         let mut page = fresh.into_pending_attempt();
         page.send_pending(left.as_fd())?;
-        let mut actual_frame=[0;day2_completion_page::FRAME_BYTES];
-        let packet = rustix::net::recv_pidfd_rights_packet(&right, &mut [std::io::IoSliceMut::new(&mut actual_frame)], rustix::net::PidfdRightsCount::One)?;
+        let mut actual_frame = [0; day2_completion_page::FRAME_BYTES];
+        let packet = rustix::net::recv_pidfd_rights_packet(
+            &right,
+            &mut [std::io::IoSliceMut::new(&mut actual_frame)],
+            rustix::net::PidfdRightsCount::One,
+        )?;
         assert_eq!(packet.packet.bytes, actual_frame.len());
-        let rustix::net::ReceivedPidfdRights::One(descriptor) = packet.rights else { anyhow::bail!("wrong mechanical page fixture rights") };
+        let rustix::net::ReceivedPidfdRights::One(descriptor) = packet.rights else {
+            anyhow::bail!("wrong mechanical page fixture rights")
+        };
         let mut observed = day2_completion_page::ReceivedData::capture_data(descriptor);
-        observed.validate_data(actual_frame,binding)?;
-        let mut state=PendingArchiveTransferState::capture_data(image);
-        state.sending=Some(page);
-        state.capture_posts_complete=true;
-        state.capture_sending_attempted=true;
-        state.page_sending_attempted=true;
-        state.signing_attempted=true;
-        state.pending=Some(serde_json::from_value(serde_json::json!({"data":{"issuer":day2_capabilities::Digest::new(b"synthetic issuer comparison"),"policy":day2_capabilities::Digest::new(b"synthetic policy comparison"),"controller_key":"not an admitted key","envelope":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(frame)},"signature":"not an admitted signature"}))?);
-        Ok((state,observed))
+        observed.validate_data(actual_frame, binding)?;
+        let mut state = PendingArchiveTransferState::capture_data(image);
+        state.sending = Some(page);
+        state.capture_posts_complete = true;
+        state.capture_sending_attempted = true;
+        state.page_sending_attempted = true;
+        state.signing_attempted = true;
+        state.pending = Some(serde_json::from_value(
+            serde_json::json!({"data":{"issuer":day2_capabilities::Digest::new(b"synthetic issuer comparison"),"policy":day2_capabilities::Digest::new(b"synthetic policy comparison"),"controller_key":"not an admitted key","envelope":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(frame)},"signature":"not an admitted signature"}),
+        )?);
+        Ok((state, observed))
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
     #[test]
     fn real_prepared_page_stays_pending_without_known_and_spends_once() -> Result<()> {
-        let (mut state,mut observed)=real_mechanical_preparation_fixture()?;
+        let (mut state, mut observed) = real_mechanical_preparation_fixture()?;
         state.prepare_publication_fixed()?;
-        assert!(state.publication_preparation_attempted && state.sending.is_none() && matches!(state.prepared,Some(Ok(_))));
-        assert_eq!(observed.state_data()?,day2_completion_page::StateData::Pending);
+        assert!(
+            state.publication_preparation_attempted
+                && state.sending.is_none()
+                && matches!(state.prepared, Some(Ok(_)))
+        );
+        assert_eq!(
+            observed.state_data()?,
+            day2_completion_page::StateData::Pending
+        );
         assert!(state.prepare_publication_fixed().is_err());
-        assert!(state.refused && matches!(state.prepared,Some(Ok(_))));
-        assert_eq!(observed.state_data()?,day2_completion_page::StateData::Pending);
+        assert!(state.refused && matches!(state.prepared, Some(Ok(_))));
+        assert_eq!(
+            observed.state_data()?,
+            day2_completion_page::StateData::Pending
+        );
         drop(state);
-        assert_eq!(observed.state_data()?,day2_completion_page::StateData::Refused);
+        assert_eq!(
+            observed.state_data()?,
+            day2_completion_page::StateData::Refused
+        );
         Ok(())
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
     #[test]
-    fn real_failed_or_panicked_preparation_keeps_both_outcomes_and_original_failure() -> Result<()> {
-        for panic in [false,true] {
-            let (mut state,mut observed)=real_mechanical_preparation_fixture()?;
+    fn real_failed_or_panicked_preparation_keeps_both_outcomes_and_original_failure() -> Result<()>
+    {
+        for panic in [false, true] {
+            let (mut state, mut observed) = real_mechanical_preparation_fixture()?;
             state.sending.as_mut().unwrap().prepare()?;
             if panic {
-                state.publication_preparation_attempted=true;
-                let requested=catch_unwind(AssertUnwindSafe(|| -> Result<()> { std::panic::panic_any(73_u8) }));
-                let actual=catch_unwind(AssertUnwindSafe(|| state.retain_publication_preparation(requested)));
-                assert_eq!(*actual.unwrap_err().downcast::<u8>().unwrap(),73);
-                assert!(matches!(state.prepared,Some(Ok(_))));
+                state.publication_preparation_attempted = true;
+                let requested = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+                    std::panic::panic_any(73_u8)
+                }));
+                let actual = catch_unwind(AssertUnwindSafe(|| {
+                    state.retain_publication_preparation(requested)
+                }));
+                assert_eq!(*actual.unwrap_err().downcast::<u8>().unwrap(), 73);
+                assert!(matches!(state.prepared, Some(Ok(_))));
             } else {
                 // Actual duplicate prepare fails in the ABI, before result
                 // conversion. That same backing survives as FailedPublication.
-                let error=state.prepare_publication_fixed().unwrap_err();
-                let Some(Err(failed))=&state.prepared else { anyhow::bail!("lost failed mechanical owner") };
-                assert_eq!(error.downcast_ref::<day2_completion_page::Error>(),Some(&failed.error_data()));
+                let error = state.prepare_publication_fixed().unwrap_err();
+                let Some(Err(failed)) = &state.prepared else {
+                    anyhow::bail!("lost failed mechanical owner")
+                };
+                assert_eq!(
+                    error.downcast_ref::<day2_completion_page::Error>(),
+                    Some(&failed.error_data())
+                );
             }
             assert!(state.refused && state.sending.is_none() && state.prepared.is_some());
             state.refuse_data();
             assert!(state.prepared.is_some());
             drop(state);
-            assert_eq!(observed.state_data()?,day2_completion_page::StateData::Refused);
+            assert_eq!(
+                observed.state_data()?,
+                day2_completion_page::StateData::Refused
+            );
         }
         Ok(())
     }
