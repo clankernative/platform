@@ -10206,6 +10206,7 @@ fn actual_courier_runtime_observation_keeps_real_sender_fixed_before_source_and_
     let runtime=outer_actual_call_target(source,"PendingJobSender","observe_before_source_borrowed","scheduled_runtime::current");
     let retention=format!("self.observation=Some({runtime}?);");
     let bypass=format!("let observation={runtime}?;");
+    let settlement=outer_actual_call_target(source,"PendingJobSender","observe_before_source_borrowed","crate::security_epoch::bootstrap::settle_scheduled_backup_posts");
     for(from,to)in[
         ("!std::mem::replace(&mut self.observation_attempted,true)","true"),
         ("self.require_checked()?;",""),
@@ -10217,8 +10218,8 @@ fn actual_courier_runtime_observation_keeps_real_sender_fixed_before_source_and_
         ("self.post_retained(original)","Ok(())"),
         ("pidfs_data(received.process.as_fd(),original).map(|_|())","Ok(())"),
         ("original.remaining().map(|_|())","Ok(())"),
-        ("[requested,retained_post,packet_post,original_post]","[requested,retained_post,original_post]"),
-        ("[requested,retained_post,packet_post,original_post]","[original_post,retained_post,packet_post,requested]"),
+        (settlement.as_str(),"crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,retained_post,original_post])"),
+        (settlement.as_str(),"crate::security_epoch::bootstrap::settle_scheduled_backup_posts([original_post,retained_post,packet_post,requested])"),
         ("self.refuse();original.refuse();",""),
     ]{
         let changed=outer_mutate_method(source,"PendingJobSender","observe_before_source_borrowed",from,to);
