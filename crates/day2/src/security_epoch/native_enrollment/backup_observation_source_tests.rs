@@ -794,8 +794,14 @@ fn closed_admission_contract(source: &str) -> bool {
                 ("issuer_receive_attempted", "bool"),
                 ("issuer_challenge_checked", "bool"),
                 ("response_signing_attempted", "bool"),
-                ("response_expected", "Option<super::super::protocol::backup_handoff::ControllerSourceDescriptorData>"),
-                ("response_signed", "Option<super::super::protocol::backup_handoff::SignedControllerSourceData>"),
+                (
+                    "response_expected",
+                    "Option<super::super::protocol::backup_handoff::ControllerSourceDescriptorData>",
+                ),
+                (
+                    "response_signed",
+                    "Option<super::super::protocol::backup_handoff::SignedControllerSourceData>",
+                ),
                 ("response_wire", "Option<Vec<u8>>"),
                 ("response_sending_attempted", "bool"),
                 ("ack_attempted", "bool"),
@@ -953,11 +959,20 @@ fn actual_request_admission_has_an_uninhabited_create_gate_and_same_whole_observ
             "issuer_challenge_checked: false",
             "issuer_challenge_checked: true",
         ),
-        ("response_signing_attempted: false", "response_signing_attempted: true"),
-        ("response_expected: None", "response_expected: Some(foreign())"),
+        (
+            "response_signing_attempted: false",
+            "response_signing_attempted: true",
+        ),
+        (
+            "response_expected: None",
+            "response_expected: Some(foreign())",
+        ),
         ("response_signed: None", "response_signed: Some(foreign())"),
         ("response_wire: None", "response_wire: Some(foreign())"),
-        ("response_sending_attempted: false", "response_sending_attempted: true"),
+        (
+            "response_sending_attempted: false",
+            "response_sending_attempted: true",
+        ),
         ("ack_attempted: false", "ack_attempted: true"),
         ("ack: None", "ack: fabricated_ack()"),
     ] {
@@ -8183,7 +8198,6 @@ fn actual_source_closes_and_posts_page_before_challenge_and_never_turns_comparis
     }
 }
 
-
 fn controller_source_signing_contract(channel: &str, owner: &str) -> bool {
     let prepared = canonical(
         outer_selected_method(
@@ -8500,39 +8514,63 @@ fn outer_mutate_function(source: &str, name: &str, from: &str, to: &str) -> Stri
     file.to_token_stream().to_string()
 }
 
-
 fn joined_challenge_commitment_contract(source: &str) -> bool {
     #[derive(Default)]
-    struct Locals { identities: Vec<String>, expected: Vec<String> }
+    struct Locals {
+        identities: Vec<String>,
+        expected: Vec<String>,
+    }
     impl<'ast> syn::visit::Visit<'ast> for Locals {
         fn visit_local(&mut self, local: &'ast syn::Local) {
             if matches!(&local.pat, syn::Pat::Ident(p) if p.ident == "identity") {
-                self.identities.push(local.init.as_ref().map(|v| canonical(v.expr.to_token_stream()).to_string()).unwrap_or_default());
+                self.identities.push(
+                    local
+                        .init
+                        .as_ref()
+                        .map(|v| canonical(v.expr.to_token_stream()).to_string())
+                        .unwrap_or_default(),
+                );
             }
-            syn::visit::visit_local(self,local);
+            syn::visit::visit_local(self, local);
         }
         fn visit_expr_struct(&mut self, value: &'ast syn::ExprStruct) {
-            if value.path.segments.last().is_some_and(|s| s.ident=="ControllerChallengeLocalData") {
-                self.expected.push(canonical(value.to_token_stream()).to_string());
+            if value
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "ControllerChallengeLocalData")
+            {
+                self.expected
+                    .push(canonical(value.to_token_stream()).to_string());
             }
-            syn::visit::visit_expr_struct(self,value);
+            syn::visit::visit_expr_struct(self, value);
         }
     }
-    let expected=fragment("super::super::protocol::backup_handoff::ControllerChallengeLocalData {controller_process:super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?,intent:day2_capabilities::Digest::new(&self.observation.submit.intent),pending:pending.digest_data()?}");
-    ["receive_issuer_challenge_fixed","prepare_controller_source_data"].into_iter().all(|name| {
-        let actual=outer_selected_method(source,"AdmittedScheduledBackupRequest",name);
-        let mut locals=Locals::default();
-        syn::visit::Visit::visit_block(&mut locals,&actual.block);
-        locals.identities==[fragment("&self.observation.identity")]
-            && locals.expected==[expected.clone()]
+    let expected = fragment(
+        "super::super::protocol::backup_handoff::ControllerChallengeLocalData {controller_process:super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&identity.controller)?,intent:day2_capabilities::Digest::new(&self.observation.submit.intent),pending:pending.digest_data()?}",
+    );
+    [
+        "receive_issuer_challenge_fixed",
+        "prepare_controller_source_data",
+    ]
+    .into_iter()
+    .all(|name| {
+        let actual = outer_selected_method(source, "AdmittedScheduledBackupRequest", name);
+        let mut locals = Locals::default();
+        syn::visit::Visit::visit_block(&mut locals, &actual.block);
+        locals.identities == [fragment("&self.observation.identity")]
+            && locals.expected == [expected.clone()]
     })
 }
 
 #[test]
 fn actual_receive_and_response_revalidation_share_the_same_key_and_whole_process_commitment() {
-    let source=include_str!("channel/scheduled_backup.rs");
+    let source = include_str!("channel/scheduled_backup.rs");
     assert!(joined_challenge_commitment_contract(source));
-    for method in ["receive_issuer_challenge_fixed", "prepare_controller_source_data"] {
+    for method in [
+        "receive_issuer_challenge_fixed",
+        "prepare_controller_source_data",
+    ] {
         let actual_call = outer_actual_call_target(
             source,
             "AdmittedScheduledBackupRequest",
@@ -8544,13 +8582,28 @@ fn actual_receive_and_response_revalidation_share_the_same_key_and_whole_process
             "super::super::protocol::backup_handoff::controller_process_commitment_data(&foreign_key,&identity.controller)",
             "super::super::protocol::backup_handoff::controller_process_commitment_data(&identity.public_key,&foreign_process)",
         ] {
-            let changed = outer_mutate_method(source, "AdmittedScheduledBackupRequest", method, &actual_call, replacement);
-            assert!(!joined_challenge_commitment_contract(&changed), "joined commitment mutation escaped");
+            let changed = outer_mutate_method(
+                source,
+                "AdmittedScheduledBackupRequest",
+                method,
+                &actual_call,
+                replacement,
+            );
+            assert!(
+                !joined_challenge_commitment_contract(&changed),
+                "joined commitment mutation escaped"
+            );
         }
         let changed = outer_mutate_method(
-            source, "AdmittedScheduledBackupRequest", method,
-            "let identity=&self.observation.identity", "let identity=&foreign_identity",
+            source,
+            "AdmittedScheduledBackupRequest",
+            method,
+            "let identity=&self.observation.identity",
+            "let identity=&foreign_identity",
         );
-        assert!(!joined_challenge_commitment_contract(&changed), "foreign held identity mutation escaped");
+        assert!(
+            !joined_challenge_commitment_contract(&changed),
+            "foreign held identity mutation escaped"
+        );
     }
 }
