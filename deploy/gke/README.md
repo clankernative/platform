@@ -563,7 +563,10 @@ What the session guarantees, whatever the recipe does:
 
 - The maintenance pod ([k8s/maintenance-pod.yaml](k8s/maintenance-pod.yaml),
   rendered from a fixed placeholder set) is removed on every exit, including
-  Ctrl-C; its one-hour deadline is the backstop.
+  Ctrl-C; its deadline is the backstop: an hour, and for `activate` 16 minutes
+  more, the longest it may wait before its stop (5 for the operation lease, 10
+  of online snapshots and one last retake), so those waits never shorten what
+  the stop, the migration and the activation have left.
 - The pod's `/srv/day2` scratch volume is sized from the store it maintains
   (below), and the container requests that much ephemeral storage, so it is
   scheduled only onto a node with room for it.
@@ -600,8 +603,11 @@ What the session guarantees, whatever the recipe does:
   with the work it held, counted by the migration's own rule
   (`day2::recovery::MigrationAbandons`): what the migration does not abandon,
   judged by the operations the store's activated (source) artifact resumes, and
-  in a rolling store every runnable invocation. A refusal that rule counts no
-  work in fails at once (`activation_drain_count_disagrees`). An admitted
+  in a rolling store every runnable invocation. That artifact is the one the
+  rehearsal's migration plan names as `source_artifact`; a copy activating
+  another than the request's `artifact_id` fails at once
+  (`activation_count_artifact_differs`), as does a refusal that rule counts no
+  work in (`activation_drain_count_disagrees`). An admitted
   snapshot is the last before the stop only if no occurrence of a schedule the
   instance binds, nor the catch-up a source offers on becoming Ready, falls
   between it and the stop, allowing 15 seconds for the source's schedule tick
@@ -650,14 +656,22 @@ What the session guarantees, whatever the recipe does:
   (`== activate … journal`, then `== activation attempt N of 3; journal …`) and
   again when an attempt is cleaned up. Recover the session that owns the
   activation checkpoint: the StatefulSet's `day2.dev/activation` annotation
-  names it as `owner`, so its journal is `<backup_dir>/<owner>.session.json`
   (`kubectl -n NAMESPACE get statefulset NAME -o
-  jsonpath='{.metadata.annotations.day2\.dev/activation}'`). A restart ends
-  its session with the checkpoint `restored`; an earlier session's journal is
-  then refused. A restarted session removes its own checkpoint copies once the
-  source serves again, since nothing changed the store before the fence; the
-  run keeps the last session's online and final copies, two copies of the
-  store, beside the journals.
+  jsonpath='{.metadata.annotations.day2\.dev/activation}'`) names it as
+  `owner`, so its journal is `<backup_dir>/<owner>.session.json`. A restart
+  leaves its session the owner of a `restored` checkpoint, whose journal
+  `recover` accepts as already restored, until the next session's
+  preparation takes the checkpoint over; that session's journal is the one to
+  recover from then on. Once `maintain recover` has claimed a checkpoint, its
+  `owner` is `recover-…` and names no journal: rerun `recover` with the
+  journal it was given, which the checkpoint's `pod`
+  (`day2-maintenance-<session>`, lowercased) also names. A restarted session
+  removes its own checkpoint copies once the restored source's rollout is
+  ready, since nothing changed the store before the fence; the run keeps the
+  last session's online and final copies, two copies of the store, beside the
+  journals. A source that is not ready within 300 seconds keeps the copies and
+  ends the run with `activation_restart_source_not_ready`, starting no further
+  attempt.
 
 #### Compatible same-node SQLite rolling releases
 

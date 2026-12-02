@@ -1418,6 +1418,8 @@ struct State {
     finished: bool,
     /// Activation's drain observations and its restart permission.
     quiet: quiet::Quiet,
+    /// The restored source's rollout became ready within its bound.
+    source_ready: bool,
 }
 
 pub struct Session {
@@ -2470,7 +2472,7 @@ impl Session {
                         STATE,
                         self.request.app,
                         "/srv/day2/operation.sock",
-                        POD_DEADLINE_SECONDS.to_string()
+                        self.pod_deadline_seconds().to_string()
                     ])
                 && containers[0]["args"].as_array().is_none_or(Vec::is_empty)
                 && pod["spec"]["hostPID"] != true
@@ -2734,8 +2736,20 @@ impl Session {
         self.state.artifact_store = false;
     }
 
+    /// The helper's hard stop: an hour, and for activation also the longest
+    /// it may wait before its stop (see `quiet`), so the waits never shorten
+    /// what the stop, the migration and the activation have left.
+    fn pod_deadline_seconds(&self) -> u32 {
+        POD_DEADLINE_SECONDS
+            + if self.operation == Operation::Activate {
+                quiet::PREPARATION_WAIT_SECONDS
+            } else {
+                0
+            }
+    }
+
     fn render_pod(&self, pod: &str, scratch: u64) -> Result<String> {
-        let deadline = POD_DEADLINE_SECONDS.to_string();
+        let deadline = self.pod_deadline_seconds().to_string();
         let (ephemeral, scratch) = (mebibytes(scratch + CONTAINER_EPHEMERAL), mebibytes(scratch));
         let values = [
             ("DAY2_MAINT_NAMESPACE", self.request.namespace.as_str()),
@@ -5145,6 +5159,8 @@ impl Session {
                         Duration::from_secs(330),
                     ) {
                         eprintln!("WARNING: {statefulset} is not ready yet: {error:#}");
+                    } else {
+                        self.state.source_ready = true;
                     }
                 }
                 Err(error) => failures.push(format!("restoring {statefulset}: {error:#}")),

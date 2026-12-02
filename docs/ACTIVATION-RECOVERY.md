@@ -64,7 +64,8 @@ found by the final rehearsal (`final-not-drained`); before the confirmation and
 the fence the session restores the source exactly as a failed activation does
 (`restart`), and the same `maintain activate` prepares again in a new session
 and journal, at most three in all; recover the one the checkpoint's `owner`
-names. See
+names (after a `recover` claim, the one its `pod` names). Its helper's
+deadline is an hour past those waits' 16-minute bound. See
 [operator recovery](OPERATOR-RECOVERY.md#gke-activation-waits-for-work-in-flight).
 The operator still takes a fresh final consistent backup and repeats target
 migration/admission rehearsal against that checkpoint before confirmation and

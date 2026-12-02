@@ -48,6 +48,11 @@ const LEASE_BUSY: &str = "another_backup_or_release_owns_this_app";
 /// Sessions one `maintain activate` may take: the first, and one more after
 /// each of two stops that found runnable work.
 pub const ACTIVATION_ATTEMPTS: u32 = 3;
+/// The longest an activation session waits before its stop: for the lease,
+/// for online snapshots to stop being retaken, and for one last retake. Its
+/// helper lives this much longer than other operations' (`pod_deadline_seconds`).
+pub(super) const PREPARATION_WAIT_SECONDS: u32 =
+    ((LEASE_WAIT_MS + ONLINE_DEADLINE_MS + LONGEST_WAIT_MS) / 1_000) as u32;
 /// The name the journal gives a just-started source's catch-up.
 const SOURCE_START: &str = "source start";
 
@@ -220,6 +225,19 @@ impl Session {
     /// StatefulSet, the current one for a Deployment), and its store's
     /// activated artifact, the source's, names what its scheduler resumes.
     fn undrained_in_checkpoint(&self) -> Result<u64> {
+        // The plan names the artifact the migration loaded from this copy;
+        // count by it only when it is the request's, whose declarations the
+        // session verified, rather than assume they agree.
+        let plan = self.state.plan.as_ref().context("migration plan")?;
+        let verified = format!("sha256:{}", self.request.artifact_id);
+        ensure!(
+            plan["source_artifact"].as_str() == Some(verified.as_str()),
+            "activation_count_artifact_differs: the checkpoint of {} activates {}, not the request's artifact {verified}, so the session cannot count its runnable work by that artifact's rule; {} is left as it was, before the fence; journal {} ({NOT_DRAINED})",
+            self.request.app,
+            plan["source_artifact"],
+            self.request.statefulset,
+            self.journal.display()
+        );
         let instance = self.instance(
             if self.request.kind(self.operation) == WorkloadKind::Deployment {
                 "current-instance.json"
@@ -485,11 +503,14 @@ impl Session {
         Ok(json!({"resumed": stamp(self.tools.clock.now_ms()?)?}))
     }
 
-    /// Whether a refused operation claim waits: activation's first claim,
-    /// before anything stopped, refused only because a scheduled backup or
-    /// release holds the lease, within `LEASE_WAIT_MS` of the first refusal.
+    /// Whether a refused operation claim waits: activation's first claim
+    /// while its source serves (not a fenced resume or an app already
+    /// stopped), refused only because a scheduled backup or release holds the
+    /// lease, within `LEASE_WAIT_MS` of the first refusal.
     pub(super) fn lease_wait(&mut self, refusal: &str, since_ms: &mut Option<i64>) -> Result<bool> {
         if self.operation != Operation::Activate
+            || self.replicas != 1
+            || self.state.fenced
             || self.state.operation_claimed
             || self.state.stopped
             || !refusal.contains(LEASE_BUSY)
@@ -518,9 +539,11 @@ impl Session {
     /// After a stopped store held runnable work: restore the source on its
     /// image, before the confirmation and the fence, exactly as a failed
     /// activation does, and end this session so the run can prepare again
-    /// while the source finishes that work. Once the source is restored, this
-    /// session's checkpoint copies are superseded, never a recovery point
-    /// (nothing changed the store before the fence), so they are removed.
+    /// while the source finishes that work. Once the restored source's
+    /// rollout is ready, this session's checkpoint copies are superseded,
+    /// never a recovery point (nothing changed the store before the fence),
+    /// so they are removed. A source that is not ready keeps them and ends
+    /// the run: no further attempt starts against it.
     pub fn restart(&mut self) -> Result<Value> {
         let pending = self
             .state
@@ -550,6 +573,17 @@ impl Session {
         let restored = self.close()?;
         self.state.finished = true;
         ensure!(restored, "activation_restart_did_not_restore_the_source");
+        if !self.state.source_ready {
+            self.record(
+                "restarted",
+                json!({"attempt": self.attempt, "removed": [], "kept": "source not ready"}),
+            )?;
+            bail!(
+                "activation_restart_source_not_ready: {} is restored on its image, before the fence, but its rollout was not ready within 300 s; this session's checkpoint copies are kept beside journal {}, and no further attempt runs. Find why the pod is not ready, then rerun ({NOT_DRAINED})",
+                self.request.statefulset,
+                self.journal.display()
+            );
+        }
         let mut removed = Vec::new();
         for name in [format!("{}-preflight", self.stamp), self.stamp.clone()] {
             let copy = self.backup_root.join(name);

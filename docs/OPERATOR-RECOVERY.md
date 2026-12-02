@@ -142,7 +142,8 @@ first snapshot that holds some, such as a schedule tick's commands:
   (`MigrationAbandons`): what the migration would not abandon, judged by the
   operations the store's activated (source) artifact resumes, never the
   target's; in a rolling store, which abandons nothing, every runnable
-  invocation. A refusal that rule counts no work in fails at once with
+  invocation. A copy whose migration plan names another activated artifact
+  than the request's fails at once (`activation_count_artifact_differs`). A refusal that rule counts no work in fails at once with
   `activation_drain_count_disagrees`. The session stops the source only after
   a snapshot the target admits, and only when neither an occurrence of a
   schedule the instance binds nor the catch-up a source offers on becoming
@@ -161,15 +162,21 @@ first snapshot that holds some, such as a schedule tick's commands:
   a tick of a schedule too frequent to step around, is found by the final
   rehearsal (`final-not-drained`). Before the confirmation and the fence, the
   session restores the source on its image exactly as a failed activation does
-  (`restart`), removes its own superseded checkpoint copies, and the same run
-  prepares again in a new session and journal, whose online snapshots wait for
-  the source to finish that work. Each restart repeats the stop's downtime, one
+  (`restart`). Once the source's rollout is ready it removes its own
+  superseded checkpoint copies, and the same run prepares again in a new
+  session and journal, whose online snapshots wait for the source to finish
+  that work; a source not ready within 300 seconds keeps them and ends the run
+  (`activation_restart_source_not_ready`). Each restart repeats the stop's downtime, one
   to two minutes for a 700 MB store. The third session refuses instead, with
   `activation_source_not_drained_at_stop`, and the app restored.
 - Each session journals separately. To recover a run that died, use the
   journal of the session that owns the activation checkpoint: the
   StatefulSet's `day2.dev/activation` annotation names it as `owner`
-  (`<backup_dir>/<owner>.session.json`).
+  (`<backup_dir>/<owner>.session.json`). A restarted session stays the owner,
+  of a `restored` checkpoint, until the next session's preparation takes it
+  over. Once `maintain recover` has claimed the checkpoint, `owner` is
+  `recover-…`: rerun `recover` with the same journal, which the checkpoint's
+  `pod` (`day2-maintenance-<session>`, lowercased) names.
 
 `day2 activate` and `day2 platform authority activate` refuse while any
 runnable work is pending (`activation_precondition_failed`), orphaned requests

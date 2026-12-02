@@ -222,12 +222,32 @@ struct FakeCluster {
     busy_claims: usize,
     /// Each scripted backup also holds a direct read still in flight.
     in_flight_read: bool,
+    /// The artifact `day2 migration-plan` reports the copy activates, if not
+    /// the current instance's.
+    plan_source: Option<String>,
 }
 
 /// A store whose credential unit predates the target's schema.
 const OLD_CREDENTIAL_STORE: &[u8] = b"day2_credential_schema_version=1";
 
 impl FakeCluster {
+    /// The deadline the session rendered into `name`'s applied manifest.
+    fn helper_deadline(&self, name: &str) -> String {
+        self.applied
+            .borrow()
+            .iter()
+            .rev()
+            .filter(|raw| raw.contains(&format!("  name: {name}\n")))
+            .find_map(|raw| {
+                raw.lines().find_map(|line| {
+                    line.trim()
+                        .strip_prefix("activeDeadlineSeconds: ")
+                        .map(str::to_owned)
+                })
+            })
+            .unwrap_or_else(|| POD_DEADLINE_SECONDS.to_string())
+    }
+
     fn helper(&self, name: &str) -> Value {
         let digest = self
             .annotations
@@ -255,7 +275,7 @@ impl FakeCluster {
         self.observed("helper",json!({"metadata":{"name":name,"uid":"helper-uid","annotations":{
             "day2.dev/rollout-request":digest}},"spec":{"nodeName":"node-a",
             "containers":[{"image":"registry.test/day2/tooling@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-                "command":[DAY2,"operation-guard",STATE,"example_app","/srv/day2/operation.sock",POD_DEADLINE_SECONDS.to_string()],
+                "command":[DAY2,"operation-guard",STATE,"example_app","/srv/day2/operation.sock",self.helper_deadline(name)],
                 "env":[{"name":"DAY2_OPERATION_STATE","value":STATE},{"name":"DAY2_OPERATION_SOCKET","value":"/srv/day2/operation.sock"}],
                 "volumeMounts":[{"name":"data","mountPath":STATE},{"name":"work","mountPath":ROOT},{"name":"tmp","mountPath":"/tmp"}]}],
             "volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"data"}},{"name":"work","emptyDir":{}},{"name":"tmp","emptyDir":{}}]},
@@ -675,12 +695,24 @@ impl Cluster for FakeCluster {
             }
             ["exec", _, "--", HOST, request] => self.host(request)?,
             ["exec", _, "--", DAY2, "migration-plan", .., plan] => {
-                // Like `day2 migration-plan`, refuse to replace an existing plan.
+                // Like `day2 migration-plan`, refuse to replace an existing plan,
+                // and name the artifact the copy's store activated: the source's.
+                let current: Value = serde_json::from_str(&self.instance)?;
+                let source = self.plan_source.clone().unwrap_or_else(|| {
+                    current["apps"]["example_app"]["artifact"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .replacen("artifacts/", "sha256:", 1)
+                });
                 fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(self.pod_path(plan))?
-                    .write_all(br#"{"format":1,"add_nullable_text":[]}"#)?;
+                    .write_all(
+                        json!({"format":1,"add_nullable_text":[],"source_artifact":source})
+                            .to_string()
+                            .as_bytes(),
+                    )?;
                 String::new()
             }
             ["exec", _, "--", DAY2, "migration-apply", instance, "example_app", _, PLAN, operator] => {
@@ -921,6 +953,7 @@ impl Harness {
             ready_at: None,
             busy_claims: 0,
             in_flight_read: true,
+            plan_source: None,
         };
         configure(&mut cluster);
         fs::create_dir_all(cluster.pod_path(STATE)).unwrap();
@@ -4637,5 +4670,124 @@ fn a_scheduled_backup_holding_the_lease_delays_activation_within_a_bound() -> Re
         drop(session);
         assert!(!harness.stopped());
     }
+    Ok(())
+}
+
+#[test]
+fn a_restarted_source_that_never_becomes_ready_keeps_its_copies_and_ends_the_run() -> Result<()> {
+    let harness = Harness::new();
+    let mut session = harness.open(
+        Operation::Activate,
+        |cluster| {
+            scripted(&script(&[0, 3]))(cluster);
+            cluster.fail_on = Some("rollout status".into());
+        },
+        true,
+    )?;
+    prepare_activation(&mut session)?;
+    online_until_admitted(&mut session)?;
+    session.stop()?;
+    session.verify_preparation()?;
+    assert!(!checkpoint(&mut session)?);
+    let error = format!("{:#}", session.restart().unwrap_err());
+    assert!(
+        error.starts_with("activation_restart_source_not_ready:")
+            && error.contains(".session.json"),
+        "{error}"
+    );
+    drop(session);
+    // Restored before the fence, but its verified copies stay: the source
+    // is not serving them again yet.
+    assert!(harness.scaled_up());
+    let intent: ActivationIntent =
+        serde_json::from_str(&harness.annotations.borrow()[activation::ANNOTATION])?;
+    assert_eq!(intent.phase, ActivationPhase::Restored);
+    let copies = fs::read_dir(harness.directory.path().join("backups"))?
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .count();
+    assert_eq!(copies, 2);
+    assert_eq!(
+        harness.journal_details("restarted"),
+        [json!({"attempt": 1, "removed": [], "kept": "source not ready"})]
+    );
+    Ok(())
+}
+
+#[test]
+fn work_is_counted_only_by_the_artifact_the_migration_loaded() -> Result<()> {
+    // The copy's store activates another artifact than the request names,
+    // as after a manual activation: the session refuses to count by the
+    // request's declarations, before anything stops.
+    let harness = Harness::new();
+    let mut session = harness.open(
+        Operation::Activate,
+        |cluster| {
+            scripted(&script(&[2]))(cluster);
+            cluster.plan_source = Some(format!("sha256:{}", "c".repeat(64)));
+        },
+        true,
+    )?;
+    prepare_activation(&mut session)?;
+    let error = format!("{:#}", online_until_admitted(&mut session).unwrap_err());
+    assert!(
+        error.starts_with("activation_count_artifact_differs:") && error.contains(&"c".repeat(64)),
+        "{error}"
+    );
+    drop(session);
+    assert!(!harness.stopped());
+    Ok(())
+}
+
+#[test]
+fn only_a_serving_source_waits_for_the_lease_and_activation_helpers_outlive_their_waits()
+-> Result<()> {
+    // An app already stopped has nothing to keep serving while it waits.
+    let harness = Harness::new();
+    let mut session = harness.open(
+        Operation::Activate,
+        |cluster| {
+            cluster.replicas = 0;
+            cluster.busy_claims = 1;
+        },
+        true,
+    )?;
+    session.artifacts()?;
+    session.begin_preparation()?;
+    session.measure()?;
+    session.start_pod()?;
+    assert!(
+        format!("{:#}", session.claim_operation().unwrap_err())
+            .contains("another_backup_or_release_owns_this_app")
+    );
+    assert_eq!(harness.clock.get(), TICK_MS);
+    assert!(harness.journal_details("operation-lease-busy").is_empty());
+    drop(session);
+    // An activation helper lives an hour past its longest pre-stop waits;
+    // other operations' helpers, an hour.
+    let deadlines = |harness: &Harness| -> Vec<String> {
+        harness
+            .applied
+            .borrow()
+            .iter()
+            .flat_map(|raw| {
+                raw.lines()
+                    .filter_map(|line| line.trim().strip_prefix("activeDeadlineSeconds: "))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    assert!(
+        deadlines(&harness)
+            .iter()
+            .all(|deadline| deadline == "4560")
+    );
+    let backup = Harness::new();
+    let mut session = backup.open(Operation::Backup, |_| {}, true)?;
+    prepare(&mut session)?;
+    drop(session);
+    assert!(!deadlines(&backup).is_empty());
+    assert!(deadlines(&backup).iter().all(|deadline| deadline == "3600"));
     Ok(())
 }

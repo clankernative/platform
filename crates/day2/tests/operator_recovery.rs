@@ -967,6 +967,12 @@ fn a_sessions_drain_count_is_exactly_the_work_a_migration_refuses_on() -> Result
     // A target that renamed or removed `reports.submit` changes nothing: the
     // migration judges by the store's activated artifact, which still
     // declares it. Counting by the target's declarations would miss it.
+    // No real migration onto such a target runs here: the Reports fixture
+    // cannot cheaply yield one, because loading an artifact compares its
+    // declared operations with its compiled worker's manifest, so only a
+    // rebuilt app could drop the command. Nor would it decide anything:
+    // `apply` gives the target to the plan check alone, and abandons through
+    // `abandon_orphaned_requests(tx, runtime, ..)`, which never sees it.
     let renamed: Vec<_> = activated
         .iter()
         .filter(|operation| operation.name != "reports.submit")
