@@ -1757,9 +1757,9 @@ fn actual_submit_consumes_connection_and_keeps_same_original_and_kernel_sender()
         ));
     }
     for (from, to) in [
+        ("self.prepare_actor(expected_code, original)", "Ok(())"),
+        ("if let Some(packet) = self.packet.take()", "if let Some(packet) = unrelated()"),
         (
-            "self.prepare_actor(expected_code, original)",
-            "if let Some(packet) = self.packet.take()",
             "MessageProcess::receive(packet, expected_code, original, &costs)?",
             "process_from_numeric_pid()?",
         ),
@@ -6288,7 +6288,7 @@ fn actual_forwarded_anchor_admission_keeps_borrowed_parent_and_each_success_thro
         ),
         (
             "PendingForwardedAnchors",
-            "prepare_actor",
+            "prepare",
             "self.connector = Some(self.process.as_mut().expect(\"installed actual process\").retain_message_anchor(original, costs)?);",
             "let connector = self.process.as_mut().expect(\"installed actual process\").retain_message_anchor(original, costs)?;",
         ),
