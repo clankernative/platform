@@ -2197,8 +2197,11 @@ fn courier_actor_data(process: &ProcessData) -> CourierActorData {
         start_ticks: process.start_ticks,
         boot: process.boot.clone(),
         namespaces: CourierNamespaceCatalogData {
-            cgroup: namespace("cgroup"), mnt: namespace("mnt"), pid: namespace("pid"),
-            time: namespace("time"), time_for_children: namespace("time_for_children"),
+            cgroup: namespace("cgroup"),
+            mnt: namespace("mnt"),
+            pid: namespace("pid"),
+            time: namespace("time"),
+            time_for_children: namespace("time_for_children"),
             user: namespace("user"),
         },
     }
@@ -2206,7 +2209,10 @@ fn courier_actor_data(process: &ProcessData) -> CourierActorData {
 
 fn courier_ready_fixture() -> Result<(Fixture, SignedCourierReadyData, Vec<u8>)> {
     let mut f = fixture()?;
-    for process in [&mut f.certificate.data.process, &mut f.certificate.data.provisioner] {
+    for process in [
+        &mut f.certificate.data.process,
+        &mut f.certificate.data.provisioner,
+    ] {
         process.boot = "01234567-89ab-cdef-0123-456789abcdef".into();
     }
     f.certificate.signature = f.root.sign("issuer-birth", &f.certificate.data)?;
@@ -2219,29 +2225,48 @@ fn courier_ready_fixture() -> Result<(Fixture, SignedCourierReadyData, Vec<u8>)>
     let wire = request.encode_data()?;
     let issuer = courier_actor_data(&f.certificate.data.process);
     let mut job = issuer.clone();
-    job.code = f.policy.scheduled_backup.as_ref().unwrap().executable.clone();
+    job.code = f
+        .policy
+        .scheduled_backup
+        .as_ref()
+        .unwrap()
+        .executable
+        .clone();
     job.start_ticks += 100;
     job.namespaces.pid.inode += 1;
     job.namespaces.mnt.inode += 2;
     job.namespaces.cgroup.inode += 3;
     let root = |inode| super::super::PidfsComparisonData {
-        device: 7, inode, boot: issuer.boot.clone(),
+        device: 7,
+        inode,
+        boot: issuer.boot.clone(),
     };
     let data = CourierReadyData {
         policy: f.policy.digest()?,
         issuer_generation: f.certificate.digest()?,
         courier_request: courier_request_commitment_data(&wire)?,
-        intent: request.intent, pending: request.pending,
+        intent: request.intent,
+        pending: request.pending,
         receiver_challenge: request.receiver_challenge,
         issuer_challenge: Digest::new(b"synthetic ready issuer"),
-        issuer_self: root(31), job_message: root(41), job_connection: root(41),
-        issuer, job, job_original: request.original,
+        issuer_self: root(31),
+        job_message: root(41),
+        job_connection: root(41),
+        issuer,
+        job,
+        job_original: request.original,
         issuer_original: CourierOriginalData {
-            origin_ns: 1_000_002, sample_ns: 1_000_003, deadline_ns: 5_001_000_000,
+            origin_ns: 1_000_002,
+            sample_ns: 1_000_003,
+            deadline_ns: 5_001_000_000,
         },
     };
     let signature = f.issuer.sign(COURIER_READY_PURPOSE, &data)?;
-    let signed = SignedCourierReadyData { certificate: f.certificate.clone(), data, signature };
+    let signed = SignedCourierReadyData {
+        certificate: f.certificate.clone(),
+        data,
+        signature,
+    };
     Ok((f, signed, wire))
 }
 
@@ -2256,52 +2281,110 @@ fn courier_ready_codec_has_one_fixed_purpose_and_no_native_witness() -> Result<(
     assert_eq!(value["kind"], COURIER_READY_KIND);
     assert!(value["data"]["issuer"].get("process").is_none());
     assert!(value["data"]["job"].get("process").is_none());
-    assert_ne!(signed.data.issuer.namespaces.pid.inode, signed.data.job.namespaces.pid.inode);
-    assert_ne!(signed.data.issuer.namespaces.mnt.inode, signed.data.job.namespaces.mnt.inode);
-    assert_ne!(signed.data.issuer.namespaces.cgroup.inode, signed.data.job.namespaces.cgroup.inode);
+    assert_ne!(
+        signed.data.issuer.namespaces.pid.inode,
+        signed.data.job.namespaces.pid.inode
+    );
+    assert_ne!(
+        signed.data.issuer.namespaces.mnt.inode,
+        signed.data.job.namespaces.mnt.inode
+    );
+    assert_ne!(
+        signed.data.issuer.namespaces.cgroup.inode,
+        signed.data.job.namespaces.cgroup.inode
+    );
     let mut wrong = signed.clone();
     wrong.signature = f.issuer.sign("another-fixed-purpose", &wrong.data)?;
-    assert!(wrong.verify_data(&f.policy, &f.certificate.digest()?, &request).is_err());
-    assert!(signed.verify_data(&f.policy, &Digest::new(b"other held generation"), &request).is_err());
+    assert!(
+        wrong
+            .verify_data(&f.policy, &f.certificate.digest()?, &request)
+            .is_err()
+    );
+    assert!(
+        signed
+            .verify_data(&f.policy, &Digest::new(b"other held generation"), &request)
+            .is_err()
+    );
     let mut wrong = signed.clone();
     wrong.signature = URL_SAFE_NO_PAD.encode([0_u8; 64]);
     wrong.encode_data()?;
-    assert_eq!(wrong.verify_data(&f.policy, &f.certificate.digest()?, &request).unwrap_err().to_string(),
-        "backup_courier_ready_signature_refused");
+    assert_eq!(
+        wrong
+            .verify_data(&f.policy, &f.certificate.digest()?, &request)
+            .unwrap_err()
+            .to_string(),
+        "backup_courier_ready_signature_refused"
+    );
     Ok(())
 }
 
 #[test]
 fn courier_ready_requires_the_complete_decoded_request_not_just_its_hash() -> Result<()> {
     let (f, signed, request) = courier_ready_fixture()?;
-    for field in ["intent", "pending", "receiver_challenge", "courier_request", "job_original"] {
+    for field in [
+        "intent",
+        "pending",
+        "receiver_challenge",
+        "courier_request",
+        "job_original",
+    ] {
         let mut changed = signed.clone();
         match field {
             "intent" => changed.data.intent = Digest::new(b"other intent"),
             "pending" => changed.data.pending = Digest::new(b"other pending"),
-            "receiver_challenge" => changed.data.receiver_challenge = Digest::new(b"other receiver"),
+            "receiver_challenge" => {
+                changed.data.receiver_challenge = Digest::new(b"other receiver")
+            }
             "courier_request" => changed.data.courier_request = Digest::new(b"other wire"),
             "job_original" => changed.data.job_original.sample_ns += 1,
             _ => unreachable!(),
         }
         changed.signature = f.issuer.sign(COURIER_READY_PURPOSE, &changed.data)?;
         changed.encode_data()?;
-        verify(&changed.certificate.data.public_key, COURIER_READY_PURPOSE, &changed.data, &changed.signature)?;
-        assert!(changed.verify_data(&f.policy, &f.certificate.digest()?, &request).is_err(), "{field}");
+        verify(
+            &changed.certificate.data.public_key,
+            COURIER_READY_PURPOSE,
+            &changed.data,
+            &changed.signature,
+        )?;
+        assert!(
+            changed
+                .verify_data(&f.policy, &f.certificate.digest()?, &request)
+                .is_err(),
+            "{field}"
+        );
     }
     let mut missing = serde_json::to_value(decode_courier_request_data(&request)?)?;
     missing.as_object_mut().unwrap().remove("original");
-    for malformed in [b"not-json".to_vec(), b"[]".to_vec(), serde_json::to_vec(&missing)?] {
+    for malformed in [
+        b"not-json".to_vec(),
+        b"[]".to_vec(),
+        serde_json::to_vec(&missing)?,
+    ] {
         let mut changed = signed.clone();
         changed.data.courier_request = courier_request_commitment_data(&malformed)?;
         changed.signature = f.issuer.sign(COURIER_READY_PURPOSE, &changed.data)?;
         changed.encode_data()?;
-        verify(&changed.certificate.data.public_key, COURIER_READY_PURPOSE, &changed.data, &changed.signature)?;
-        assert!(changed.verify_data(&f.policy, &f.certificate.digest()?, &malformed).is_err());
+        verify(
+            &changed.certificate.data.public_key,
+            COURIER_READY_PURPOSE,
+            &changed.data,
+            &changed.signature,
+        )?;
+        assert!(
+            changed
+                .verify_data(&f.policy, &f.certificate.digest()?, &malformed)
+                .is_err()
+        );
     }
-    let mut alias = request.clone(); alias.push(b' ');
+    let mut alias = request.clone();
+    alias.push(b' ');
     assert!(decode_courier_request_data(&alias)? == decode_courier_request_data(&request)?);
-    assert!(signed.verify_data(&f.policy, &f.certificate.digest()?, &alias).is_err());
+    assert!(
+        signed
+            .verify_data(&f.policy, &f.certificate.digest()?, &alias)
+            .is_err()
+    );
     let mut changed = signed.clone();
     changed.data.courier_request = courier_request_commitment_data(&alias)?;
     changed.signature = f.issuer.sign(COURIER_READY_PURPOSE, &changed.data)?;
@@ -2314,21 +2397,42 @@ fn courier_ready_requires_the_complete_decoded_request_not_just_its_hash() -> Re
 #[test]
 fn courier_ready_revalidates_constructed_data_and_independent_root_selection() -> Result<()> {
     let (f, signed, request) = courier_ready_fixture()?;
-    for which in ["issuer_interval", "clock_namespace", "empty_inode", "reflected_nonce", "job_code"] {
+    for which in [
+        "issuer_interval",
+        "clock_namespace",
+        "empty_inode",
+        "reflected_nonce",
+        "job_code",
+    ] {
         let mut changed = signed.clone();
         match which {
-            "issuer_interval" => changed.data.issuer_original.deadline_ns = changed.data.issuer_original.origin_ns + 5_000_000_001,
+            "issuer_interval" => {
+                changed.data.issuer_original.deadline_ns =
+                    changed.data.issuer_original.origin_ns + 5_000_000_001
+            }
             "clock_namespace" => changed.data.job.namespaces.time.inode += 1,
             "empty_inode" => changed.data.issuer_self.inode = 0,
-            "reflected_nonce" => changed.data.issuer_challenge = changed.data.receiver_challenge.clone(),
+            "reflected_nonce" => {
+                changed.data.issuer_challenge = changed.data.receiver_challenge.clone()
+            }
             "job_code" => changed.data.job.code = Digest::new(b"unselected executable"),
             _ => unreachable!(),
         }
         changed.signature = f.issuer.sign(COURIER_READY_PURPOSE, &changed.data)?;
         // All signatures remain real synthetic signatures. Rejection must not
         // rely on the raw decoder or merely on a bad signature.
-        verify(&changed.certificate.data.public_key, COURIER_READY_PURPOSE, &changed.data, &changed.signature)?;
-        assert!(changed.verify_data(&f.policy, &f.certificate.digest()?, &request).is_err(), "{which}");
+        verify(
+            &changed.certificate.data.public_key,
+            COURIER_READY_PURPOSE,
+            &changed.data,
+            &changed.signature,
+        )?;
+        assert!(
+            changed
+                .verify_data(&f.policy, &f.certificate.digest()?, &request)
+                .is_err(),
+            "{which}"
+        );
     }
     let rogue = KeyOwner::generate()?;
     let mut changed = signed.clone();
@@ -2336,19 +2440,32 @@ fn courier_ready_revalidates_constructed_data_and_independent_root_selection() -
     changed.data.issuer_generation = changed.certificate.digest()?;
     changed.signature = f.issuer.sign(COURIER_READY_PURPOSE, &changed.data)?;
     changed.encode_data()?;
-    assert_eq!(changed.verify_data(&f.policy, &changed.certificate.digest()?, &request).unwrap_err().to_string(),
-        "backup_courier_ready_root_refused");
+    assert_eq!(
+        changed
+            .verify_data(&f.policy, &changed.certificate.digest()?, &request)
+            .unwrap_err()
+            .to_string(),
+        "backup_courier_ready_root_refused"
+    );
     let mut changed = signed.clone();
     changed.data.issuer.code = Digest::new(b"wrong certificate subject");
     changed.signature = f.issuer.sign(COURIER_READY_PURPOSE, &changed.data)?;
-    assert!(changed.verify_data(&f.policy, &f.certificate.digest()?, &request).is_err());
+    assert!(
+        changed
+            .verify_data(&f.policy, &f.certificate.digest()?, &request)
+            .is_err()
+    );
     let mut changed = signed.clone();
     changed.certificate.data.nonce = Digest::new(b"different actual generation DATA");
     changed.certificate.signature = f.root.sign("issuer-birth", &changed.certificate.data)?;
     changed.data.issuer_generation = changed.certificate.digest()?;
     changed.signature = f.issuer.sign(COURIER_READY_PURPOSE, &changed.data)?;
     changed.encode_data()?;
-    assert!(changed.verify_data(&f.policy, &f.certificate.digest()?, &request).is_err());
+    assert!(
+        changed
+            .verify_data(&f.policy, &f.certificate.digest()?, &request)
+            .is_err()
+    );
     // Changing both synthetic DATA expectations can pass comparison only. This
     // establishes no native generation, actor, clock or permission.
     changed.verify_data(&f.policy, &changed.certificate.digest()?, &request)?;
@@ -2359,19 +2476,65 @@ fn courier_ready_record_fields() -> Vec<(&'static str, Vec<&'static str>)> {
     let mut records = vec![
         ("", vec!["kind", "certificate", "data", "signature"]),
         ("/certificate", vec!["data", "signature"]),
-        ("/certificate/data", vec!["policy", "root_version", "nonce", "public_key", "process", "provisioner"]),
-        ("/certificate/data/process", vec!["process", "start_ticks", "code", "boot", "namespaces"]),
-        ("/certificate/data/provisioner", vec!["process", "start_ticks", "code", "boot", "namespaces"]),
-        ("/data", vec!["policy", "issuer_generation", "courier_request", "intent", "pending", "receiver_challenge", "issuer_challenge", "issuer_self", "issuer", "job_message", "job_connection", "job", "job_original", "issuer_original"]),
+        (
+            "/certificate/data",
+            vec![
+                "policy",
+                "root_version",
+                "nonce",
+                "public_key",
+                "process",
+                "provisioner",
+            ],
+        ),
+        (
+            "/certificate/data/process",
+            vec!["process", "start_ticks", "code", "boot", "namespaces"],
+        ),
+        (
+            "/certificate/data/provisioner",
+            vec!["process", "start_ticks", "code", "boot", "namespaces"],
+        ),
+        (
+            "/data",
+            vec![
+                "policy",
+                "issuer_generation",
+                "courier_request",
+                "intent",
+                "pending",
+                "receiver_challenge",
+                "issuer_challenge",
+                "issuer_self",
+                "issuer",
+                "job_message",
+                "job_connection",
+                "job",
+                "job_original",
+                "issuer_original",
+            ],
+        ),
     ];
-    for path in ["/data/issuer_self", "/data/job_message", "/data/job_connection"] {
+    for path in [
+        "/data/issuer_self",
+        "/data/job_message",
+        "/data/job_connection",
+    ] {
         records.push((path, vec!["device", "inode", "boot"]));
     }
     for path in ["/data/issuer", "/data/job"] {
         records.push((path, vec!["code", "start_ticks", "boot", "namespaces"]));
     }
-    for path in ["/data/issuer/namespaces", "/data/job/namespaces", "/certificate/data/process/namespaces", "/certificate/data/provisioner/namespaces"] {
-        records.push((path, vec!["cgroup", "mnt", "pid", "time", "time_for_children", "user"]));
+    for path in [
+        "/data/issuer/namespaces",
+        "/data/job/namespaces",
+        "/certificate/data/process/namespaces",
+        "/certificate/data/provisioner/namespaces",
+    ] {
+        records.push((
+            path,
+            vec!["cgroup", "mnt", "pid", "time", "time_for_children", "user"],
+        ));
     }
     for path in ["/data/job_original", "/data/issuer_original"] {
         records.push((path, vec!["origin_ns", "sample_ns", "deadline_ns"]));
@@ -2382,13 +2545,20 @@ fn courier_ready_record_fields() -> Vec<(&'static str, Vec<&'static str>)> {
 fn duplicate_ready_key_wire(value: &Value, path: &[&str], key: &str) -> Result<String> {
     if path.is_empty() {
         let raw = serde_json::to_string(value)?;
-        return Ok(raw.replacen('{', &format!("{{{key:?}:{},", serde_json::to_string(&value[key])?), 1));
+        return Ok(raw.replacen(
+            '{',
+            &format!("{{{key:?}:{},", serde_json::to_string(&value[key])?),
+            1,
+        ));
     }
     let object = value.as_object().unwrap();
     let mut entries = Vec::new();
     for (name, child) in object {
-        let raw = if name == path[0] { duplicate_ready_key_wire(child, &path[1..], key)? }
-            else { serde_json::to_string(child)? };
+        let raw = if name == path[0] {
+            duplicate_ready_key_wire(child, &path[1..], key)?
+        } else {
+            serde_json::to_string(child)?
+        };
         entries.push(format!("{}:{raw}", serde_json::to_string(name)?));
     }
     Ok(format!("{{{}}}", entries.join(",")))
@@ -2401,22 +2571,53 @@ fn courier_ready_rejects_nested_alias_missing_unknown_and_duplicate_maps() -> Re
     for (path, fields) in courier_ready_record_fields() {
         for field in &fields {
             let mut changed = value.clone();
-            changed.pointer_mut(path).unwrap().as_object_mut().unwrap().remove(*field);
-            assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err(), "missing {path}/{field}");
-            let segments = path.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>();
-            assert!(decode_courier_ready_data(duplicate_ready_key_wire(&value, &segments, field)?.as_bytes()).is_err(),
-                "duplicate {path}/{field}");
+            changed
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(*field);
+            assert!(
+                decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err(),
+                "missing {path}/{field}"
+            );
+            let segments = path
+                .trim_start_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            assert!(
+                decode_courier_ready_data(
+                    duplicate_ready_key_wire(&value, &segments, field)?.as_bytes()
+                )
+                .is_err(),
+                "duplicate {path}/{field}"
+            );
         }
         let mut changed = value.clone();
-        changed.pointer_mut(path).unwrap().as_object_mut().unwrap().insert("unexpected".into(), json!(true));
-        assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err(), "unknown {path}");
+        changed
+            .pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("unexpected".into(), json!(true));
+        assert!(
+            decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err(),
+            "unknown {path}"
+        );
         // Correct declaration-order sequence aliases for the legacy certificate
         // would deserialize successfully without the actual nested-map guard.
         if !path.ends_with("/namespaces") {
             let mut changed = value.clone();
-            let alias = fields.iter().map(|key| value.pointer(path).unwrap()[*key].clone()).collect();
+            let alias = fields
+                .iter()
+                .map(|key| value.pointer(path).unwrap()[*key].clone())
+                .collect();
             *changed.pointer_mut(path).unwrap() = Value::Array(alias);
-            assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err(), "sequence {path}");
+            assert!(
+                decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err(),
+                "sequence {path}"
+            );
         }
     }
     for actor in ["issuer", "job"] {
@@ -2424,13 +2625,24 @@ fn courier_ready_rejects_nested_alias_missing_unknown_and_duplicate_maps() -> Re
             let path = format!("/data/{actor}/namespaces/{name}");
             for field in ["device", "inode"] {
                 let mut changed = value.clone();
-                changed.pointer_mut(&path).unwrap().as_object_mut().unwrap().remove(field);
+                changed
+                    .pointer_mut(&path)
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
                 assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err());
                 let segments = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
-                assert!(decode_courier_ready_data(duplicate_ready_key_wire(&value, &segments, field)?.as_bytes()).is_err());
+                assert!(
+                    decode_courier_ready_data(
+                        duplicate_ready_key_wire(&value, &segments, field)?.as_bytes()
+                    )
+                    .is_err()
+                );
             }
-            for wrong in [json!([7,9]), json!({"device":7,"inode":0}), Value::Null] {
-                let mut changed = value.clone(); *changed.pointer_mut(&path).unwrap() = wrong;
+            for wrong in [json!([7, 9]), json!({"device":7,"inode":0}), Value::Null] {
+                let mut changed = value.clone();
+                *changed.pointer_mut(&path).unwrap() = wrong;
                 assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err());
             }
         }
@@ -2442,35 +2654,89 @@ fn courier_ready_rejects_nested_alias_missing_unknown_and_duplicate_maps() -> Re
 fn courier_ready_field_types_and_canonical_spellings_are_closed() -> Result<()> {
     let (_, signed, _) = courier_ready_fixture()?;
     let value = serde_json::to_value(&signed)?;
-    for path in ["/data/issuer/code", "/data/job/code", "/data/policy", "/data/issuer_generation", "/data/courier_request", "/data/intent", "/data/pending", "/data/receiver_challenge", "/data/issuer_challenge"] {
+    for path in [
+        "/data/issuer/code",
+        "/data/job/code",
+        "/data/policy",
+        "/data/issuer_generation",
+        "/data/courier_request",
+        "/data/intent",
+        "/data/pending",
+        "/data/receiver_challenge",
+        "/data/issuer_challenge",
+    ] {
         for wrong in [json!("sha256:ABC"), json!([]), json!(null), json!(42)] {
-            let mut changed = value.clone(); *changed.pointer_mut(path).unwrap() = wrong;
+            let mut changed = value.clone();
+            *changed.pointer_mut(path).unwrap() = wrong;
             assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err());
         }
     }
-    for path in ["/data/issuer/start_ticks", "/data/job/start_ticks", "/data/job_original/origin_ns", "/data/job_original/sample_ns", "/data/job_original/deadline_ns", "/data/issuer_original/origin_ns", "/data/issuer_original/sample_ns", "/data/issuer_original/deadline_ns", "/data/issuer_self/device", "/data/issuer_self/inode", "/data/job_message/device", "/data/job_connection/inode"] {
-        for wrong in [json!(-1), json!(1.5), json!("1"), json!(null), json!([]), json!({})] {
-            let mut changed = value.clone(); *changed.pointer_mut(path).unwrap() = wrong;
+    for path in [
+        "/data/issuer/start_ticks",
+        "/data/job/start_ticks",
+        "/data/job_original/origin_ns",
+        "/data/job_original/sample_ns",
+        "/data/job_original/deadline_ns",
+        "/data/issuer_original/origin_ns",
+        "/data/issuer_original/sample_ns",
+        "/data/issuer_original/deadline_ns",
+        "/data/issuer_self/device",
+        "/data/issuer_self/inode",
+        "/data/job_message/device",
+        "/data/job_connection/inode",
+    ] {
+        for wrong in [
+            json!(-1),
+            json!(1.5),
+            json!("1"),
+            json!(null),
+            json!([]),
+            json!({}),
+        ] {
+            let mut changed = value.clone();
+            *changed.pointer_mut(path).unwrap() = wrong;
             assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err());
         }
     }
-    for path in ["/signature", "/certificate/signature", "/certificate/data/public_key"] {
+    for path in [
+        "/signature",
+        "/certificate/signature",
+        "/certificate/data/public_key",
+    ] {
         for wrong in [json!("bad"), json!("=".repeat(86)), json!([]), json!(null)] {
-            let mut changed = value.clone(); *changed.pointer_mut(path).unwrap() = wrong;
+            let mut changed = value.clone();
+            *changed.pointer_mut(path).unwrap() = wrong;
             assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err());
         }
     }
-    for path in ["/data/issuer/boot", "/data/job/boot", "/data/issuer_self/boot", "/certificate/data/process/boot", "/certificate/data/provisioner/boot"] {
-        for wrong in [json!("synthetic-boot"), json!("01234567-89AB-cdef-0123-456789abcdef"), json!(null)] {
-            let mut changed = value.clone(); *changed.pointer_mut(path).unwrap() = wrong;
+    for path in [
+        "/data/issuer/boot",
+        "/data/job/boot",
+        "/data/issuer_self/boot",
+        "/certificate/data/process/boot",
+        "/certificate/data/provisioner/boot",
+    ] {
+        for wrong in [
+            json!("synthetic-boot"),
+            json!("01234567-89AB-cdef-0123-456789abcdef"),
+            json!(null),
+        ] {
+            let mut changed = value.clone();
+            *changed.pointer_mut(path).unwrap() = wrong;
             assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err());
         }
     }
-    for wrong in ["projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/01", "x", &"x".repeat(513)] {
-        let mut changed = value.clone(); changed["certificate"]["data"]["root_version"] = json!(wrong);
+    for wrong in [
+        "projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/01",
+        "x",
+        &"x".repeat(513),
+    ] {
+        let mut changed = value.clone();
+        changed["certificate"]["data"]["root_version"] = json!(wrong);
         assert!(decode_courier_ready_data(&serde_json::to_vec(&changed)?).is_err());
     }
-    let mut extra_pid = value.clone(); extra_pid["data"]["job"]["process"] = json!(1);
+    let mut extra_pid = value.clone();
+    extra_pid["data"]["job"]["process"] = json!(1);
     assert!(decode_courier_ready_data(&serde_json::to_vec(&extra_pid)?).is_err());
     Ok(())
 }
@@ -2490,7 +2756,14 @@ fn courier_ready_whole_wire_and_canonical_signature_frame_have_separate_bounds()
         assert!(decode_courier_ready_data(bad).is_err());
     }
     let actual = courier_ready_signature_frame_data(&signed.data)?;
-    assert_eq!(actual, serde_json::to_vec(&("day2-native-enrollment-v1", COURIER_READY_PURPOSE, &signed.data))?);
+    assert_eq!(
+        actual,
+        serde_json::to_vec(&(
+            "day2-native-enrollment-v1",
+            COURIER_READY_PURPOSE,
+            &signed.data
+        ))?
+    );
     // Frame construction is the existing bounded implementation, not a new
     // signer port. Its valid fixed schema is much smaller than the wire cap.
     assert!(actual.len() < MAX_COURIER_READY_BYTES);
@@ -2509,7 +2782,10 @@ fn courier_ready_full_width_profile_fits_without_truncation() -> Result<()> {
     let policy = f.policy.digest()?;
     signed.certificate.data.policy = policy.clone();
     signed.certificate.data.root_version = version.clone();
-    for process in [&mut signed.certificate.data.process, &mut signed.certificate.data.provisioner] {
+    for process in [
+        &mut signed.certificate.data.process,
+        &mut signed.certificate.data.provisioner,
+    ] {
         process.process = u32::MAX;
         process.start_ticks = u64::MAX;
         for namespace in process.namespaces.values_mut() {
@@ -2522,14 +2798,21 @@ fn courier_ready_full_width_profile_fits_without_truncation() -> Result<()> {
     signed.data.issuer = courier_actor_data(&signed.certificate.data.process);
     signed.data.job.start_ticks = u64::MAX;
     for namespace in [
-        &mut signed.data.job.namespaces.cgroup, &mut signed.data.job.namespaces.mnt,
-        &mut signed.data.job.namespaces.pid, &mut signed.data.job.namespaces.time,
-        &mut signed.data.job.namespaces.time_for_children, &mut signed.data.job.namespaces.user,
+        &mut signed.data.job.namespaces.cgroup,
+        &mut signed.data.job.namespaces.mnt,
+        &mut signed.data.job.namespaces.pid,
+        &mut signed.data.job.namespaces.time,
+        &mut signed.data.job.namespaces.time_for_children,
+        &mut signed.data.job.namespaces.user,
     ] {
         namespace.device = u64::MAX;
         namespace.inode = u64::MAX;
     }
-    for root in [&mut signed.data.issuer_self, &mut signed.data.job_message, &mut signed.data.job_connection] {
+    for root in [
+        &mut signed.data.issuer_self,
+        &mut signed.data.job_message,
+        &mut signed.data.job_connection,
+    ] {
         root.device = u64::MAX;
         root.inode = u64::MAX;
     }
@@ -2541,9 +2824,12 @@ fn courier_ready_full_width_profile_fits_without_truncation() -> Result<()> {
     signed.data.job_original = interval.clone();
     signed.data.issuer_original = interval.clone();
     let request = CourierRequestData {
-        intent: signed.data.intent.clone(), pending: signed.data.pending.clone(),
-        receiver_challenge: signed.data.receiver_challenge.clone(), original: interval,
-    }.encode_data()?;
+        intent: signed.data.intent.clone(),
+        pending: signed.data.pending.clone(),
+        receiver_challenge: signed.data.receiver_challenge.clone(),
+        original: interval,
+    }
+    .encode_data()?;
     signed.data.courier_request = courier_request_commitment_data(&request)?;
     signed.signature = f.issuer.sign(COURIER_READY_PURPOSE, &signed.data)?;
     let wire = signed.encode_data()?;
@@ -2563,31 +2849,70 @@ fn courier_ready_full_width_profile_fits_without_truncation() -> Result<()> {
 }
 
 #[test]
-fn courier_ready_generated_shape_histories_replay_twice_against_independent_expectations() -> Result<()> {
+fn courier_ready_generated_shape_histories_replay_twice_against_independent_expectations()
+-> Result<()> {
     let (f, initial, request) = courier_ready_fixture()?;
     let generation = f.certificate.digest()?;
     let replay = |seed: u64| -> Result<Vec<(u8, bool, Vec<u8>)>> {
         let mut state = seed;
         let mut trace = Vec::new();
         for _ in 0..32 {
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
             let cut = ((state >> 32) % 12) as u8;
             let mut signed = initial.clone();
             let expected = match cut {
                 // Claimed PID/mount/cgroup namespaces can differ across actors;
                 // the DATA shape must not invent cross-namespace PID equality.
-                0 => { signed.data.job.namespaces.pid.inode += 7; true }
-                1 => { signed.data.job.namespaces.mnt.inode += 7; true }
-                2 => { signed.data.job.namespaces.cgroup.inode += 7; true }
-                3 => { signed.data.job.namespaces.time.inode += 7; false }
-                4 => { signed.data.job.namespaces.time_for_children.device += 7; false }
-                5 => { signed.data.job.namespaces.user.inode += 7; false }
-                6 => { signed.data.job_message.inode += 7; false }
-                7 => { signed.data.job_connection.boot = "11234567-89ab-cdef-0123-456789abcdef".into(); false }
-                8 => { signed.data.issuer_challenge = signed.data.receiver_challenge.clone(); false }
-                9 => { signed.data.issuer_original.sample_ns = signed.data.issuer_original.deadline_ns; false }
-                10 => { signed.data.job_original.sample_ns += 1; false }
-                11 => { signed.data.issuer_original.sample_ns += 1; true }
+                0 => {
+                    signed.data.job.namespaces.pid.inode += 7;
+                    true
+                }
+                1 => {
+                    signed.data.job.namespaces.mnt.inode += 7;
+                    true
+                }
+                2 => {
+                    signed.data.job.namespaces.cgroup.inode += 7;
+                    true
+                }
+                3 => {
+                    signed.data.job.namespaces.time.inode += 7;
+                    false
+                }
+                4 => {
+                    signed.data.job.namespaces.time_for_children.device += 7;
+                    false
+                }
+                5 => {
+                    signed.data.job.namespaces.user.inode += 7;
+                    false
+                }
+                6 => {
+                    signed.data.job_message.inode += 7;
+                    false
+                }
+                7 => {
+                    signed.data.job_connection.boot = "11234567-89ab-cdef-0123-456789abcdef".into();
+                    false
+                }
+                8 => {
+                    signed.data.issuer_challenge = signed.data.receiver_challenge.clone();
+                    false
+                }
+                9 => {
+                    signed.data.issuer_original.sample_ns = signed.data.issuer_original.deadline_ns;
+                    false
+                }
+                10 => {
+                    signed.data.job_original.sample_ns += 1;
+                    false
+                }
+                11 => {
+                    signed.data.issuer_original.sample_ns += 1;
+                    true
+                }
                 _ => unreachable!(),
             };
             signed.signature = f.issuer.sign(COURIER_READY_PURPOSE, &signed.data)?;
@@ -2597,7 +2922,12 @@ fn courier_ready_generated_shape_histories_replay_twice_against_independent_expe
             let actual = decode_courier_ready_data(&wire)
                 .and_then(|decoded| decoded.verify_data(&f.policy, &generation, &request))
                 .is_ok();
-            assert_eq!(actual, expected, "seed={seed} step={} cut={cut}", trace.len());
+            assert_eq!(
+                actual,
+                expected,
+                "seed={seed} step={} cut={cut}",
+                trace.len()
+            );
             trace.push((cut, actual, wire));
         }
         Ok(trace)
@@ -2607,7 +2937,9 @@ fn courier_ready_generated_shape_histories_replay_twice_against_independent_expe
         let first = replay(seed)?;
         let second = replay(seed)?;
         assert_eq!(first, second, "seed={seed}");
-        for (cut, _, _) in first { covered[usize::from(cut)] = true; }
+        for (cut, _, _) in first {
+            covered[usize::from(cut)] = true;
+        }
     }
     assert!(covered.into_iter().all(|seen| seen));
     Ok(())
