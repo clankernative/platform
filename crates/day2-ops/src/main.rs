@@ -66,6 +66,13 @@ struct Operations {
     local: Option<local_dev::Session>,
     maintenance: Option<maintenance::Session>,
     maintenance_recovery: Option<maintenance::Recovery>,
+    /// One interrupt for every session of a run: Ctrl-C during one attempt
+    /// also ends the attempts after it.
+    maintenance_interrupt: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Sessions this run opened, and the request digest a restarted
+    /// activation must reopen with.
+    maintenance_attempts: u32,
+    maintenance_restart: Option<String>,
 }
 
 impl Operations {
@@ -1130,18 +1137,40 @@ impl Operations {
                     operation: String,
                     request: PathBuf,
                 }
+                // A second session only follows an activation's restart.
                 ensure!(
-                    self.maintenance.is_none() && self.maintenance_recovery.is_none(),
+                    self.maintenance.is_none()
+                        && self.maintenance_recovery.is_none()
+                        && (self.maintenance_attempts == 0 || self.maintenance_restart.is_some()),
                     "one maintenance session per workflow"
                 );
                 let parameters: Input = input(&request)?;
-                let tools = maintenance::Tools::native(maintenance::interrupt_flag())?;
-                self.maintenance = Some(maintenance::Session::open(
-                    &parameters.operation,
-                    &parameters.request,
-                    tools,
-                )?);
+                let interrupted = self
+                    .maintenance_interrupt
+                    .get_or_insert_with(maintenance::interrupt_flag)
+                    .clone();
+                let tools = maintenance::Tools::native(interrupted)?;
+                let session =
+                    maintenance::Session::open(&parameters.operation, &parameters.request, tools)?
+                        .attempt(self.maintenance_attempts + 1)?;
+                if let Some(digest) = self.maintenance_restart.take() {
+                    ensure!(
+                        parameters.operation == "activate" && session.request_digest() == digest,
+                        "activation_restart_request_changed"
+                    );
+                }
+                self.maintenance_attempts += 1;
+                self.maintenance = Some(session);
                 Ok(json!({}))
+            }
+            "maintenance-restart" => {
+                let mut session = self
+                    .maintenance
+                    .take()
+                    .context("maintenance session required")?;
+                let restarted = session.restart()?;
+                self.maintenance_restart = Some(session.request_digest().to_owned());
+                Ok(restarted)
             }
             "maintenance-recovery-open" => {
                 #[derive(Deserialize)]
@@ -1150,7 +1179,9 @@ impl Operations {
                     journal: PathBuf,
                 }
                 ensure!(
-                    self.maintenance.is_none() && self.maintenance_recovery.is_none(),
+                    self.maintenance.is_none()
+                        && self.maintenance_recovery.is_none()
+                        && self.maintenance_attempts == 0,
                     "one maintenance session per workflow"
                 );
                 let parameters: Input = input(&request)?;
@@ -1180,6 +1211,8 @@ impl Operations {
             "maintenance-operation-claim" => self.maintenance()?.claim_operation(),
             "maintenance-online-prepared" => self.maintenance()?.online_prepared(),
             "maintenance-rehearsal-copy" => self.maintenance()?.prepare_rehearsal(),
+            "maintenance-checkpoint-discard" => self.maintenance()?.checkpoint_discard(),
+            "maintenance-checkpoint-wait" => self.maintenance()?.checkpoint_wait(),
             "maintenance-stop" => self.maintenance()?.stop(),
             "maintenance-measure" => self.maintenance()?.measure(),
             "maintenance-pod" => self.maintenance()?.start_pod(),
@@ -1287,6 +1320,9 @@ fn run(request: Request) -> Result<Value> {
         local: None,
         maintenance: None,
         maintenance_recovery: None,
+        maintenance_interrupt: None,
+        maintenance_attempts: 0,
+        maintenance_restart: None,
     };
     if ![
         "workflow",

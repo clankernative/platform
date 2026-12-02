@@ -12,6 +12,7 @@ Roc recipes; the recipes select steps, their order, examples, and checks.
 | [Check.roc](Check.roc) | Select examples, iterate generated cases, replay, duplicate delivery, invalid inputs, properties and command completion |
 | [LocalDev.roc](LocalDev.roc) | Managed development sessions, seed selection, watch/rebuild, checkpoint/migration, recovery and lifecycle commands |
 | [Backup.roc](Backup.roc) | Take a consistent snapshot → verify the bundle; verify → restore into a new directory |
+| [Maintain.roc](Maintain.roc) | `day2 platform maintain` against one GKE app: open → artifacts → stop → measure → helper → operation claim → the operation's backup, confirmation and workflow → finish. `activate` prepares the helper while the source serves, then takes online checkpoints until the session admits one (drained, with no bound schedule occurrence before the stop): each declined one is discarded, then waited out, then retaken → stop → final checkpoint; one the session declines restarts (the source restored before the fence) and prepares again in a new session, with its own journal → confirm → fence → migrate → activate → mark. `rollout` and `runtime-rollout` keep the incumbent serving; `recover` cleans up a saved journal |
 | [SecureRestore.roc](SecureRestore.roc) | Planning-only skeleton for protected restore and its refusal campaign; [operator procedure](SECURE-RESTORE.md); execution is unavailable |
 | [ChromeExtension.roc](ChromeExtension.roc) | `day2 instance extension` only, against the extension `day2.json` pins for the app, which the host holds: verify the committed release against its sources; sign a release (injecting the manifest's key and update URL) → verify it; unpacked local build; managed-browser policy; read-only fleet uptake from the instance project's edge request logs |
 | [UiDependency.roc](UiDependency.roc) | Inspect verified installation → fetch pinned Clanker release → bounded extraction → verify full closure → atomic publication |
@@ -215,6 +216,12 @@ describes proposed runtime-pair admission, recovery and qualification. Existing
 `maintain activate` remains exclusive; this document does not enable the proposal.
 [Shared activation preparation and recovery](../docs/ACTIVATION-RECOVERY.md)
 prepares the helper/images, claims native backup exclusion and rehearses an
-online snapshot before stopping. A fresh final checkpoint and rehearsal remain
-exclusive. Recover a saved private journal with
+online snapshot before stopping, retaking it until the source has drained its
+runnable work and no bound schedule occurrence falls before the stop. A fresh
+final checkpoint and rehearsal remain exclusive; work found there restores the
+source before the fence and prepares again, at most three sessions per run,
+each with its own journal. Recover the one the StatefulSet's
+`day2.dev/activation` annotation names as `owner`
+(`<backup_dir>/<owner>.session.json`); see
+[the GKE guide](../deploy/gke/README.md#maintenance-day2-platform-maintain). Recover a saved private journal with
 `day2 platform maintain recover SESSION_JOURNAL_FILE`.

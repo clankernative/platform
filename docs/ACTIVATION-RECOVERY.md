@@ -44,6 +44,29 @@ do not discard writes committed while the helper was starting.
 The online rehearsal is early refusal evidence, never permission over later
 writes or authority changes. Its verified backup remains beside the journal as
 `SESSION-preflight`; every final-checkpoint guard is reset before the stop.
+
+The online rehearsal also picks the moment to stop. A migration refuses a store
+with runnable work (`migration_requires_drained_invocations`), and an app's own
+schedules put work in flight on a grid the clock alone derives. While the
+source serves, that refusal is transient: the session declines the checkpoint
+and journals `online-not-drained` with the work it held, counted by the
+migration's own rule (the operations the store's activated artifact resumes;
+everything in a rolling store), and
+Maintain.roc discards the copy and retakes the snapshot 15 seconds later. An
+admitted snapshot is the last before the stop only if no occurrence of a
+schedule the source's instance binds, nor the catch-up a source offers on
+becoming Ready, falls between it and the stop; otherwise the session declines
+it until past that moment (`online-schedule-ahead`). A backlog fails before
+anything stops, with `activation_source_not_drained` naming the count: one
+that does not fall over three intervals in a row between snapshots, none
+spanning an occurrence, or that outlasts 10 minutes of snapshots. Work that still reaches the stopped store is
+found by the final rehearsal (`final-not-drained`); before the confirmation and
+the fence the session restores the source exactly as a failed activation does
+(`restart`), and the same `maintain activate` prepares again in a new session
+and journal, at most three in all; recover the one the checkpoint's `owner`
+names (after a `recover` claim, the one its `pod` names). Its helper's
+deadline is an hour past those waits' 16-minute bound. See
+[operator recovery](OPERATOR-RECOVERY.md#gke-activation-waits-for-work-in-flight).
 The operator still takes a fresh final consistent backup and repeats target
 migration/admission rehearsal against that checkpoint before confirmation and
 real mutation. Writes committed after preflight are included in the final
@@ -57,7 +80,11 @@ Scheduled backup, activation and compatible app rollout use the same native
 per-app operation lock on the retained state volume. It is separate from the
 serving lease and business SQLite transactions: a scheduled backup owns it
 through bundle verification and offsite `COMPLETE` publication while the source
-keeps serving. A busy backup refuses activation before scale-to-zero. A rolling
+keeps serving. A busy backup delays activation's first claim in each session
+up to 5 minutes while the source serves, then refuses it before scale-to-zero;
+conversely, a backup that starts while an activation holds the lease, which
+can be up to 10 minutes of online snapshots per session, fails at once and
+retries once. See [scheduled backups](../deploy/gke/README.md#scheduled-off-cluster-backups). A rolling
 release takes its source-image offsite backup before claiming the helper's lock.
 
 The helper retains the actual kernel lock between operator commands. Snapshot

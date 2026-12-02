@@ -230,11 +230,91 @@ fn orphaned_request(
     operation: &str,
     blocked: bool,
 ) -> bool {
+    !runtime.rolling() && orphaned(scheduled, status, trigger, operation, blocked)
+}
+
+fn orphaned(
+    scheduled: &[String],
+    status: &str,
+    trigger: &str,
+    operation: &str,
+    blocked: bool,
+) -> bool {
     status == "pending"
         && !blocked
         && trigger == crate::audit::Trigger::Request.as_str()
-        && !runtime.rolling()
         && !scheduled.iter().any(|name| name == operation)
+}
+
+/// What a migration abandons before its drain check: nothing, or the orphaned
+/// requests of an ordinary non-rolling store, judged by the operations its
+/// scheduler resumes. The migration acts on this, and a maintenance session
+/// counts the work a migration requires drained by it
+/// (`crate::migration::undrained_invocations`), so the two never diverge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MigrationAbandons {
+    /// A rolling store drains every kind, and native storage's serving lock
+    /// does not exclude servers: no pending invocation is orphaned.
+    Nothing,
+    /// Direct requests of an operation not in `scheduled`.
+    OrphanedRequests { scheduled: Vec<String> },
+}
+
+impl MigrationAbandons {
+    /// For the runtime a migration holds.
+    pub fn of(runtime: &Runtime) -> Result<Self> {
+        Ok(
+            if runtime.rolling() || !crate::deployment::ordinary_store(runtime)? {
+                Self::Nothing
+            } else {
+                Self::OrphanedRequests {
+                    scheduled: crate::invocations::scheduled_operations(runtime),
+                }
+            },
+        )
+    }
+
+    /// For the runtime `Runtime::load` opens from `instance` for `app`, without
+    /// opening it, when its store activated an artifact declaring `operations`.
+    /// A rolling binding abandons nothing; otherwise the store's activated
+    /// artifact, never the instance's desired one, names what its scheduler
+    /// resumes.
+    pub fn for_instance(
+        instance: &crate::artifact::Instance,
+        app: &str,
+        operations: &[crate::artifact::Operation],
+    ) -> Result<Self> {
+        let rolling = instance
+            .apps
+            .get(app)
+            .context("migration_app_not_installed")?
+            .runtime
+            .as_ref()
+            .is_some_and(|profile| profile.rolling());
+        Ok(
+            if rolling || !crate::deployment::ordinary_instance(instance, app)? {
+                Self::Nothing
+            } else {
+                Self::OrphanedRequests {
+                    scheduled: crate::invocations::scheduled_operation_names(
+                        operations,
+                        &[],
+                        false,
+                    ),
+                }
+            },
+        )
+    }
+
+    /// Whether the migration abandons a pending invocation with these facts.
+    pub fn abandons(&self, status: &str, trigger: &str, operation: &str, blocked: bool) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::OrphanedRequests { scheduled } => {
+                orphaned(scheduled, status, trigger, operation, blocked)
+            }
+        }
+    }
 }
 
 /// Abandon, in the migration's own transaction, every orphaned request in a
@@ -261,10 +341,10 @@ pub(crate) fn abandon_orphaned_requests(
     at_ms: i64,
 ) -> Result<Vec<Receipt>> {
     exclusion.check(runtime)?;
-    if runtime.rolling() || !crate::deployment::ordinary_store(runtime)? {
+    let abandons = MigrationAbandons::of(runtime)?;
+    let MigrationAbandons::OrphanedRequests { scheduled } = &abandons else {
         return Ok(Vec::new());
-    }
-    let scheduled = crate::invocations::scheduled_operations(runtime);
+    };
     let pending = {
         let mut statement = tx.prepare(
             "SELECT id,artifact,operation,status,trigger FROM day2_invocations
@@ -285,7 +365,7 @@ pub(crate) fn abandon_orphaned_requests(
     let mut orphaned = Vec::new();
     for (invocation, artifact, operation, status, trigger) in pending {
         // Only a direct request's work can be orphaned; check the block last.
-        if orphaned_request(runtime, &scheduled, &status, &trigger, &operation, false)
+        if abandons.abandons(&status, &trigger, &operation, false)
             && !crate::authority_state::is_blocked(tx, &invocation)?
         {
             orphaned.push(Request {
@@ -309,9 +389,7 @@ pub(crate) fn abandon_orphaned_requests(
         runtime,
         operator,
         active: &active,
-        kind: Kind::OrphanedRequest {
-            scheduled: &scheduled,
-        },
+        kind: Kind::OrphanedRequest { scheduled },
         at_ms,
     };
     orphaned

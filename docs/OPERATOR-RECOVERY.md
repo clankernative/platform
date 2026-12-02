@@ -43,7 +43,10 @@ native owner keeps serving.
   queues work stops making progress. Waiting work also keeps a migration
   (`migration_requires_drained_invocations`) or an activation
   (`activation_precondition_failed`) from proceeding. Free the capacity first
-  and let the work drain.
+  and let the work drain. A GKE `maintain activate` waits for work that drains
+  on its own, but fails on work that does not (`activation_source_not_drained`,
+  naming the count) before it stops anything; see
+  [below](#gke-activation-waits-for-work-in-flight).
 
 Capacity that an unknown provider outcome holds never comes back by itself: the
 platform cannot tell whether the provider committed the write. An installation
@@ -125,6 +128,55 @@ journals that copy's list as `rehearsal-abandoned`, printing any it finds. The
 copy taken once the app has stopped lists what the live migration will abandon;
 the earlier copy taken while the source still serves also lists reads that
 were then in flight and finished there.
+
+### GKE activation waits for work in flight
+
+Work the scheduler finishes is never abandoned, so GKE `day2 platform maintain
+activate` waits for the serving source to finish it rather than failing at the
+first snapshot that holds some, such as a schedule tick's commands:
+
+- While the source serves, the session declines a rehearsal that the
+  migration refuses with `migration_requires_drained_invocations`, journals it
+  as `online-not-drained` with the work it held, and the recipe discards its
+  copy and retakes it 15 seconds later. The count is the migration's own rule
+  (`MigrationAbandons`): what the migration would not abandon, judged by the
+  operations the store's activated (source) artifact resumes, never the
+  target's; in a rolling store, which abandons nothing, every runnable
+  invocation. A copy whose migration plan names another activated artifact
+  than the request's fails at once (`activation_count_artifact_differs`). A refusal that rule counts no work in fails at once with
+  `activation_drain_count_disagrees`. The session stops the source only after
+  a snapshot the target admits, and only when neither an occurrence of a
+  schedule the instance binds nor the catch-up a source offers on becoming
+  Ready falls between that snapshot and the stop: otherwise it journals
+  `online-schedule-ahead`, waits until that moment has passed, and retakes the
+  snapshot, which then waits for that work.
+- A backlog fails the activation before anything stops, with
+  `activation_source_not_drained` naming the count and listing every
+  snapshot's: a count that does not fall over three intervals in a row between
+  snapshots, none spanning a schedule occurrence (four snapshots at least), or
+  that outlasts 10 minutes of snapshots. Work waiting on a budget is such a
+  backlog: free the capacity (above), let it drain, then rerun. Blocked work is
+  never counted; it is left for `recovery-abandon`.
+- Work that reaches the store between that snapshot and the stop, such as a
+  command requested meanwhile, an occurrence a run in flight had deferred, or
+  a tick of a schedule too frequent to step around, is found by the final
+  rehearsal (`final-not-drained`). Before the confirmation and the fence, the
+  session restores the source on its image exactly as a failed activation does
+  (`restart`). Once the source's rollout is ready it removes its own
+  superseded checkpoint copies, and the same run prepares again in a new
+  session and journal, whose online snapshots wait for the source to finish
+  that work; a source not ready within 300 seconds keeps them and ends the run
+  (`activation_restart_source_not_ready`). Each restart repeats the stop's downtime, one
+  to two minutes for a 700 MB store. The third session refuses instead, with
+  `activation_source_not_drained_at_stop`, and the app restored.
+- Each session journals separately. To recover a run that died, use the
+  journal of the session that owns the activation checkpoint: the
+  StatefulSet's `day2.dev/activation` annotation names it as `owner`
+  (`<backup_dir>/<owner>.session.json`). A restarted session stays the owner,
+  of a `restored` checkpoint, until the next session's preparation takes it
+  over. Once `maintain recover` has claimed the checkpoint, `owner` is
+  `recover-…`: rerun `recover` with the same journal, which the checkpoint's
+  `pod` (`day2-maintenance-<session>`, lowercased) names.
 
 `day2 activate` and `day2 platform authority activate` refuse while any
 runnable work is pending (`activation_precondition_failed`), orphaned requests

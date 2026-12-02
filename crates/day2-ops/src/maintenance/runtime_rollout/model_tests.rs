@@ -183,6 +183,18 @@ impl Prompt for PromptPort {
     }
 }
 
+/// Runtime rollout never reads the schedule clock.
+struct ClockPort;
+impl Clock for ClockPort {
+    fn now_ms(&mut self) -> Result<i64> {
+        bail!("runtime rollout reads no wall clock")
+    }
+
+    fn pause(&mut self, _duration: Duration) -> Result<()> {
+        bail!("runtime rollout pauses through its own bounded observations")
+    }
+}
+
 fn fixture() -> Result<(Request, Rc<RefCell<World>>)> {
     let mut request = request();
     request.target.as_mut().unwrap().probe = Some(day2::rollout::ProbeDefinition {
@@ -446,6 +458,7 @@ fn session(request: &Request, world: &Rc<RefCell<World>>) -> Result<Session> {
             cluster: Box::new(Port(world.clone())),
             registry: Box::new(RegistryPort),
             prompt: Box::new(PromptPort),
+            clock: Box::new(ClockPort),
         },
         request: request.clone(),
         request_file: work.path().join("request.json"),
@@ -465,6 +478,7 @@ fn session(request: &Request, world: &Rc<RefCell<World>>) -> Result<Session> {
         pvc_uid: Some("pvc-one".into()),
         incumbent: None,
         activation: None,
+        attempt: 1,
         state: State {
             resumed: true,
             ..State::default()

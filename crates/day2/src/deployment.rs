@@ -688,9 +688,13 @@ fn maintenance_lease(
 /// serving lock proves nothing.
 pub(crate) fn ordinary_store(runtime: &Runtime) -> Result<bool> {
     Ok(!runtime.uses_native_storage()
-        && Instance::load(runtime.instance_path())?
-            .native_bootstrap_for(runtime.app())?
-            .is_none())
+        && ordinary_instance(&Instance::load(runtime.instance_path())?, runtime.app())?)
+}
+
+/// Whether `instance` selects no native storage for `app`: the instance's
+/// half of [`ordinary_store`], for a runtime that `Runtime::load` would open.
+pub(crate) fn ordinary_instance(instance: &Instance, app: &str) -> Result<bool> {
+    Ok(instance.native_bootstrap_for(app)?.is_none())
 }
 
 pub fn admit_maintenance_store(
