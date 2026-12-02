@@ -604,7 +604,7 @@ impl Session {
         metadata.insert("run".into(), self.event.run.to_string());
         metadata.insert("attempt".into(), self.event.attempt.to_string());
         metadata.insert("head".into(), self.event.head.clone());
-        metadata.insert("event".into(), self.event.event.clone());
+        metadata.insert("event".into(), self.lane.event().to_owned());
         if let Some(commit) = &self.event.workflow_commit {
             metadata.insert("workflow_commit".into(), commit.clone());
         }

@@ -189,7 +189,7 @@ run "app_ci_is_off_without_forge_oidc" {
   }
 }
 
-run "app_ci_admits_only_main_pushes_of_the_required_workflow" {
+run "app_ci_admits_main_pushes_and_dispatches_of_the_required_workflow" {
   command = plan
 
   variables {
@@ -223,8 +223,8 @@ run "app_ci_admits_only_main_pushes_of_the_required_workflow" {
   }
 
   assert {
-    condition     = google_iam_workload_identity_pool_provider.app_ci[0].attribute_condition == "assertion.is_scoped == 'true' && assertion.workflow_repository_id == '412' && assertion.repository_owner_id == '74' && assertion.workflow_ref.startsWith('tools/day2-ci/.gitea/scoped_workflows/verification.yml@') && assertion.event_name == 'push' && assertion.ref == 'refs/heads/main'"
-    error_message = "only the scoped verification workflow of the pinned day2-ci, in the pinned org, on a push to main"
+    condition     = google_iam_workload_identity_pool_provider.app_ci[0].attribute_condition == "assertion.is_scoped == 'true' && assertion.workflow_repository_id == '412' && assertion.repository_owner_id == '74' && assertion.workflow_ref.startsWith('tools/day2-ci/.gitea/scoped_workflows/verification.yml@') && assertion.event_name in ['push', 'workflow_dispatch'] && assertion.ref == 'refs/heads/main'"
+    error_message = "only the pinned scoped verification workflow on main, triggered by a push or manual dispatch"
   }
 
   assert {

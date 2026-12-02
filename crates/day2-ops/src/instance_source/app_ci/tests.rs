@@ -20,7 +20,7 @@ const CREATED: &str = "2026-11-25T18:15:00.250Z";
 fn runs_url() -> String {
     format!(
         "{CI_PREFIX}/actions/workflows/verification.yml/runs?scoped_workflow_source_repo_id=412\
-         &event=push&branch=main&head_sha={COMMIT}&limit=50"
+         &branch=main&head_sha={COMMIT}&limit=50"
     )
 }
 
@@ -273,7 +273,7 @@ fn the_receipt_is_the_shape_the_cli_decodes() -> Result<()> {
 }
 
 #[test]
-fn only_app_ci_s_scoped_push_run_of_the_exact_commit_counts() {
+fn only_app_ci_s_scoped_run_on_main_of_the_exact_commit_counts() {
     let refused = |edit: fn(&mut Value), expected: &str| {
         let ci = Ci::new();
         let mut run = ci_run("completed", "success");
@@ -323,6 +323,20 @@ fn only_app_ci_s_scoped_push_run_of_the_exact_commit_counts() {
     let ci = Ci::new();
     ci.scenario.fake.route(DAY2_CI, vec![status(404)]);
     assert_eq!(ci.failure(), "forge_repository_missing");
+}
+
+#[test]
+fn scoped_manual_refresh_on_main_publishes_a_deployable_artifact() -> Result<()> {
+    let ci = Ci::new();
+    let mut run = ci_run("completed", "success");
+    run["event"] = json!("workflow_dispatch");
+    ci.scenario.fake.route(
+        &runs_url(),
+        vec![ok(json!({"workflow_runs": [run.clone()]}))],
+    );
+    ci.scenario.fake.route(&run_url(), vec![ok(run)]);
+    assert_eq!(ci.run()?["proof"], expected_proof());
+    Ok(())
 }
 
 #[test]

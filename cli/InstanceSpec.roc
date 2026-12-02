@@ -17,6 +17,7 @@ InstanceSpec :: {
 	server : Str,
 	org : Str,
 	oidc : Try(Str, [Null]),
+	lightweight_ci_label : Try(Str, [Null]),
 	people : Str,
 	domain : Str,
 	operators : List(Str),
@@ -101,6 +102,7 @@ InstanceSpec :: {
 		## The instance's OIDC broker for its forge's Actions jobs (git-oidc), an https origin. Gitea mints no OIDC token
 		## itself; app CI's store step requests one here.
 		forge_oidc : Try(Str, [Null]),
+		lightweight_ci_label : Try(Str, [Null]),
 		gcp_project : Str,
 		gcp_region : Str,
 		gcp_zone : Str,
@@ -185,6 +187,7 @@ InstanceSpec :: {
 			forge_server: spec.server,
 			forge_org: spec.org,
 			forge_oidc: spec.oidc,
+			lightweight_ci_label: spec.lightweight_ci_label,
 			gcp_project: spec.project,
 			gcp_region: spec.region,
 			gcp_zone: spec.zone,
@@ -387,9 +390,11 @@ checked = |raw| {
 		return Err(BadJson("gcp.zone must be a zone of gcp.region, such as ${region}-a"))
 	}
 	forge = root.get("forge")?
-	# forge.oidc is optional, so an instance can add it once its platform pin reads it; forge is exact otherwise.
 	has_oidc = forge.get("oidc").is_ok()
-	exact(forge, "forge", if has_oidc ["kind", "server", "org", "oidc"] else ["kind", "server", "org"])?
+	has_lightweight_ci = forge.get("lightweight_ci_label").is_ok()
+	forge_fields = ["kind", "server", "org"]
+	with_oidc = if has_oidc forge_fields.append("oidc") else forge_fields
+	exact(forge, "forge", if has_lightweight_ci with_oidc.append("lightweight_ci_label") else with_oidc)?
 	forge_kind = text(forge, "kind")?
 	if forge_kind != "gitea" {
 		return Err(BadJson("forge.kind must be gitea"))
@@ -401,6 +406,16 @@ checked = |raw| {
 	org = text(forge, "org")?
 	if !valid_org(org) {
 		return Err(BadJson("forge.org must be 2-24 lowercase letters, digits or inner hyphens, starting with a letter"))
+	}
+	lightweight_ci_label : Try(Str, [Null])
+	lightweight_ci_label = if has_lightweight_ci {
+		label = text(forge, "lightweight_ci_label")?
+		if !valid_label(label) or !label.starts_with("${org}-ci-") {
+			return Err(BadJson("forge.lightweight_ci_label must be a lowercase runner label starting with ${org}-ci-"))
+		}
+		Ok(label)
+	} else {
+		Err(Null)
 	}
 	oidc : Try(Str, [Null])
 	oidc = if has_oidc {
@@ -476,6 +491,7 @@ checked = |raw| {
 			server,
 			org,
 			oidc,
+			lightweight_ci_label,
 			people,
 			domain,
 			operators,

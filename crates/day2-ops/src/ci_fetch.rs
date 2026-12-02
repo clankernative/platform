@@ -163,7 +163,7 @@ pub fn app_repository(repository: &str) -> Option<(&str, &str)> {
 /// What a run checks, from its event payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trigger {
-    /// A push to main: no base.
+    /// A push or explicitly dispatched refresh on main: no base.
     Push,
     /// A same-repository pull request, by number, with the merge base Gitea
     /// computed for it.
@@ -172,9 +172,10 @@ pub enum Trigger {
 
 /// The event payload's trigger and repository ID, checked against the
 /// environment before anything is read from the forge: the event is
-/// `pull_request` or `push`, the payload's repository is the run's, a push is
-/// to main at the run's commit, and a pull request's head is the run's commit
-/// in the base repository itself, with a merge base.
+/// `pull_request`, `push`, or `workflow_dispatch`. The payload's repository
+/// is the run's. Pushes and explicit verification dispatches use main.
+/// A pull request's head is the run's commit in the base repository itself,
+/// and the payload carries its merge base.
 pub fn trigger(environment: &Environment, payload: &Value) -> Result<(Trigger, u64)> {
     let id = instance_source::proof_id;
     let repository = &payload["repository"];
@@ -192,6 +193,14 @@ pub fn trigger(environment: &Environment, payload: &Value) -> Result<(Trigger, u
             ensure!(
                 payload["after"] == environment.sha.as_str(),
                 "the push event's commit is not GITHUB_SHA"
+            );
+            Ok((Trigger::Push, repository_id))
+        }
+        "workflow_dispatch" => {
+            ensure!(
+                (payload["ref"] == MAIN || payload["ref"] == "main")
+                    && payload["workflow"] == crate::instance_source::app_ci::WORKFLOW,
+                "app CI refresh must dispatch scoped verification on main"
             );
             Ok((Trigger::Push, repository_id))
         }
@@ -215,7 +224,7 @@ pub fn trigger(environment: &Environment, payload: &Value) -> Result<(Trigger, u
                 .to_owned();
             Ok((Trigger::PullRequest { number, base }, repository_id))
         }
-        _ => bail!("app CI runs only for pull_request and push events"),
+        _ => bail!("app CI runs only for pull_request, push, and workflow_dispatch events"),
     }
 }
 
@@ -227,7 +236,7 @@ pub struct Event {
     /// `<org>/<app id>`.
     pub repository: String,
     pub repository_id: u64,
-    /// `pull_request` or `push`.
+    /// `pull_request`, `push`, or `workflow_dispatch`.
     pub event: String,
     pub head: String,
     /// A pull request's merge base; a push has none.
@@ -237,14 +246,17 @@ pub struct Event {
     pub attempt: u64,
     /// The scoped workflow definition's commit, when the runner exports it.
     pub workflow_commit: Option<String>,
+    /// The complete, forge-proven diff for a standalone JavaScript PR.
+    #[serde(default)]
+    pub javascript_paths: Vec<String>,
 }
 
 impl Event {
-    /// The record is exact: format 1, an app repository, a push without a base
-    /// or pull request, a pull request with both, and full commits.
+    /// Format 1 identifies an app repository and full commits. Only pull
+    /// requests carry a merge base and pull request number.
     pub fn validate(&self) -> Result<()> {
         let shaped = match self.event.as_str() {
-            "push" => self.base.is_none() && self.pull_request.is_none(),
+            "push" | "workflow_dispatch" => self.base.is_none() && self.pull_request.is_none(),
             "pull_request" => {
                 self.base.as_deref().is_some_and(canonical)
                     && self.pull_request.is_some_and(|number| number > 0)
@@ -259,6 +271,9 @@ impl Event {
                 && shaped
                 && self.run > 0
                 && self.attempt > 0
+                && (self.javascript_paths.is_empty()
+                    || (self.event == "pull_request"
+                        && standalone_javascript(&self.javascript_paths)))
                 && self.workflow_commit.as_deref().is_none_or(canonical),
             "invalid CI event record"
         );
@@ -286,6 +301,50 @@ impl Event {
         bytes.push(b'\n');
         instance_source::write_new(&directory.join(EVENT_FILE), &bytes)
     }
+}
+
+fn standalone_javascript(paths: &[String]) -> bool {
+    !paths.is_empty()
+        && paths.len() <= 256
+        && paths.iter().map(String::len).sum::<usize>() <= 16 * 1024
+        && paths.iter().all(|path| {
+            (path.starts_with("tests/") || path.starts_with("tools/"))
+                && day2::app_javascript::selected(path)
+                && path
+                    .split('/')
+                    .all(|part| !matches!(part, "" | "." | ".." | ".git"))
+        })
+}
+
+fn javascript_paths(payload: &Value) -> Vec<String> {
+    serde_json::from_value::<Vec<String>>(payload["gitea_scoped_pr_paths"].clone())
+        .ok()
+        .filter(|paths| standalone_javascript(paths))
+        .unwrap_or_default()
+}
+
+/// Rebind the dispatch proof to the actual runner event before omitting lanes
+/// from a local check. The event record alone is an ordinary workspace file.
+pub(crate) fn verify_javascript_paths(event: &Event) -> Result<()> {
+    let run = Environment::read(|name| std::env::var_os(name))?;
+    let payload = instance_source::decode(&day2_assets::read_regular(
+        &run.event_path,
+        instance_source::JSON_LIMIT,
+    )?)?;
+    let (trigger, repository_id) = trigger(&run, &payload)?;
+    ensure!(
+        matches!(trigger, Trigger::PullRequest { number, base }
+            if Some(number) == event.pull_request && Some(base.as_str()) == event.base.as_deref())
+            && event.repository == run.repository
+            && event.repository_id == repository_id
+            && event.head == run.sha
+            && event.run == run.run
+            && event.attempt == run.attempt
+            && event.workflow_commit == run.workflow_sha
+            && event.javascript_paths == javascript_paths(&payload),
+        "the JavaScript routing proof is not this run's"
+    );
+    Ok(())
 }
 
 /// A failure another attempt may cure.
@@ -445,6 +504,7 @@ pub struct Session {
     effects: Effects,
     trigger: Trigger,
     repository_id: u64,
+    javascript_paths: Vec<String>,
     event: Option<Event>,
     done: Vec<&'static str>,
     head: Option<Tree>,
@@ -470,6 +530,11 @@ impl Session {
                 .context("read the event payload GITHUB_EVENT_PATH names")?;
         let payload = instance_source::decode(&payload).context("invalid event payload")?;
         let (trigger, repository_id) = trigger(environment, &payload)?;
+        let javascript_paths = if matches!(trigger, Trigger::PullRequest { .. }) {
+            javascript_paths(&payload)
+        } else {
+            Vec::new()
+        };
         ensure!(
             fs::symlink_metadata(&directory).is_err(),
             "ci fetch requires a new directory: {}",
@@ -486,6 +551,7 @@ impl Session {
             effects,
             trigger,
             repository_id,
+            javascript_paths,
             event: None,
             done: Vec::new(),
             head: None,
@@ -573,6 +639,7 @@ impl Session {
             run: environment.run,
             attempt: environment.attempt,
             workflow_commit: environment.workflow_sha.clone(),
+            javascript_paths: self.javascript_paths.clone(),
         };
         event.validate()?;
         let planned = json!({"base": event.base.is_some()});
@@ -612,6 +679,12 @@ impl Session {
 
     /// A pull request's merge base tree, for routing only.
     fn base(&mut self) -> Result<Value> {
+        if !self.javascript_paths.is_empty() {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(self.directory.join("base"))?;
+            return Ok(json!({ "files": 0 }));
+        }
         let commit = self
             .event
             .as_ref()
@@ -628,7 +701,7 @@ impl Session {
         let event = self.event.clone().context("the run's event")?;
         let head = self.head.clone().context("the head tree")?;
         ensure!(
-            event.base.is_some() == self.base.is_some(),
+            (event.base.is_some() && self.javascript_paths.is_empty()) == self.base.is_some(),
             "a pull request's base tree is required"
         );
         event.write(&self.directory)?;

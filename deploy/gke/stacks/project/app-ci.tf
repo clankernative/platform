@@ -72,7 +72,7 @@ resource "google_iam_workload_identity_pool_provider" "app_ci" {
   # git-oidc mints is_scoped and the workflow_* claims from the run record; a
   # token without them is refused here.
   attribute_condition = join(" && ", concat(local.app_ci_scoped, [
-    "assertion.event_name == 'push'",
+    "assertion.event_name in ['push', 'workflow_dispatch']",
     "assertion.ref == 'refs/heads/main'",
   ]))
 

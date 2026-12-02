@@ -203,6 +203,7 @@ fn event(kind: &str) -> Event {
         run: 41,
         attempt: 2,
         workflow_commit: Some(WORKFLOW.into()),
+        javascript_paths: Vec::new(),
     }
 }
 

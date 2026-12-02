@@ -416,6 +416,7 @@ pub struct Session {
     /// distribution and cases, so only a run of the same commit stored under
     /// this key by its own workflow.
     workflow_commit: Option<String>,
+    workflow_recipe: Option<String>,
     /// When the lookup ends, on the session's clock.
     budget: Duration,
     deadline: Duration,
@@ -468,7 +469,9 @@ impl Session {
             "ci reuse runs once per run: {} exists",
             directory.join(REUSE).display()
         );
-        let eligible = if event.base.is_some() {
+        let eligible = if !event.javascript_paths.is_empty() {
+            false
+        } else if event.base.is_some() {
             crate::ci_check::ui_only(
                 &crate::ci_check::read_tree(&directory.join("head"))?,
                 &crate::ci_check::read_tree(&directory.join("base"))?,
@@ -494,6 +497,7 @@ impl Session {
             key: None,
             source: None,
             workflow_commit: None,
+            workflow_recipe: None,
             budget,
             deadline,
             stage: Stage::Done,
@@ -793,6 +797,7 @@ impl Session {
             record.get("id").and_then(instance_source::proof_id) == Some(event.run)
                 && record.get("head_sha") == Some(&json!(event.head))
                 && record.get("run_attempt") == Some(&json!(event.attempt))
+                && record.get("event") == Some(&json!(event.event))
                 && event.workflow_commit.as_ref().is_none_or(|commit| {
                     record.get("workflow_commit_sha") == Some(&json!(commit))
                 }),
@@ -800,6 +805,10 @@ impl Session {
         );
         self.source = Some((source_id, source));
         self.workflow_commit = Some(workflow_commit);
+        self.workflow_recipe = record["workflow_recipe_sha256"]
+            .as_str()
+            .filter(|digest| instance_source::hash(digest))
+            .map(str::to_owned);
         self.stage = Stage::Mint;
         Ok(())
     }
@@ -911,7 +920,7 @@ impl Session {
         let (source_id, source) = self.source.clone().context("the CI repository")?;
         let records = self.forge_json(&format!(
             "/actions/workflows/{}/runs?scoped_workflow_source_repo_id={source_id}\
-             &event=push&branch=main&head_sha={base}&limit=50",
+             &branch=main&head_sha={base}&limit=50",
             app_ci::WORKFLOW,
         ))?;
         let found = app_ci::newest(
@@ -1017,14 +1026,14 @@ impl Session {
             self.event.base.as_ref().is_none_or(|base| base == &head),
             "the stored result belongs to another commit than the pull request's merge base"
         );
-        // The key's SDK and cases are only the stored receipt's claim. A run of
-        // the same workflow commit was rendered with this run's SDK, tooling
-        // distribution and cases, so its own uploads took exactly these names:
-        // in the main lane every successful run stored, and in the pull
-        // request lane its marker says so (`marker`). One planted here for it
-        // would have collided with them.
+        // The immutable source or the forge's digest of the executed
+        // repository-specific workflow binds the run's tooling and storage key.
+        // The receipt alone only claims those inputs.
         ensure!(
-            Some(&run.workflow_commit) == self.workflow_commit.as_ref(),
+            Some(&run.workflow_commit) == self.workflow_commit.as_ref()
+                || self.workflow_recipe.as_deref().is_some_and(|recipe| {
+                    record["workflow_recipe_sha256"].as_str() == Some(recipe)
+                }),
             "app CI ran it from another <org>/day2-ci workflow commit than this run's"
         );
         self.examined = Examined {
@@ -1058,12 +1067,15 @@ impl Session {
         app_ci::built(&bytes)
     }
 
-    /// source: the forge's archive of the run's own commit, read as fetch
-    /// and deploy read one, must have exactly this run's `app/` source inputs,
-    /// computed by the function deploy binds a commit's archive with. The
-    /// key and the receipt alone are the stored run's own claims.
+    /// The candidate commit must have the same archived `app/` inputs as
+    /// this run's cache key. Fetch already gave us the archive for the key's
+    /// commit. For another commit, independently verify the archived inputs.
     fn candidate_source(&mut self) -> Result<()> {
         let (_, head) = self.examined_run()?;
+        let keyed_commit = self.event.base.as_ref().unwrap_or(&self.event.head);
+        if &head == keyed_commit {
+            return Ok(());
+        }
         let archive = self.forge("a forge archive read", |forge| forge.archive(&head))?;
         let inputs = crate::instance_candidate::source_inputs(&archive, ci_fetch::APP)
             .context("the forge's archive of the run's commit")?;

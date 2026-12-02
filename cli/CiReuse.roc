@@ -68,7 +68,7 @@ CiReuse :: [].{
 		parsed : Try(Outcome, _)
 		parsed = Json.parse(text)
 		decoded = parsed.map_err(|_| InvalidReport)?
-		push = decoded.event == "push"
+		push = decoded.event == "push" or decoded.event == "workflow_dispatch"
 		explained = decoded.reason.is_ok() != decoded.reused
 		sourced = decoded.source.is_ok() == decoded.reused
 		pulled = decoded.event == "pull_request"
