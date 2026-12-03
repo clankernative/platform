@@ -2216,9 +2216,11 @@ impl Session {
             progress.done.insert(Stage::Release);
             return Ok(json!({"ok": true, "released": false, "release": null}));
         };
-        let layout = self.layouts.get_mut(label).context("unknown root")?;
-        fs::write(&layout.release, &checked.variables)?;
-        layout.rolling_release = checked.rolling;
+        fs::write(&self.layouts[label].release, &checked.variables)?;
+        self.layouts
+            .get_mut(label)
+            .context("unknown root")?
+            .rolling_release = checked.rolling;
         let reported = json!({
             "candidate": checked.digest,
             "commit": checked.commit,
