@@ -989,6 +989,20 @@ pub fn manifest(
     Ok(release)
 }
 
+pub(crate) fn check_rolling_evidence(
+    cache: &Cache,
+    release: &Release,
+    tools: &mut dyn Tools,
+) -> Result<()> {
+    let reference = release
+        .evidence
+        .rolling
+        .as_ref()
+        .context("rolling evidence required")?;
+    let bytes = cache.read(reference, EVIDENCE_LIMIT, tools)?;
+    release.bind_rolling_evidence(&day2::json::decode_evidence(&bytes)?)
+}
+
 /// A release's manifest and its native evidence in the cache, verified and
 /// bound with its distribution and strict evidence exactly as a fetch binds
 /// them, without installing its operator.

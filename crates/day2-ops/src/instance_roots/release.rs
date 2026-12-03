@@ -9,15 +9,15 @@
 //!   error, never absence, and nothing ever falls back to a committed image.
 //! - Its candidate is checked as `instance candidate check` checks a record
 //!   (`record::check`, including the instance's forge), then its qualified SDK
-//!   release manifest is read through the release cache: it must be the one
-//!   supported profile, pinned under the registry, and the candidate's native
+//!   release manifest is read through the release cache: it must match the
+//!   selection's profile, be pinned under the registry, and the candidate's native
 //!   admission must name that release's native evidence.
-//! - The rendered `release.tfvars.json` holds exactly `image`, `artifact_id`
-//!   and `security_requirements`, the values the earlier controller exported.
+//! - A ready app-artifact rollout carries its exact request and instance to
+//!   bind infrastructure reconciliation to the already adopted workload.
 //! - A committed day2-app input may not set a variable the platform owns.
 use crate::instance_candidate::{record, tools::Store};
 use crate::instance_release::{self, Cache};
-use crate::instance_source;
+use crate::{instance_forge, instance_source, maintenance};
 use anyhow::{Context, Result, bail, ensure};
 use day2::python_json::{self, Layout};
 use day2::sdk_release::{BlobIdentity, MANIFEST_LIMIT};
@@ -31,16 +31,16 @@ pub const SELECTION_FIELDS: [&str; 3] = ["version", "status", "candidate"];
 pub const VARIABLES: [&str; 3] = ["image", "artifact_id", "security_requirements"];
 
 /// day2-app variables the platform owns for an instance besides the ones it renders, which a committed input may not
-/// set either: the release's native admission; the release-profile switches, with which the stack would ignore the
-/// release inputs (the platform deploys only the direct single-app profile); the workload name, from which a deploy
-/// derives `day2-<id>`; and the security shell contract, a root the platform does not render yet.
-pub const OWNED: [&str; 6] = [
+/// set either: native admission, the selected release and its profile, the derived
+/// workload name, and the security shell contract.
+pub const OWNED: [&str; 7] = [
     "security_requirements",
     "release_managed",
     "rolling_deploys",
     "workload_name",
     "security_shell_contract",
     "org_admins",
+    "selected_rolling_release",
 ];
 
 /// Pin the direct release profile and derived workload identity at OpenTofu's highest
@@ -48,6 +48,13 @@ pub const OWNED: [&str; 6] = [
 pub const PROFILE: [&str; 4] = [
     "-var=release_managed=false",
     "-var=rolling_deploys=false",
+    "-var=workload_name=",
+    "-var=security_shell_contract=null",
+];
+
+pub const ROLLING_PROFILE: [&str; 4] = [
+    "-var=release_managed=true",
+    "-var=rolling_deploys=true",
     "-var=workload_name=",
     "-var=security_shell_contract=null",
 ];
@@ -126,6 +133,16 @@ pub struct Selection {
     pub status: Status,
     /// The candidate record it names, not yet checked.
     pub candidate: Value,
+    rolling: Option<RollingSelection>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct RollingSelection {
+    controller_uid: String,
+    pvc_uid: String,
+    request_id: String,
+    request_digest: String,
+    instance_digest: String,
 }
 
 /// A checked release: the candidate a day2-app root deploys and the variables it renders.
@@ -142,6 +159,7 @@ pub struct Release {
     pub qualified_release: BlobIdentity,
     /// `release.tfvars.json`.
     pub variables: Vec<u8>,
+    pub rolling: bool,
 }
 
 /// `sha256:` of a candidate record's bytes, as the controller writes them.
@@ -150,8 +168,8 @@ pub fn candidate_digest(candidate: &Value) -> Result<String> {
 }
 
 /// The app's selection at its exact generation, or `None` only when the object is absent. Its shape is checked
-/// (exact fields, the integer version 1, status `activating` or `ready`), not its candidate. A rolling selection is
-/// refused: the platform deploys only the single-app profile.
+/// (exact fields, the integer version 1, status `activating` or `ready`). Version 2
+/// runtime-pair selections require their own reconciliation path.
 pub fn read_selection(
     store: &mut dyn Store,
     releases: &Releases,
@@ -170,11 +188,8 @@ pub fn read_selection(
     };
     let value = record::decode(&bytes)?;
     ensure!(
-        value.get("rolling").is_none(),
-        "rolling releases are not supported: the release selection carries a rolling request"
-    );
-    ensure!(
-        instance_source::object_with(&value, &SELECTION_FIELDS),
+        instance_source::object_with(&value, &SELECTION_FIELDS)
+            || instance_source::object_with(&value, &["version", "status", "candidate", "rolling"]),
         "invalid release selection fields"
     );
     ensure!(
@@ -190,13 +205,91 @@ pub fn read_selection(
         value["candidate"].is_object(),
         "invalid deployment candidate fields"
     );
+    let rolling = value
+        .get("rolling")
+        .map(|saved| read_rolling(saved, &value["candidate"], app))
+        .transpose()?;
     Ok(Some(Selection {
         uri,
         generation,
         digest: day2::digest(&bytes),
         status,
         candidate: value["candidate"].clone(),
+        rolling,
     }))
+}
+
+fn read_rolling(saved: &Value, candidate: &Value, app: &str) -> Result<RollingSelection> {
+    ensure!(
+        instance_source::object_with(
+            saved,
+            &[
+                "version",
+                "request",
+                "instance",
+                "request_digest",
+                "instance_digest"
+            ],
+        ) && instance_source::int(&saved["version"]) == Some(1),
+        "invalid durable rolling request"
+    );
+    let bytes = |name: &str, max: usize| -> Result<Vec<u8>> {
+        let text = saved[name]
+            .as_str()
+            .context("invalid durable rolling encoding")?;
+        ensure!(
+            text.len() <= max.div_ceil(3) * 4,
+            "durable rolling input too large"
+        );
+        ensure!(
+            !text.bytes().any(|byte| byte.is_ascii_whitespace()),
+            "invalid durable rolling encoding"
+        );
+        let decoded = instance_forge::unbase64(text)?;
+        ensure!(
+            !decoded.is_empty()
+                && decoded.len() <= max
+                && saved[format!("{name}_digest")] == day2::digest(&decoded),
+            "durable rolling request bytes changed"
+        );
+        Ok(decoded)
+    };
+    let request_bytes = bytes("request", 65_536)?;
+    let request: maintenance::Request = day2::json::decode(&request_bytes)?;
+    request.validate(maintenance::Operation::Rollout)?;
+    let target = request.target.context("durable rolling target required")?;
+    let placement = request
+        .placement
+        .context("durable rolling placement required")?;
+    let request_id = request
+        .request_id
+        .context("durable rolling request ID required")?;
+    ensure!(
+        request.app == app.replace('-', "_")
+            && request.namespace == format!("app-{app}")
+            && request.statefulset == format!("day2-{app}")
+            && request.workload_kind == maintenance::WorkloadKind::Deployment
+            && request.pvc == "data"
+            && candidate["image"] == target.app_image
+            && candidate["artifact_id"] == target.artifact_id
+            && candidate["binding"]["tooling_image"] == request.tooling_image,
+        "durable rolling request belongs to another app or candidate"
+    );
+    let instance_bytes = bytes("instance", 524_288)?;
+    let instance = record::decode(&instance_bytes)?;
+    ensure!(
+        instance["apps"][&request.app]["artifact"] == format!("artifacts/{}", target.artifact_id)
+            && instance["apps"][&request.app]["runtime"]["kind"]
+                == day2::sdk_release::ROLLING_PROFILE,
+        "durable target instance selects another artifact or profile"
+    );
+    Ok(RollingSelection {
+        controller_uid: placement.controller_uid,
+        pvc_uid: placement.pvc_uid,
+        request_id,
+        request_digest: day2::digest(&request_bytes),
+        instance_digest: day2::digest(&instance_bytes),
+    })
 }
 
 /// The app's selection must exist and name exactly `candidate`: a deploy's guard before it stops the app, and its
@@ -209,6 +302,10 @@ pub fn selection(
 ) -> Result<Selection> {
     let selection = read_selection(store, releases, app)?
         .context("the app has no release selection; deploy only a selected candidate")?;
+    ensure!(
+        selection.rolling.is_none(),
+        "rolling releases require the rolling delivery controller"
+    );
     ensure!(
         candidate_digest(&selection.candidate)? == candidate_digest(candidate)?,
         "the app's release selection names another candidate"
@@ -226,15 +323,50 @@ pub fn check(
     cache: &Cache,
     tools: &mut dyn instance_release::Tools,
 ) -> Result<Release> {
+    check_profile(candidate, app, releases, cache, tools, None)
+}
+
+pub fn check_selected(
+    selection: &Selection,
+    app: &str,
+    releases: &Releases,
+    cache: &Cache,
+    tools: &mut dyn instance_release::Tools,
+) -> Result<Release> {
+    ensure!(
+        selection.rolling.is_none() || selection.status == Status::Ready,
+        "the rolling release is still activating; resume the exact saved request"
+    );
+    check_profile(
+        &selection.candidate,
+        app,
+        releases,
+        cache,
+        tools,
+        selection.rolling.as_ref(),
+    )
+}
+
+fn check_profile(
+    candidate: &Value,
+    app: &str,
+    releases: &Releases,
+    cache: &Cache,
+    tools: &mut dyn instance_release::Tools,
+    rolling: Option<&RollingSelection>,
+) -> Result<Release> {
     record::check(candidate, app, &releases.scope())?;
     let reference =
         instance_source::blob(&candidate["binding"]["qualified_release"], MANIFEST_LIMIT)?;
     let manifest = instance_release::manifest(cache, &releases.registry, &reference, tools)
         .context("the candidate's qualified SDK release")?;
     ensure!(
-        manifest.profile == day2::sdk_release::PROFILE,
+        (manifest.profile == day2::sdk_release::ROLLING_PROFILE) == rolling.is_some(),
         "rolling releases require the rolling delivery controller"
     );
+    if rolling.is_some() {
+        instance_release::check_rolling_evidence(cache, &manifest, tools)?;
+    }
     ensure!(
         candidate["security_requirements"]["containment"]["evidence"]["receipt_digest"]
             == manifest.evidence.native.digest.as_str(),
@@ -248,7 +380,11 @@ pub fn check(
         artifact_id: text(&candidate["artifact_id"]),
         tooling_image: text(&candidate["binding"]["tooling_image"]),
         qualified_release: reference,
-        variables: variables(candidate)?,
+        variables: match rolling {
+            Some(rolling) => release_variables(candidate, Some(rolling))?,
+            None => variables(candidate)?,
+        },
+        rolling: rolling.is_some(),
         candidate: candidate.clone(),
     })
 }
@@ -256,12 +392,22 @@ pub fn check(
 /// `release.tfvars.json`: the candidate's `image`, `artifact_id` and `security_requirements` (values exactly as
 /// decoded, integers included), keys sorted, with a final newline.
 pub fn variables(candidate: &Value) -> Result<Vec<u8>> {
+    release_variables(candidate, None)
+}
+
+fn release_variables(candidate: &Value, rolling: Option<&RollingSelection>) -> Result<Vec<u8>> {
     let mut fields = serde_json::Map::new();
     for name in VARIABLES {
         let value = candidate
             .get(name)
             .context("invalid deployment candidate fields")?;
         fields.insert(name.to_owned(), value.clone());
+    }
+    if let Some(rolling) = rolling {
+        fields.insert(
+            "selected_rolling_release".into(),
+            serde_json::to_value(rolling)?,
+        );
     }
     let mut bytes = python_json::dumps(&Value::Object(fields), Layout::Compact)?;
     bytes.push(b'\n');
@@ -462,11 +608,7 @@ pub(crate) mod tests {
                 "invalid deployment candidate fields",
             ),
             ("extra", json!(1), "invalid release selection fields"),
-            (
-                "rolling",
-                json!({}),
-                "rolling releases are not supported: the release selection carries a rolling request",
-            ),
+            ("rolling", json!({}), "invalid durable rolling request"),
         ] {
             let mut value = base.clone();
             value[field] = changed;
@@ -522,6 +664,86 @@ pub(crate) mod tests {
             check(&candidate, "links", &releases(), &cache, &mut fake)?,
             release
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ready_rolling_selections_bind_exact_request_and_instance() -> Result<()> {
+        let (mut candidate, manifest) = selected_candidate();
+        let mut manifest: Value = serde_json::from_slice(&manifest)?;
+        manifest["profile"] = json!(day2::sdk_release::ROLLING_PROFILE);
+        let evidence = serde_json::to_vec(&json!({
+            "format":1, "scope":day2::sdk_release::ROLLING_PROFILE, "status":"passed",
+            "platform_commit":manifest["platform_commit"], "operator":manifest["operator"]["digest"],
+            "runtime_image":manifest["runtime"]["image"], "tooling_image":manifest["tooling"]["image"],
+            "native_qualification":manifest["evidence"]["native"]["digest"], "availability_failures":0,
+            "checks":["current-authority","exact-request-resume","failed-candidate-keeps-incumbent",
+                "final-infrastructure-noop","ingress-read-write","old-forms-and-assets",
+                "released-backup-selection","retained-original-artifact-work","source-offsite-checkpoint"]
+        }))?;
+        let evidence_identity = BlobIdentity::of(&evidence);
+        manifest["evidence"]["rolling"] = json!(evidence_identity);
+        let manifest = serde_json::to_vec(&manifest)?;
+        candidate["binding"]["qualified_release"] = json!(BlobIdentity::of(&manifest));
+        candidate["ci_artifact"]["receipt"]["sdk_release"] =
+            candidate["binding"]["qualified_release"].clone();
+        candidate["build_log"] = json!(record::log_uri(
+            BUCKET,
+            "links",
+            &record::binding_digest(&candidate["binding"])?,
+            candidate["source_commit"].as_str().unwrap()
+        ));
+        let request = serde_json::to_vec(&json!({
+            "namespace":"app-links", "statefulset":"day2-links", "workload_kind":"deployment",
+            "configmap":"old-instance", "app":"links", "pvc":"data",
+            "app_image":format!("{REGISTRY}/links/app@sha256:{}", "c".repeat(64)),
+            "artifact_id":"b".repeat(64), "tooling_image":candidate["binding"]["tooling_image"],
+            "operator":"ada@example.com", "request_id":"deploy-two",
+            "pod_label":{"key":"service","value":"background"},
+            "offsite_backup":{"cronjob":"day2-links-backup","bucket":"exampleco-tools-links-backups","service_account":"backup"},
+            "placement":{"controller_uid":"controller-one","pvc_uid":"claim-one","node":"node-one"},
+            "target":{"instance":"/tmp/target.json","app_image":candidate["image"],"artifact_id":candidate["artifact_id"],
+                "probe":{"actor":"ada@example.com","command":"edit","input":{},"query":"lookup","query_input":{},"expected":{}}}
+        }))?;
+        let instance = serde_json::to_vec(&json!({"apps":{"links":{
+            "artifact":format!("artifacts/{}", candidate["artifact_id"].as_str().unwrap()),
+            "runtime":{"kind":day2::sdk_release::ROLLING_PROFILE}
+        }}}))?;
+        let mut value = json!({
+            "version":1, "status":"ready", "candidate":candidate,
+            "rolling":{"version":1,"request":instance_forge::base64(&request),
+                "request_digest":day2::digest(&request),"instance":instance_forge::base64(&instance),
+                "instance_digest":day2::digest(&instance)}
+        });
+        let (_directory, cache, mut fake) = with_manifest(&manifest);
+        let selected = read_selection(&mut stored(&value), &releases(), "links")?.unwrap();
+        assert!(check_selected(&selected, "links", &releases(), &cache, &mut fake).is_err());
+        fake.0.borrow_mut().objects.insert(
+            format!(
+                "{}/{}",
+                releases().objects(),
+                &evidence_identity.digest[7..]
+            ),
+            evidence,
+        );
+        let release = check_selected(&selected, "links", &releases(), &cache, &mut fake)?;
+        assert!(release.rolling);
+        let rendered: Value = serde_json::from_slice(&release.variables)?;
+        assert_eq!(
+            rendered["selected_rolling_release"],
+            json!({"controller_uid":"controller-one","pvc_uid":"claim-one","request_id":"deploy-two",
+                "request_digest":day2::digest(&request),"instance_digest":day2::digest(&instance)})
+        );
+        assert!(selection(&mut stored(&value), &releases(), "links", &candidate).is_err());
+
+        value["status"] = json!("activating");
+        let selected = read_selection(&mut stored(&value), &releases(), "links")?.unwrap();
+        assert!(check_selected(&selected, "links", &releases(), &cache, &mut fake).is_err());
+        value["rolling"]["instance_digest"] = json!(day2::digest(b"another instance"));
+        assert!(read_selection(&mut stored(&value), &releases(), "links").is_err());
+        value.as_object_mut().unwrap().remove("rolling");
+        let selected = read_selection(&mut stored(&value), &releases(), "links")?.unwrap();
+        assert!(check_selected(&selected, "links", &releases(), &cache, &mut fake).is_err());
         Ok(())
     }
 

@@ -22,6 +22,12 @@ data "kubernetes_resources" "exclusive_workload" {
 resource "terraform_data" "rolling_admission" {
   lifecycle {
     precondition {
+      condition = var.rollout_node_placement == null || try(
+        var.native_enrollment_placement == null &&
+      lookup(var.node_selector, "cloud.google.com/gke-nodepool", var.rollout_node_placement.pool_name) == var.rollout_node_placement.pool_name, false)
+      error_message = "Rollout placement cannot conflict with the selected pool or native enrollment placement."
+    }
+    precondition {
       condition     = !var.rolling_deploys || (var.native_enrollment_placement == null && var.oauth_instance_json == null && length(var.loopback_services) == 0 && var.app_calls == null)
       error_message = "Rolling v1 is an ordinary single-store workload; native storage, OAuth, app-call release bindings and mutable companion services require their separate release protocols."
     }
@@ -117,14 +123,14 @@ resource "kubernetes_deployment_v1" "rolling" {
         host_pid      = var.native_enrollment_placement != null
         host_network  = false
         host_ipc      = false
-        node_selector = merge(var.node_selector, local.native_node_selector)
+        node_selector = local.app_node_selector
 
         dynamic "toleration" {
-          for_each = var.native_enrollment_placement == null ? [] : [var.native_enrollment_placement]
+          for_each = local.app_tolerations
           content {
-            key      = "day2.dev/native-enrollment"
+            key      = toleration.value.key
             operator = "Equal"
-            value    = toleration.value.profile
+            value    = toleration.value.value
             effect   = "NoSchedule"
           }
         }

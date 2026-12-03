@@ -1897,6 +1897,60 @@ run "rolling_sqlite_keeps_incumbent_and_requires_same_node" {
   }
 }
 
+run "rolling_node_reservation_includes_the_backup" {
+  command = plan
+  variables {
+    rolling_deploys        = true
+    rollout_node_placement = { pool_name = "golinks-release", reservation = "golinks" }
+  }
+  override_data {
+    target = data.kubernetes_resources.workload
+    values = { objects = [] }
+  }
+  override_data {
+    target = data.kubernetes_resources.exclusive_workload
+    values = { objects = [] }
+  }
+  assert {
+    condition = alltrue([
+      for pod in [
+        kubernetes_deployment_v1.rolling[0].spec[0].template[0].spec[0],
+        kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0],
+      ] : pod.node_selector["cloud.google.com/gke-nodepool"] == "golinks-release" &&
+      pod.node_selector["kubernetes.io/arch"] == "amd64" &&
+      one(pod.toleration).key == "day2.dev/rollout" &&
+      one(pod.toleration).operator == "Equal" &&
+      one(pod.toleration).value == "golinks" &&
+      one(pod.toleration).effect == "NoSchedule" &&
+      one([for volume in pod.volume : volume if volume.name == "state"]).persistent_volume_claim[0].claim_name == "data"
+    ])
+    error_message = "The rolling workload and scheduled backup must select the same reserved pool and use the existing claim."
+  }
+}
+
+run "current_statefulset_can_select_its_rollout_reservation" {
+  command = plan
+  variables {
+    rollout_node_placement = { pool_name = "golinks-release", reservation = "golinks" }
+  }
+  assert {
+    condition = (
+      kubernetes_stateful_set_v1.day2[0].spec[0].template[0].spec[0].node_selector["cloud.google.com/gke-nodepool"] == "golinks-release" &&
+      one(kubernetes_stateful_set_v1.day2[0].spec[0].template[0].spec[0].toleration).value == "golinks"
+    )
+    error_message = "The current StatefulSet can use the reserved pool before the reviewed controller handoff."
+  }
+}
+
+run "rollout_reservation_refuses_conflicting_node_pool" {
+  command = plan
+  variables {
+    rollout_node_placement = { pool_name = "golinks-release", reservation = "golinks" }
+    node_selector          = { "cloud.google.com/gke-nodepool" = "other-pool" }
+  }
+  expect_failures = [terraform_data.rolling_admission]
+}
+
 run "rolling_refuses_implicit_statefulset_replacement" {
   command = plan
   variables { rolling_deploys = true }
@@ -1916,27 +1970,44 @@ run "rolling_handoff_keeps_backups_with_the_released_workload" {
   variables {
     rolling_deploys = true
     release_managed = true
+    image           = "registry.example.com/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    artifact_id     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    selected_rolling_release = {
+      controller_uid  = "deployment-uid"
+      pvc_uid         = "claim-uid"
+      request_id      = "release-two"
+      request_digest  = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      instance_digest = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
   }
   override_data {
     target = data.kubernetes_resources.exclusive_workload
     values = { objects = [] }
   }
   override_data {
+    target = data.kubernetes_resource.selected_rolling_claim
+    values = { object = { metadata = { uid = "claim-uid" }, status = { phase = "Bound" } } }
+  }
+  override_data {
     target = data.kubernetes_resources.workload
     values = { objects = [{
-      metadata = { name = "day2-example-app", namespace = "app-example", annotations = { "day2.dev/rollout" = "release-two" } }
+      metadata = { name = "day2-example-app", namespace = "app-example", uid = "deployment-uid", generation = 2, annotations = { "day2.dev/rollout" = "release-two" } }
+      status   = { observedGeneration = 2, replicas = 1, updatedReplicas = 1, availableReplicas = 1 }
       spec = { replicas = 1, template = {
         metadata = {
           labels = { "day2.dev/rollout" = "release-two" }
           annotations = {
             "day2.dev/installation"    = "exampleco", "day2.dev/environment" = "production", "day2.dev/app" = "example_app"
             "day2.dev/artifact"        = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            "day2.dev/instance-sha256" = "released-instance"
+            "day2.dev/instance-sha256" = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
           }
         }
         spec = {
           containers = [{ name = "day2", image = "registry.example.com/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", env = [{ name = "DAY2_EXPECTED_ARTIFACT", value = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }] }]
-          volumes    = [{ name = "instance", configMap = { name = "day2-release-two" } }]
+          volumes = [
+            { name = "instance", configMap = { name = "day2-rollout-56404488263ac013-instance" } },
+            { name = "state", persistentVolumeClaim = { claimName = "data" } },
+          ]
         }
       } }
     }] }
@@ -1945,7 +2016,7 @@ run "rolling_handoff_keeps_backups_with_the_released_workload" {
     condition = (
       kubernetes_deployment_v1.rolling[0].spec[0].template[0].spec[0].container[0].image == "registry.example.com/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" &&
       kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image == kubernetes_deployment_v1.rolling[0].spec[0].template[0].spec[0].container[0].image &&
-      one([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume.config_map[0].name if volume.name == "instance"]) == "day2-release-two"
+      one([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume.config_map[0].name if volume.name == "instance"]) == "day2-rollout-${substr(sha256("release-two"), 0, 16)}-instance"
     )
     error_message = "A rolling release must keep its image and provide that image and instance to scheduled backups."
   }
