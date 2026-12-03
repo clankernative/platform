@@ -17,6 +17,7 @@ CiFetch :: [].{
 		run : U64,
 		attempt : U64,
 		workflow_commit : Try(Str, [Null]),
+		javascript_paths : List(Str),
 	}
 
 	## One tree the host wrote: the commit's Gitea archive, unpacked.
@@ -56,11 +57,12 @@ CiFetch :: [].{
 		decoded = parsed.map_err(|_| InvalidReport)?
 		event = decoded.event
 		pull = event.event == "pull_request"
-		known = pull or event.event == "push"
+		known = pull or event.event == "push" or event.event == "workflow_dispatch"
 		based = event.base.is_ok() == pull
 		numbered = event.pull_request.is_ok() == pull
-		fetched = decoded.base.is_ok() == pull
-		if decoded.format == 1 and event.format == 1 and known and based and numbered and fetched {
+		fetched = decoded.base.is_ok() == (pull and event.javascript_paths.is_empty())
+		if decoded.format == 1 and event.format == 1 and known and based and numbered and fetched
+			and (pull or event.javascript_paths.is_empty()) {
 			Ok({ outcome: decoded, text })
 		} else {
 			Err(InvalidReport)

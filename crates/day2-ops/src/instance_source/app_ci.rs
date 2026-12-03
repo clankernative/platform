@@ -87,7 +87,7 @@ impl Lane {
     /// alone admits) or `pull_request`.
     pub fn of(event: &str) -> Option<Self> {
         match event {
-            "push" => Some(Self::Main),
+            "push" | "workflow_dispatch" => Some(Self::Main),
             "pull_request" => Some(Self::PullRequest),
             _ => None,
         }
@@ -133,8 +133,10 @@ impl Lane {
         let path = run.get("path").and_then(Value::as_str).unwrap_or_default();
         let triggered = match self {
             Self::Main => {
-                run.get("event") == Some(&json!("push"))
-                    && run.get("head_branch") == Some(&json!("main"))
+                matches!(
+                    run.get("event").and_then(Value::as_str),
+                    Some("push" | "workflow_dispatch")
+                ) && run.get("head_branch") == Some(&json!("main"))
                     && path == PATH
             }
             // Gitea omits an empty `head_branch` (`omitempty`), which a pull
@@ -365,9 +367,9 @@ pub fn source(record: &Value, repository: &str, org: &str) -> Result<u64> {
 }
 
 /// The newest run for `commit` on a page of the scoped workflow's runs. Every
-/// run the page lists for that commit must be app CI's: a push to main of the
-/// app repository, of `<org>/day2-ci`'s scoped `verification.yml`. Runs of
-/// other commits are not this deploy's.
+/// run the page lists for that commit must be app CI's scoped
+/// `verification.yml` on main in the app repository. It may start from a
+/// push or a manual refresh. Runs of other commits belong to other deploys.
 pub fn newest<'a>(
     page: &'a Value,
     commit: &str,
@@ -710,7 +712,7 @@ impl Session {
             let (mut forge, _) = self.forge()?;
             let url = format!(
                 "{}/actions/workflows/{WORKFLOW}/runs?scoped_workflow_source_repo_id={source_id}\
-                 &event=push&branch=main&head_sha={commit}&limit=50",
+                 &branch=main&head_sha={commit}&limit=50",
                 forge.prefix
             );
             let page = forge.json(&url)?;

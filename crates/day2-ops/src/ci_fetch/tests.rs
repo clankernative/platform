@@ -151,7 +151,7 @@ fn refused(event: &str, payload: Value) -> String {
 }
 
 #[test]
-fn only_a_push_to_main_and_a_same_repository_pull_request_are_checked() {
+fn only_main_and_same_repository_pull_requests_are_checked() {
     let push = environment("push", Path::new("/e"));
     assert_eq!(
         trigger(&push, &push_payload()).unwrap(),
@@ -168,15 +168,29 @@ fn only_a_push_to_main_and_a_same_repository_pull_request_are_checked() {
             REPOSITORY_ID
         )
     );
-    // Any other event, whatever its payload.
-    for event in [
-        "workflow_dispatch",
-        "pull_request_target",
-        "schedule",
-        "release",
-    ] {
+    let refresh = environment("workflow_dispatch", Path::new("/e"));
+    let mut dispatch = json!({
+        "ref": "main", "workflow": "verification.yml",
+        "repository": {"id": REPOSITORY_ID, "full_name": "tools/links"},
+    });
+    for reference in ["main", MAIN] {
+        dispatch["ref"] = json!(reference);
+        assert_eq!(
+            trigger(&refresh, &dispatch).unwrap(),
+            (Trigger::Push, REPOSITORY_ID)
+        );
+    }
+    for (key, value) in [("ref", "refs/tags/main"), ("workflow", "other.yml")] {
+        let mut invalid = dispatch.clone();
+        invalid[key] = json!(value);
+        assert!(refused("workflow_dispatch", invalid).contains("scoped verification on main"));
+    }
+    for event in ["pull_request_target", "schedule", "release"] {
         let error = refused(event, pull_payload());
-        assert!(error.contains("only for pull_request and push"), "{error}");
+        assert!(
+            error.contains("only for pull_request, push, and workflow_dispatch"),
+            "{error}"
+        );
         assert!(!error.contains(event), "{error}");
     }
     // A push to another branch or tag, or of another commit.
@@ -538,6 +552,7 @@ fn a_pull_request_fetches_its_head_and_merge_base_and_records_the_run() -> Resul
         run: 41,
         attempt: 2,
         workflow_commit: Some(WORKFLOW.into()),
+        javascript_paths: Vec::new(),
     };
     assert_eq!(report.event, event);
     assert_eq!(Event::read(&ci)?, event);
@@ -560,6 +575,24 @@ fn a_pull_request_fetches_its_head_and_merge_base_and_records_the_run() -> Resul
             (format!("{PREFIX}/archive/{BASE}.tar.gz"), true),
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn standalone_javascript_uses_the_forge_diff_without_fetching_the_base() -> Result<()> {
+    let mut payload = pull_payload();
+    payload["gitea_scoped_pr_paths"] = json!(["tests/ui/case.mjs"]);
+    let run = Run::new("pull_request", &payload);
+    let report: Report = serde_json::from_value(run.fetch()?)?;
+    assert_eq!(report.event.javascript_paths, ["tests/ui/case.mjs"]);
+    assert!(report.base.is_none());
+    assert_eq!(fs::read_dir(run.path("ci/base"))?.count(), 0);
+
+    payload["gitea_scoped_pr_paths"] = json!(["app/ui/index.mjs"]);
+    let run = Run::new("pull_request", &payload);
+    let report: Report = serde_json::from_value(run.fetch()?)?;
+    assert!(report.event.javascript_paths.is_empty());
+    assert!(report.base.is_some());
     Ok(())
 }
 

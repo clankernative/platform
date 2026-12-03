@@ -83,8 +83,8 @@ derivation; there is no second schema.
 }
 ```
 
-- Every object is exact. Each field is required except `forge.oidc` and
-  `org_admins`. Unknown fields fail.
+- Every object is exact. Each field is required except `forge.oidc`,
+  `forge.lightweight_ci_label` and `org_admins`. Unknown fields fail.
 - `operators`, `org_admins` and the `apps` keys must be strictly sorted.
   Organization administrators are verified-domain people and the list defaults
   to empty.
@@ -103,6 +103,10 @@ derivation; there is no second schema.
   without it. `instance ci-workflow` refuses to render without it, and so
   does `ci store` when a push run needs the token request. Only with it do
   the rendered roots hold app CI's [infrastructure](#infrastructure).
+- `forge.lightweight_ci_label` optionally routes standalone JavaScript checks
+  to an enrolled runner pool. The lowercase label starts with `<org>-ci-`.
+  Enroll that pool with this label in place of `<org>` and with
+  `self-hosted`, `linux` and `X64` before enabling it.
 - `domains.people` is not a service-account domain: owners become rendered
   admins, and day2-app requires a person among them.
 - Operators are lowercase addresses in `domains.people`. Every address is at
@@ -140,8 +144,8 @@ Nothing below can be configured, restated or overridden.
 | Forge bot | `day2-instance`, the forge user `instance apply` reconciles the org as (see [Forge](#forge)) |
 | Source team | `day2-application-sources`, the org team every platform repository is in |
 | Forge token secret | Secret Manager secret `day2-forge-token` in `<project>`: the forge bot's token and its forge, read only by `instance apply` |
-| App CI workload identity | pool `day2-ci` with providers `gitea` (push runs on main) and `gitea-pr` (pull request runs), in the `project` root when `forge.oidc` is set; the store step's audience is `https://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/day2-ci/providers/<provider>`, the run event's provider |
-| App CI principal | push runs: `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/day2-ci/attribute.repository_id/<forge ID of <org>/<id>>`; pull request runs: the same with `attribute.pull_request_repository_id` |
+| App CI workload identity | pool `day2-ci` with providers `gitea` (pushes and manual runs on main) and `gitea-pr` (pull request runs), in the `project` root when `forge.oidc` is set; the store step's audience is `https://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/day2-ci/providers/<provider>`, the run event's provider |
+| App CI principal | main runs use `principalSet://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/day2-ci/attribute.repository_id/<forge ID of <org>/<id>>`. Pull request runs use `attribute.pull_request_repository_id`. |
 | App CI token request | `<forge.oidc>/token?v=1&repository=<org>/<id>`, rendered into the store step when `forge.oidc` is set |
 | Artifact registry | `<region>-docker.pkg.dev/<project>` |
 | SDK image registry | `<region>-docker.pkg.dev/<project>/day2` |
@@ -157,7 +161,7 @@ Nothing below can be configured, restated or overridden.
 | App state | bucket `<project>-<id>-state`, prefix `day2-app/<id>` |
 | App edge state | bucket `<project>-tofu-state`, prefix `platform/app/<id>` |
 | App backups | `<project>-<id>-backups` |
-| App CI results | `<project>-<id>-ci`, where the required workflow's store step writes: push runs on main under `<sdk>/`, pull request runs under `pr/<sdk>/`; in the app's `app-edge` root when `forge.oidc` is set |
+| App CI results | `<project>-<id>-ci` in the app's `app-edge` root when `forge.oidc` is set. Main runs write under `<sdk>/` and pull request runs under `pr/<sdk>/`. |
 | App resources | from `size`: `standard` 512 MiB, `large` 2048 MiB; both 1000m CPU, 1024 processes, 4 concurrent requests, 30 s shutdown and a 5 GiB SQLite volume |
 | Extension downloads | `/downloads/<id>.crx` (the CRX filename `<id>.crx`) and `/downloads/updates.xml`, when `extension` is set: the app edge's `public_download_paths`, sorted, and the only download paths that bypass IAP |
 | Extension update URL | `https://<id>.<domains.apps>/downloads/updates.xml`, when `extension` is set |
@@ -1094,10 +1098,10 @@ recovery behavior still needs live qualification.
 
 ## App CI
 
-App CI is the [required check](#derived-names): one org-scoped workflow in
-`<org>/day2-ci` runs for every app repository, so an app repository can neither
-edit, skip nor impersonate it. Its job runs four `day2` commands and nothing
-else. The YAML chooses the check's optional merge base (see [Workflow](#workflow)).
+App CI is the [required check](#derived-names) for every app repository. The
+org-scoped workflow in `<org>/day2-ci` controls when Gitea runs the job. Each
+job runs four `day2` commands. The YAML chooses the check's optional merge
+base (see [Workflow](#workflow)).
 
 1. `day2 ci fetch DIRECTORY` reads the run and its trees from the forge.
 2. `day2 ci reuse DIRECTORY CASES` looks, for main's push run, for the result
@@ -1136,18 +1140,43 @@ constraints below hold for the `day2.json` an apply runs.
 - **Name.** The workflow is `day2` with one job, `verification`, so the
   statuses are `day2 / verification (pull_request)` and
   `day2 / verification (push)`.
-- **Triggers.** `pull_request` and `push` to `main`.
+- **Triggers.** `pull_request`, `push` to `main`, and a manual run of scoped
+  `verification.yml` on `main`. After selecting a new SDK and applying the
+  rendered workflow and federation, an operator can run the app's scoped
+  verification from its Actions page on `main` to publish a checked artifact
+  on the new SDK without a source commit. The selected SDK tooling must support
+  the `workflow_dispatch` event.
+- **Documentation.** Gitea's scoped `x-gitea-pull-request-paths-ignore-plain`
+  filter compares the PR head to its merge base. If every changed path
+  matches the listed prose paths and each change is to a non-executable
+  regular file, Gitea posts the required skipped status without allocating
+  a runner. An empty or unavailable diff runs verification. Gitea versions
+  without the filter run every PR. Pushes to `main` still publish results
+  for their exact commit so a deployment with a cache miss can proceed.
+- **Standalone JavaScript.** A proved regular-file change limited to
+  JavaScript in `tests/` or `tools/` runs the JavaScript lane and fetches
+  only the head archive. Gitea supplies the bounded change list before it
+  queues the job. When an instance sets `forge.lightweight_ci_label`, Gitea
+  selects that runner label when it queues the lightweight job.
+- **Concurrency.** A pull request's verification run supersedes earlier runs
+  for that pull request. Gitea cancels old work when it updates the PR head,
+  including when the replacement head qualifies for a skipped check. Each
+  push run has its own group because it can publish a release artifact.
 - **Repositories.** A map, keyed by app repository and rendered inline into
   each expression that needs it, gives each app its tooling image, `verification`
-  cases, CI bucket, provider audiences (`audience`, keyed by event:
-  `pull_request` names provider `gitea-pr`, `push` provider `gitea`), `sdk` and
+  cases, CI bucket, provider audiences (`pull_request` uses `gitea-pr`,
+  and main events use `gitea`), `sdk` and
   tooling distribution. The job's `if:` runs only for
   repositories in the map. The map is never a repository or org variable: a
   repository variable overrides an org one, so an app could redirect its own CI.
+  Gitea specializes the map before executing the workflow and exposes a digest
+  of the executed definition. A change to another app's entry alone preserves
+  this app's cache eligibility.
 - **Job.** `runs-on: [self-hosted, <org>, linux, X64]`, the SDK tooling image
   as the container, with the apps' earlier `roc` job's options: 6 GiB, 4 CPUs,
   512 processes and the bounded tmpfs mounts over `/workspace/platform/artifacts`
-  and `/workspace/platform/crates/worker/generated`. `ci check` initializes that
+  and `/workspace/platform/crates/worker/generated`. Standalone JavaScript
+  jobs use 2 GiB and 2 CPUs. `ci check` initializes that
   generated mount from the image's reviewed ABI seed, and the build still
   requires its glue to equal it. `permissions` are `contents: read` and
   `id-token: write`, as the instance CI workflow has, and `actions: read`,
@@ -1414,9 +1443,10 @@ instead of building the app and running its campaign.
      reused: `pr/` is not listed at all when a main attempt is accepted.
      1. `candidate`: the forge's record of that run must be app CI's scoped
         `verification.yml` run of this repository, the run asked for, of this
-        run's `<org>/day2-ci` workflow commit, with its current attempt the
-        stored one, terminal and successful. In the main lane it is a push on
-        main (`event` `push`, `head_branch` `main`, `path`
+        run's `<org>/day2-ci` workflow commit or Gitea's digest of the same
+        repository-specific workflow, with its current attempt the stored one,
+        terminal and successful. In the main lane it is a push or manual
+        dispatch on main (`head_branch` `main`, `path`
         `verification.yml@refs/heads/main`); in the pull request lane a pull
         request (`event` `pull_request`, `path`
         `verification.yml@refs/pull/<number>/head` and no `head_branch`,
@@ -1434,8 +1464,9 @@ instead of building the app and running its campaign.
      3. `source`: the forge's archive of that run's commit (`GET
         /repos/<org>/<id>/archive/<commit>.tar.gz`, at most 64 MiB, as fetch
         and deploy read one) must have exactly this run's `app/` source
-        inputs. For a pull request run that commit is its head. It is read
-        before any of the attempt's objects.
+        inputs. Reuse uses the archive already fetched when that commit is
+        the one used for the cache key. For another commit it fetches the
+        archive before reading the attempt's receipt or artifact.
      4. `tree`, the pull request lane only: the forge's record of that run's
         head commit (`GET /repos/<org>/<id>/git/commits/<commit>` with
         `stat`, `verification` and `files` off) must be that commit's
@@ -1680,7 +1711,7 @@ variable, nothing is read from the forge, every root plans exactly as before,
 and `instance render`, `plan` and `apply` say why under `APP CI`.
 
 - **Federation, in `project`.** Workload identity pool `day2-ci` and its two
-  OIDC providers, `gitea` for push runs on main and `gitea-pr` for pull
+  OIDC providers, `gitea` for pushes and manual dispatches on main and `gitea-pr` for pull
   request runs, once per instance: the project layer is the instance's
   identity, applied first, so the pool exists before any app edge names its
   principal sets. The pool impersonates no service account and grants nothing.
@@ -1690,7 +1721,7 @@ and `instance render`, `plan` and `apply` say why under `APP CI`.
     assertion.workflow_repository_id == '<day2-ci ID>' &&
     assertion.repository_owner_id == '<org ID>' &&
     assertion.workflow_ref.startsWith('<org>/day2-ci/.gitea/scoped_workflows/verification.yml@')
-    && assertion.event_name == 'push' && assertion.ref == 'refs/heads/main'`.
+    && assertion.event_name in ['push', 'workflow_dispatch'] && assertion.ref == 'refs/heads/main'`.
   - `gitea`'s mapping: `google.subject = 'gitea:' + assertion.sub` (git-oidc's
     `repo:<org>/<app>:ref:refs/heads/main`, at most 76 bytes for an app
     repository, under Google's 127) and `attribute.repository_id`, the app

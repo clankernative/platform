@@ -1106,11 +1106,15 @@ ci_fetched_text = |request, report| {
 	tree = fetched_tree
 	title = match event.pull_request {
 		Ok(number) => "pull request #${number.to_str()}"
-		Err(Null) => "push to main"
+		Err(Null) => if event.event == "workflow_dispatch" "manual refresh on main" else "push to main"
 	}
 	base = match outcome.base {
 		Ok(value) => row("Base", "merge base ${tree(value)}")
-		Err(Null) => row("Base", "none: every lane runs")
+		Err(Null) => if event.javascript_paths.is_empty() {
+			row("Base", "none: every lane runs")
+		} else {
+			row("Base", "forge compared standalone JavaScript paths")
+		}
 	}
 	workflow = match event.workflow_commit {
 		Ok(commit) => commit

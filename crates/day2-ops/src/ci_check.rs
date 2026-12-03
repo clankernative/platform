@@ -469,7 +469,9 @@ impl Session {
             Some(base) => Some(read_tree(base)?),
             None => None,
         };
-        let mut route = route(&self.head, base.as_ref());
+        let mut route = self
+            .fetched_javascript_route(base.as_ref())?
+            .unwrap_or_else(|| route(&self.head, base.as_ref()));
         // A run that builds checks every lane: the JavaScript checks are cheap
         // beside the build, and a complete run's artifact and receipt do not
         // depend on the base, so a pull request's is a push run's for the same
@@ -487,6 +489,42 @@ impl Session {
             "extension": lanes.extension,
             "javascript": lanes.javascript,
             "reused": self.reused().is_some(),
+        }))
+    }
+
+    fn fetched_javascript_route(&self, base: Option<&Tree>) -> Result<Option<Route>> {
+        let Some(directory) = self.request.head.parent() else {
+            return Ok(None);
+        };
+        if !base.is_some_and(Tree::is_empty)
+            || self.request.head != directory.join("head")
+            || self.request.base.as_ref() != Some(&directory.join("base"))
+            || !directory.join(crate::ci_fetch::EVENT_FILE).try_exists()?
+        {
+            return Ok(None);
+        }
+        let event = crate::ci_fetch::Event::read(directory)?;
+        if event.javascript_paths.is_empty() {
+            return Ok(None);
+        }
+        crate::ci_fetch::verify_javascript_paths(&event)?;
+        Ok(Some(Route {
+            lanes: Lanes {
+                javascript: true,
+                ..Lanes::default()
+            },
+            base: true,
+            changed: event.javascript_paths.len(),
+            reasons: event
+                .javascript_paths
+                .into_iter()
+                .map(|path| Reason {
+                    path,
+                    change: "changed".into(),
+                    lanes: vec!["javascript".into()],
+                    rules: vec!["forge compared regular JavaScript paths".into()],
+                })
+                .collect(),
         }))
     }
 

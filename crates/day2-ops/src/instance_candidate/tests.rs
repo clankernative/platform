@@ -3165,7 +3165,7 @@ fn app_ci_world_serving(artifact: Vec<u8>) -> World {
     fake.route(
         &format!(
             "{prefix}/actions/workflows/verification.yml/runs?scoped_workflow_source_repo_id=412\
-             &event=push&branch=main&head_sha={COMMIT}&limit=50"
+             &branch=main&head_sha={COMMIT}&limit=50"
         ),
         vec![crate::instance_source::tests::ok(
             json!({"workflow_runs": [run.clone()]}),

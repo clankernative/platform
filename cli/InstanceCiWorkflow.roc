@@ -4,7 +4,7 @@ import "fixtures/ci-workflow-inputs.json" as golden_inputs : Str
 import "fixtures/ci-workflow.yml" as golden_workflow : Str
 
 ## Step 4 of docs/INSTANCE.md: app CI is one org-scoped workflow in <org>/day2-ci, required for every app repository,
-## so an app repository can neither edit, skip nor impersonate it. This renders it from day2.json and the two inputs
+## so an app repository cannot override it. This renders it from day2.json and the two inputs
 ## the host reads for it: the project's number, which the workload identity provider's audience names, and each app's
 ## tooling image from its selected SDK release manifest.
 ##
@@ -97,6 +97,7 @@ InstanceCiWorkflow :: [].{
 		audience = {
 			pull_request: provider_audience(identity.pull_request_provider),
 			push: provider_audience(identity.provider),
+			workflow_dispatch: provider_audience(identity.provider),
 		}
 		selected = |id| match given.apps.find_first(|tooling| tooling.id == id) {
 			Ok(tooling) => tooling
@@ -127,6 +128,12 @@ InstanceCiWorkflow :: [].{
 		# A literal `$` before `{{`: the `$` itself, so the expression opener is not an interpolation.
 		dollar = "$"
 		lookup = |field| "${dollar}{{ fromJSON('${map}')[github.repository]${field} }}"
+		runner = match names.lightweight_ci_label {
+			Ok(light) => Json.to_str(
+				"${dollar}{{ github.event.gitea_scoped_pr_paths[0] && '${light}' || '${names.forge_org}' }}",
+			)
+			Err(Null) => names.forge_org
+		}
 		cli = "/workspace/platform/cli/day2"
 		run = "/tmp/day2-ci"
 		# The store inputs, each in its step's own `env:`: store's, and reuse's, which reads the same ones. The audience is
@@ -150,6 +157,30 @@ InstanceCiWorkflow :: [].{
 					"  pull_request:",
 					"  push:",
 					"    branches: [main]",
+					"  workflow_dispatch:",
+					"",
+					"x-gitea-scoped-repository-map: '${map}'",
+					"",
+					"# Gitea skips the PR job when only regular non-executable files at these paths change.",
+					"x-gitea-pull-request-paths-ignore-plain:",
+					"  - README.md",
+					"  - CHANGELOG.md",
+					"  - CONTRIBUTING.md",
+					"  - MIGRATION.md",
+					"  - 'docs/**/*.md'",
+					"  - 'tests/**/README.md'",
+					"",
+					"x-gitea-pull-request-paths-light-plain:",
+					"  - 'tests/**/*.js'",
+					"  - 'tests/**/*.mjs'",
+					"  - 'tests/**/*.cjs'",
+					"  - 'tools/**/*.js'",
+					"  - 'tools/**/*.mjs'",
+					"  - 'tools/**/*.cjs'",
+					"",
+					"concurrency:",
+					"  group: day2-verification-${dollar}{{ github.event_name }}-${dollar}{{ github.event.pull_request.number || github.run_id }}",
+					"  cancel-in-progress: ${dollar}{{ github.event_name == 'pull_request' }}",
 					"",
 					"permissions:",
 					"  contents: read",
@@ -159,13 +190,13 @@ InstanceCiWorkflow :: [].{
 					"jobs:",
 					"  verification:",
 					"    name: verification",
-					"    if: ${dollar}{{ fromJSON('${map}')[github.repository] != null }}",
-					"    runs-on: [self-hosted, ${names.forge_org}, linux, X64]",
+					"    if: ${dollar}{{ fromJSON('${map}')[github.repository] != null && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}",
+					"    runs-on: [self-hosted, ${runner}, linux, X64]",
 					"    timeout-minutes: 45",
 					"    container:",
 					"      image: ${lookup(".image")}",
 					"      options: >-",
-					"        --memory=6g --memory-swap=6g --cpus=4 --pids-limit=512",
+					"        ${dollar}{{ github.event.gitea_scoped_pr_paths[0] && '--memory=2g --memory-swap=2g --cpus=2' || '--memory=6g --memory-swap=6g --cpus=4' }} --pids-limit=512",
 					"        --tmpfs=/workspace/platform/artifacts:rw,exec,nosuid,nodev,size=1073741824",
 					"        --tmpfs=/workspace/platform/crates/worker/generated:rw,exec,nosuid,nodev,size=67108864",
 					"    steps:",
@@ -250,6 +281,23 @@ rendered = |change| {
 # The fixture instance's workflow, byte for byte.
 expect rendered(|text| text) == Ok(golden_workflow)
 
+expect {
+	raw = sample.replace_first("\"org\":\"tools\"", "\"org\":\"tools\",\"lightweight_ci_label\":\"tools-ci-light\"")
+	result = match (InstanceSpec.from_json(raw), InstanceCiWorkflow.inputs(golden_inputs)) {
+		(Ok(spec), Ok(given)) => InstanceCiWorkflow.render(spec, given).map_ok(
+			|text| {
+				dollar = "$"
+				text
+					.contains(
+						"runs-on: [self-hosted, \"${dollar}{{ github.event.gitea_scoped_pr_paths[0] && 'tools-ci-light' || 'tools' }}\", linux, X64]",
+					)
+			},
+		)
+		_ => Ok(Bool.False)
+	}
+	result == Ok(Bool.True)
+}
+
 # The host reads under the spec's derived names.
 expect match InstanceSpec.from_json(sample) {
 	Ok(spec) => InstanceCiWorkflow.request(spec)
@@ -269,7 +317,10 @@ expect match rendered(|text| text) {
 	Ok(text) => {
 		pool =
 			"https://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/day2-ci/providers"
-		text.contains("\"audience\":{\"pull_request\":\"${pool}/gitea-pr\",\"push\":\"${pool}/gitea\"}")
+		text
+			.contains(
+				"\"audience\":{\"pull_request\":\"${pool}/gitea-pr\",\"push\":\"${pool}/gitea\",\"workflow_dispatch\":\"${pool}/gitea\"}",
+			)
 			and text.split_on("[github.repository].audience[github.event_name] }}").len() == 3
 				and !text.contains("[github.repository].audience }}")
 	}

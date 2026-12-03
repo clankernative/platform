@@ -61,6 +61,7 @@ fn event(kind: &str) -> Event {
         run: 41,
         attempt: 2,
         workflow_commit: Some(WORKFLOW.into()),
+        javascript_paths: Vec::new(),
     }
 }
 
@@ -610,7 +611,7 @@ fn a_pull_request_without_ui_changes_reaches_nothing() -> Result<()> {
 fn a_ui_only_pull_request_reads_only_the_exact_main_merge_base() -> Result<()> {
     let listing = format!(
         "{PREFIX}/actions/workflows/verification.yml/runs?scoped_workflow_source_repo_id=412\
-         &event=push&branch=main&head_sha={EARLIER}&limit=50"
+         &branch=main&head_sha={EARLIER}&limit=50"
     );
     for candidate_head in [EARLIER, PULL_HEAD] {
         let run = Run::new("pull_request");
@@ -773,6 +774,34 @@ fn an_earlier_main_runs_result_bound_to_its_own_commit_is_reused() -> Result<()>
             ),
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn app_ci_reuses_the_same_app_workflow_across_source_commits() -> Result<()> {
+    let recipe = format!("sha256:{}", "bc".repeat(32));
+    let run = Run::new("push");
+    run.stored(40, 1);
+    let mut current = record(41, 2, HEAD, "in_progress");
+    current["workflow_recipe_sha256"] = json!(recipe);
+    run.fake
+        .route(&format!("{PREFIX}/actions/runs/41"), vec![ok(current)]);
+
+    let mut previous = record(40, 1, EARLIER, "completed");
+    previous["workflow_commit_sha"] = json!("e".repeat(40));
+    previous["workflow_recipe_sha256"] = json!(recipe);
+    run.fake
+        .route(&format!("{PREFIX}/actions/runs/40"), vec![ok(previous)]);
+    for name in ["receipt.json", "artifact.tar.gz"] {
+        run.restore_in(Lane::Main, 40, 1, name, |object| {
+            object
+                .metadata
+                .insert("workflow_commit".into(), "e".repeat(40));
+        });
+    }
+
+    let (report, _) = run.reuse()?;
+    assert_eq!(report.source.map(|source| source.run), Some(40));
     Ok(())
 }
 

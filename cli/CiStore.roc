@@ -66,7 +66,7 @@ CiStore :: [].{
 		# A push run on main stores in the main lane, a pull request run below pr/, and every object is below the prefix.
 		laned = match decoded.prefix {
 			Ok(prefix) => {
-				(decoded.event == "push" or pulled)
+				(decoded.event == "push" or decoded.event == "workflow_dispatch" or pulled)
 					and prefix.starts_with("pr/") == pulled
 						and decoded.objects.all(|object| object.name.starts_with("${prefix}/"))
 			}
