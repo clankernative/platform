@@ -9,6 +9,28 @@ variable "release_managed" {
   default     = false
 }
 
+variable "selected_rolling_release" {
+  description = "The ready rolling selection checked by the instance planner for the existing Deployment."
+  type = object({
+    controller_uid  = string
+    pvc_uid         = string
+    request_id      = string
+    request_digest  = string
+    instance_digest = string
+  })
+  default = null
+}
+
+data "kubernetes_resource" "selected_rolling_claim" {
+  count       = var.selected_rolling_release == null ? 0 : 1
+  api_version = "v1"
+  kind        = "PersistentVolumeClaim"
+  metadata {
+    name      = local.pvc_name
+    namespace = var.namespace
+  }
+}
+
 # The live workload, read for every app: a list, so the first install (no
 # StatefulSet yet) reads empty instead of failing.
 data "kubernetes_resources" "workload" {
@@ -96,6 +118,27 @@ locals {
 resource "terraform_data" "release_admission" {
   depends_on = [terraform_data.native_admission]
   lifecycle {
+    precondition {
+      condition = var.selected_rolling_release == null || try(
+        var.rolling_deploys && var.release_managed &&
+        local.live.metadata.uid == var.selected_rolling_release.controller_uid &&
+        local.live.spec.replicas == 1 && local.live.status.replicas == 1 &&
+        local.live.status.observedGeneration == local.live.metadata.generation &&
+        local.live.status.updatedReplicas == 1 && local.live.status.availableReplicas == 1 &&
+        data.kubernetes_resource.selected_rolling_claim[0].object.metadata.uid == var.selected_rolling_release.pvc_uid &&
+        data.kubernetes_resource.selected_rolling_claim[0].object.status.phase == "Bound" &&
+        one([for volume in local.live.spec.template.spec.volumes : volume.persistentVolumeClaim.claimName if volume.name == "state"]) == local.pvc_name &&
+        local.live.metadata.annotations["day2.dev/rollout"] == var.selected_rolling_release.request_id &&
+        local.release_image == var.image &&
+        local.release_artifact == "sha256:${var.artifact_id}" &&
+        local.live.spec.template.metadata.annotations["day2.dev/instance-sha256"] == trimprefix(var.selected_rolling_release.instance_digest, "sha256:") &&
+        local.release_instance == "day2-rollout-${substr(sha256(var.selected_rolling_release.request_id), 0, 16)}-instance" &&
+        can(regex("^sha256:[0-9a-f]{64}$", var.selected_rolling_release.request_digest)),
+        false
+      )
+      error_message = "The live Deployment does not match the saved rolling selection. Finish the exact rollout before reconciling infrastructure."
+    }
+
     precondition {
       condition     = try(local.live.metadata.annotations["day2.dev/runtime-pair"], null) == null
       error_message = "A runtime handoff owns this Deployment. Resume the saved runtime-rollout before applying infrastructure."

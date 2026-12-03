@@ -424,11 +424,10 @@ before an instance deletes its committed copies.
 A committed day2-app input may not set a variable the platform owns: a top-level
 assignment (a line that starts with the name, bare or quoted, then `=`) of any
 rendered day2-app variable, of `security_requirements`, of the release-profile
-switches `release_managed` and `rolling_deploys` (with either, the stack would
-ignore the release inputs; the platform deploys only the direct single-app
-profile), of `workload_name` (a deploy derives `day2-<id>`) or of
+switches `release_managed` and `rolling_deploys`, of
+`selected_rolling_release`, of `workload_name` (a deploy derives `day2-<id>`) or of
 `security_shell_contract` (the security shell is not a rendered root yet). That
-root fails with `failed_inputs`. OpenTofu receives the direct release profile,
+root fails with `failed_inputs`. OpenTofu receives the checked release profile,
 derived workload name and absent security shell at command-line precedence.
 A committed `image` and `artifact_id` are
 allowed but never used: the release inputs win over them, and an app with no
@@ -451,21 +450,23 @@ before the root's init:
   replaced between the two reads) fails the root. A failure is never absence,
   and nothing ever falls back to a committed image.
 - **Shape.** Exactly `version` (the integer 1), `status` (`activating` or
-  `ready`) and `candidate`. A rolling selection is refused: the platform
-  deploys only the single-app profile. Plans may inspect an `activating`
-  candidate while the stack's activation guards still govern what it can plan.
-  A normal apply requires `ready`. The deployment controller finishes
-  activations and guarded first installs before recording that status.
+  `ready`), `candidate` and, for app-artifact rollouts, `rolling`.
+  An activating single-app candidate may be inspected in a plan.
+  Reconciliation of a rolling selection requires `ready` and the saved
+  request and target instance with their exact digests. The rollout must
+  already be adopted on the live Deployment and its original claim.
 - **Candidate.** Checked as [`instance candidate check`](#candidate) checks a
   record, never against the app's current `sdk`, so a selection stays
   deployable across an SDK bump until the next release.
-- **SDK release.** The candidate's `qualified_release` manifest is read through
-  the [release cache](#release) (only the manifest; a hit after the first
-  read). It must be `linux_sqlite_single_v1`, pinned under the registry, and
-  the candidate's `security_requirements.containment.evidence.receipt_digest`
-  must be its native evidence digest.
-- **Rendered.** `release.tfvars.json` holds exactly `image`, `artifact_id` and
-  `security_requirements`, values as decoded, keys sorted. It is passed after
+- **SDK release.** The candidate's `qualified_release` manifest and any
+  required rolling evidence are read through the [release cache](#release).
+  The profile must match the selection and its images must be pinned
+  under the registry. The candidate's
+  `security_requirements.containment.evidence.receipt_digest` must be its
+  native evidence digest.
+- **Rendered.** `release.tfvars.json` holds `image`, `artifact_id` and
+  `security_requirements`, plus the checked release identity for a rolling
+  selection. It is passed after
   the committed and rendered variables, so it wins.
 - **No selection.** The root is `unreleased`: it is not initialized, planned or
   applied, and that is not a failure. A new app is installed by its first

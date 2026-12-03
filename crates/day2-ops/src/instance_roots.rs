@@ -374,6 +374,8 @@ pub struct Layout {
     pub forge: PathBuf,
     /// A day2-app root's `release.tfvars.json`.
     pub release: PathBuf,
+    /// The ready rolling selection checked for this root.
+    pub rolling_release: bool,
     pub plan: PathBuf,
     /// A deploy's targeted plan.
     pub target: PathBuf,
@@ -483,7 +485,12 @@ pub fn invocation(
             }
             if root.stack == DAY2_APP {
                 args.push(format!("-var-file={}", layout.release.display()).into());
-                args.extend(release::PROFILE.map(OsString::from));
+                let profile = if layout.rolling_release && mode != Mode::Deploy {
+                    release::ROLLING_PROFILE
+                } else {
+                    release::PROFILE
+                };
+                args.extend(profile.map(OsString::from));
             }
             let out = if stage == Stage::Target {
                 &layout.target
@@ -1483,6 +1490,7 @@ impl Session {
                 rendered: directory.join("rendered.tfvars.json"),
                 forge: directory.join("forge.tfvars.json"),
                 release: directory.join("release.tfvars.json"),
+                rolling_release: false,
                 plan: directory.join("plan.bin"),
                 target: directory.join("target.bin"),
             };
@@ -2177,7 +2185,7 @@ impl Session {
                 self.request.mode != Mode::Apply || selection.status == release::Status::Ready,
                 "the app's release is still activating; finish it through the deployment controller before applying"
             );
-            let checked = release::check(&selection.candidate, &app, &releases, &cache, tools)?;
+            let checked = release::check_selected(&selection, &app, &releases, &cache, tools)?;
             Ok(Some((checked, Some(selection))))
         })();
         let (checked, selection) = match read {
@@ -2208,7 +2216,9 @@ impl Session {
             progress.done.insert(Stage::Release);
             return Ok(json!({"ok": true, "released": false, "release": null}));
         };
-        fs::write(&self.layouts[label].release, &checked.variables)?;
+        let layout = self.layouts.get_mut(label).context("unknown root")?;
+        fs::write(&layout.release, &checked.variables)?;
+        layout.rolling_release = checked.rolling;
         let reported = json!({
             "candidate": checked.digest,
             "commit": checked.commit,
@@ -2926,6 +2936,7 @@ mod tests {
             rendered: "/out/root/rendered.tfvars.json".into(),
             forge: "/out/root/forge.tfvars.json".into(),
             release: "/out/root/release.tfvars.json".into(),
+            rolling_release: false,
             plan: "/out/root/plan.bin".into(),
             target: "/out/root/target.bin".into(),
         }
@@ -3827,6 +3838,16 @@ mod tests {
         // The cluster, never the DNS token.
         let names: Vec<&str> = env.iter().map(|(name, _)| *name).collect();
         assert!(names.contains(&"KUBECONFIG") && !names.contains(&"CLOUDFLARE_API_TOKEN"));
+        let rolling = Layout {
+            rolling_release: true,
+            ..layout()
+        };
+        for mode in [Mode::Plan, Mode::Apply] {
+            let (args, _) = invocation(mode, Stage::Plan, root, &rolling, false, &credentials);
+            let args = strings(&args);
+            assert!(args.contains(&"-var=release_managed=true".to_owned()));
+            assert!(args.contains(&"-var=rolling_deploys=true".to_owned()));
+        }
         // A deploy's plan takes the lock; its target never does, and plans only the ConfigMap into its own file.
         let (plan, _) = invocation(
             Mode::Deploy,
@@ -4231,6 +4252,7 @@ mod tests {
                     rendered: directory.join("rendered.tfvars.json"),
                     forge: directory.join("forge.tfvars.json"),
                     release: directory.join("release.tfvars.json"),
+                    rolling_release: false,
                     plan: directory.join("plan.bin"),
                     target: directory.join("target.bin"),
                 },
