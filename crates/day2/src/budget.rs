@@ -196,6 +196,14 @@ impl UsageReconciliation {
         }
         Ok(())
     }
+
+    /// Whether the asserted usage stays within a reservation's quote in every
+    /// metered unit, so settling it records no overrun.
+    pub fn within(&self, quote: &Consumption) -> bool {
+        self.actual.calls <= quote.calls
+            && self.actual.bytes <= quote.bytes
+            && self.actual.cost_microunits <= quote.cost_microunits
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1029,7 +1037,17 @@ pub fn reconcile_usage_in(
                 existing == fingerprint,
                 "budget_usage_reconciliation_conflict"
             );
-            return crate::json::decode(raw.as_bytes());
+            // The fingerprint covers the request, not who settled it: an exact
+            // retry under another operator would otherwise return a receipt
+            // that names someone else.
+            let receipt: UsageReconciliationReceipt = crate::json::decode(raw.as_bytes())?;
+            ensure!(
+                receipt.operator == operator.name(),
+                "budget_usage_reconciliation_operator_conflict: {} already settled {} under this id",
+                receipt.operator,
+                request.reservation
+            );
+            return Ok(receipt);
         }
         let unknown: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM day2_budget_unknown WHERE id=?1)",
@@ -1079,15 +1097,10 @@ pub(crate) fn reconcile_usage_within_quote_in(
 ) -> Result<(UsageReconciliationReceipt, Option<UnknownUsage>)> {
     atomic(connection, || {
         request.validate()?;
-        let unknown = inspect_in(connection)?
-            .unknown_usage
-            .into_iter()
-            .find(|unknown| unknown.reservation.id == request.reservation);
+        let unknown = unknown_in(connection, &request.reservation)?;
         if let Some(unknown) = &unknown {
             ensure!(
-                request.actual.calls <= unknown.quote.calls
-                    && request.actual.bytes <= unknown.quote.bytes
-                    && request.actual.cost_microunits <= unknown.quote.cost_microunits,
+                request.within(&unknown.quote),
                 "budget_usage_reconciliation_exceeds_quote"
             );
         }
@@ -1099,6 +1112,79 @@ pub(crate) fn reconcile_usage_within_quote_in(
         );
         Ok((receipt, unknown))
     })
+}
+
+/// Unsettled unknown reservations, as `r.id`, `r.ledger_id` and `r.request`.
+const UNKNOWN_USAGE: &str = "SELECT r.id,r.ledger_id,r.request FROM day2_budget_reservations r JOIN day2_budget_unknown u ON u.id=r.id WHERE NOT EXISTS(SELECT 1 FROM day2_budget_settlements s WHERE s.id=r.id)";
+
+fn unknown_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String, String)> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+}
+
+/// One [`UNKNOWN_USAGE`] row with its quote and bounded provider correlation.
+fn unknown_record(
+    connection: &Connection,
+    id: String,
+    ledger_id: String,
+    request: &str,
+) -> Result<UnknownUsage> {
+    let request: ReservationRequest = crate::json::decode(request.as_bytes())?;
+    let has_correlations: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='day2_resource_correlations')", [], |row| row.get(0))?;
+    let mut exchanges = Vec::new();
+    if has_correlations {
+        let raw: Option<String> = connection
+            .query_row(
+                "SELECT exchanges FROM day2_resource_correlations WHERE attempt=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(raw) = raw {
+            ensure!(raw.len() <= 2048, "budget_provider_correlation_byte_limit");
+            let recorded: Vec<crate::integrations::ExchangeCorrelation> =
+                crate::json::decode(raw.as_bytes())?;
+            ensure!(
+                recorded.len() <= 2,
+                "budget_provider_correlation_count_limit"
+            );
+            for exchange in recorded {
+                ensure!(
+                    exchange
+                        .request_id
+                        .as_ref()
+                        .is_none_or(|value| value.len() <= 128)
+                        && exchange
+                            .statement_handle
+                            .as_ref()
+                            .is_none_or(|value| value.len() <= 128),
+                    "budget_provider_correlation_identifier_limit"
+                );
+                exchanges.push(serde_json::to_value(exchange)?);
+            }
+        }
+    }
+    Ok(UnknownUsage {
+        reservation: Reservation { id, ledger_id },
+        quote: request.quote,
+        exchanges,
+    })
+}
+
+/// The unsettled unknown record of one reservation, with its quote and
+/// bounded provider correlation: what reconciling it settles. `None` when it
+/// holds none. It reads only that reservation's rows, so a maintenance
+/// session shows it from its verified backup copy before an operator confirms.
+pub fn unknown_in(connection: &Connection, reservation: &str) -> Result<Option<UnknownUsage>> {
+    require_transaction(connection)?;
+    connection
+        .query_row(
+            &format!("{UNKNOWN_USAGE} AND r.id=?1"),
+            [reservation],
+            unknown_row,
+        )
+        .optional()?
+        .map(|(id, ledger_id, request)| unknown_record(connection, id, ledger_id, &request))
+        .transpose()
 }
 
 /// Read inside the same transaction as the administrator's authorization check.
@@ -1151,55 +1237,10 @@ pub fn inspect_in(connection: &Connection) -> Result<LedgerStatus> {
             checked_add(known_usage.cost_microunits, actual.cost_microunits)?;
     }
     let mut unknown_usage = Vec::new();
-    let has_correlations: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='day2_resource_correlations')", [], |row| row.get(0))?;
-    let mut statement = connection.prepare("SELECT r.id,r.ledger_id,r.request FROM day2_budget_reservations r JOIN day2_budget_unknown u ON u.id=r.id WHERE NOT EXISTS(SELECT 1 FROM day2_budget_settlements s WHERE s.id=r.id) ORDER BY r.id")?;
-    for row in statement.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })? {
+    let mut statement = connection.prepare(&format!("{UNKNOWN_USAGE} ORDER BY r.id"))?;
+    for row in statement.query_map([], unknown_row)? {
         let (id, ledger_id, raw) = row?;
-        let request: ReservationRequest = crate::json::decode(raw.as_bytes())?;
-        let mut exchanges = Vec::new();
-        if has_correlations {
-            let raw: Option<String> = connection
-                .query_row(
-                    "SELECT exchanges FROM day2_resource_correlations WHERE attempt=?1",
-                    [&id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(raw) = raw {
-                ensure!(raw.len() <= 2048, "budget_provider_correlation_byte_limit");
-                let recorded: Vec<crate::integrations::ExchangeCorrelation> =
-                    crate::json::decode(raw.as_bytes())?;
-                ensure!(
-                    recorded.len() <= 2,
-                    "budget_provider_correlation_count_limit"
-                );
-                for exchange in recorded {
-                    ensure!(
-                        exchange
-                            .request_id
-                            .as_ref()
-                            .is_none_or(|value| value.len() <= 128)
-                            && exchange
-                                .statement_handle
-                                .as_ref()
-                                .is_none_or(|value| value.len() <= 128),
-                        "budget_provider_correlation_identifier_limit"
-                    );
-                    exchanges.push(serde_json::to_value(exchange)?);
-                }
-            }
-        }
-        unknown_usage.push(UnknownUsage {
-            reservation: Reservation { id, ledger_id },
-            quote: request.quote,
-            exchanges,
-        });
+        unknown_usage.push(unknown_record(connection, id, ledger_id, &raw)?);
     }
     Ok(LedgerStatus {
         ledger_id,

@@ -167,7 +167,10 @@ definitions, grant ownership and allocate company capacity. Policy owners and
 delegates can stage attachments only within unchanged pinned templates for allowed
 apps. They cannot increase the ceiling. Mixed-owner source/destination combinations
 require an installation administrator. App membership, business-policy `admins`
-and ordinary app sessions confer no administration authority.
+and ordinary app sessions confer no administration authority. The one exception
+is reconciling unknown usage on an instance that names no installation
+administrator, which an app-policy administrator may do (see **Who may
+reconcile** below).
 
 The interface displays active/proposed grants, exact provenance, recorded reviews,
 usage and outstanding reservations. Policy pickers offer approved resources; an
@@ -335,8 +338,11 @@ The request names an id, current ledger_id, exact reservation, terminal actual
 Consumption (concurrency zero), reason and provider receipt/evidence reference in
 `proof`. The administrator explicitly asserts that the evidence establishes those
 amounts; the platform does not independently verify an invoice. The immutable
-receipt records that assertion and the settling operator. Exact retries return the
-same receipt; altered requests or already known settlements cannot rewrite usage.
+receipt records that assertion and the settling operator. Exact retries by the
+same operator return the same receipt; by another operator they are refused with
+`budget_usage_reconciliation_operator_conflict`, which names who settled it.
+Altered requests (`budget_usage_reconciliation_conflict`) or already known
+settlements cannot rewrite usage.
 The original unknown record remains, and an actual amount above its quote still
 freezes admission. This operation updates accounting only: it cannot create a
 provider result, retry a call, resume an invocation or authorize business completion.
@@ -346,24 +352,40 @@ attempt with the unknown outcome is never retried.
 In-flight attempts without an unknown marker and restored copies of old ledgers
 fail closed; this control cannot infer that a crash or timeout made a request free.
 
-A GKE app's serving instance names no installation administrator, so there the
-reconciliation runs with the app stopped, through `day2 platform maintain
-reconcile-usage REQUEST_JSON_FILE` (see [deploy/gke](../deploy/gke/README.md),
+**Who may reconcile.** This command and the GKE maintenance command below decide
+by one rule (`budget_usage_reconciliation_operator_required`): an installation administrator,
+as for every resource operation. An instance that names none, such as a GKE
+serving instance without OAuth metadata, leaves no one to ask, so there an
+administrator in the app's active policy may reconcile instead. Where the
+instance names installation administrators, the app's policy confers nothing
+here. The instance's administrators are checked before the store opens; the
+policy fallback is read in the transaction that settles. `recovery-abandon`
+keeps its own rule, so a policy administrator may abandon blocked work on an
+instance where only its administrators may reconcile usage.
+
+A GKE app's store is reconciled with the app stopped, through `day2 platform
+maintain reconcile-usage REQUEST_JSON_FILE` (see [deploy/gke](../deploy/gke/README.md),
 "Maintenance"). The request file carries the same reconciliation under
 `reconcile`, and its exact schema and store-free checks run before anything
-stops. The session takes a verified backup, asks for a typed `reconcile` that
-names the reservation, ledger and amounts, then runs, in the maintenance pod:
+stops. The session takes a verified backup and reads the reservation from that
+copy of the stopped store. The typed `reconcile` confirmation names the
+reservation, its ledger, its quote and the usage being settled; usage above the
+quote, or a ledger other than the reservation's, is refused there, before
+anything changes, and a reservation the copy
+holds no unsettled unknown record for is named as such. The journal keeps what
+was shown (`reconcile-quote`), and the session prints it even when the request's
+`"yes": true` skips the prompt. Then it runs, in the maintenance pod:
 
 ```text
 day2 reconcile-usage INSTANCE APP LOCAL_OPERATOR RECONCILIATION_JSON
 ```
 
-- Its operator must be an instance operator or an administrator in the app's
-  active policy, as for `day2 recovery-abandon`
-  (`budget_usage_reconciliation_operator_required`).
+- Its operator is checked by the rule above.
 - Maintenance has no overrun resolution, and an overrun would freeze every later
   admission on the ledger, so usage above the reservation's quote in any unit is
   refused (`budget_usage_reconciliation_exceeds_quote`).
+- It writes through the runtime's SQL facade, which admits no DDL, so it never
+  upgrades the ledger: a store that served already holds it.
 - One transaction: any refusal changes nothing. After a refusal or an
   interrupted session, rerun the same request file; a committed reconciliation
   returns its receipt, and a changed request under the same `id` is refused with
@@ -372,8 +394,12 @@ day2 reconcile-usage INSTANCE APP LOCAL_OPERATOR RECONCILIATION_JSON
   reservation, its quote and its bounded provider correlation, or null for a
   retry) and the ledger after it (`usage`). The session journals all three.
 
-The tooling image must be a build with `day2 reconcile-usage`; it may be newer
-than the running app's.
+The two commands differ only where their setting does. The local command owns
+the store, so it upgrades the ledger first and records usage above the quote as
+an overrun for `resources resolve-overruns`. Maintenance can do neither, so
+`day2 reconcile-usage` is the maintenance pod's command; locally, use
+`resources reconcile-usage`. The tooling image must be a build with
+`day2 reconcile-usage`; it may be newer than the running app's.
 
 ## Migration and restore
 
