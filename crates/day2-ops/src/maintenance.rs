@@ -2799,21 +2799,12 @@ impl Session {
             ),
             1,
         );
-        if let Some(node) = &self.online_node {
-            ensure!(label_value(node), "invalid_incumbent_node");
-            if self.operation == Operation::Activate {
-                // Use the scheduler, with an exact node-name field constraint:
-                // nodeName would skip its CPU/memory/storage capacity checks.
-                return Ok(rendered.replacen("\nspec:\n", &format!(
-                    "\nspec:\n  affinity:\n    nodeAffinity:\n      requiredDuringSchedulingIgnoredDuringExecution:\n        nodeSelectorTerms:\n          - matchFields:\n              - key: metadata.name\n                operator: In\n                values: [{node}]\n"), 1));
-            }
-            return Ok(rendered.replacen(
-                "\nspec:\n",
-                &format!("\nspec:\n  nodeName: {node}\n"),
-                1,
-            ));
-        }
-        Ok(rendered)
+        place_maintenance_pod(
+            rendered,
+            &self.controller["spec"]["template"]["spec"],
+            self.online_node.as_deref(),
+            self.operation,
+        )
     }
 
     /// Apply a rendered pod and wait until it runs. A pod that never starts
@@ -5226,6 +5217,58 @@ fn private_directory(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
+}
+
+fn place_maintenance_pod(
+    mut rendered: String,
+    workload_spec: &Value,
+    incumbent_node: Option<&str>,
+    operation: Operation,
+) -> Result<String> {
+    let mut reservations = workload_spec["tolerations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["key"] == "day2.dev/rollout");
+    let reservation = reservations.next();
+    if let Some(toleration) = reservation {
+        let pool = workload_spec["nodeSelector"]["cloud.google.com/gke-nodepool"]
+            .as_str()
+            .filter(|name| dns_label(name))
+            .context("rollout_reservation_requires_node_pool")?;
+        let value = toleration["value"]
+            .as_str()
+            .filter(|value| dns_label(value))
+            .context("invalid_rollout_reservation")?;
+        ensure!(
+            reservations.next().is_none()
+                && toleration["operator"] == "Equal"
+                && toleration["effect"] == "NoSchedule",
+            "invalid_rollout_reservation"
+        );
+        let exact = json!([{
+            "key": "day2.dev/rollout", "operator": "Equal", "value": value, "effect": "NoSchedule"
+        }]);
+        let pool = serde_json::to_string(pool)?;
+        rendered = rendered.replacen(
+            "\n  nodeSelector:\n",
+            &format!("\n  tolerations: {exact}\n  nodeSelector:\n    cloud.google.com/gke-nodepool: {pool}\n"),
+            1,
+        );
+    }
+    if let Some(node) = incumbent_node {
+        ensure!(label_value(node), "invalid_incumbent_node");
+        let pin = if operation == Operation::Activate || reservation.is_some() {
+            // Keep scheduler capacity checks when placing a helper beside a live app.
+            format!(
+                "\nspec:\n  affinity:\n    nodeAffinity:\n      requiredDuringSchedulingIgnoredDuringExecution:\n        nodeSelectorTerms:\n          - matchFields:\n              - key: metadata.name\n                operator: In\n                values: [{node}]\n"
+            )
+        } else {
+            format!("\nspec:\n  nodeName: {node}\n")
+        };
+        rendered = rendered.replacen("\nspec:\n", &pin, 1);
+    }
+    Ok(rendered)
 }
 
 /// Fill `${NAME}` placeholders from a fixed set; refuse unknown or unfilled ones.

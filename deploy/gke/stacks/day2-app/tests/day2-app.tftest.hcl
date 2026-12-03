@@ -1897,6 +1897,60 @@ run "rolling_sqlite_keeps_incumbent_and_requires_same_node" {
   }
 }
 
+run "rolling_node_reservation_includes_the_backup" {
+  command = plan
+  variables {
+    rolling_deploys        = true
+    rollout_node_placement = { pool_name = "golinks-release", reservation = "golinks" }
+  }
+  override_data {
+    target = data.kubernetes_resources.workload
+    values = { objects = [] }
+  }
+  override_data {
+    target = data.kubernetes_resources.exclusive_workload
+    values = { objects = [] }
+  }
+  assert {
+    condition = alltrue([
+      for pod in [
+        kubernetes_deployment_v1.rolling[0].spec[0].template[0].spec[0],
+        kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0],
+      ] : pod.node_selector["cloud.google.com/gke-nodepool"] == "golinks-release" &&
+      pod.node_selector["kubernetes.io/arch"] == "amd64" &&
+      one(pod.toleration).key == "day2.dev/rollout" &&
+      one(pod.toleration).operator == "Equal" &&
+      one(pod.toleration).value == "golinks" &&
+      one(pod.toleration).effect == "NoSchedule" &&
+      one([for volume in pod.volume : volume if volume.name == "state"]).persistent_volume_claim[0].claim_name == "data"
+    ])
+    error_message = "The rolling workload and scheduled backup must select the same reserved pool and use the existing claim."
+  }
+}
+
+run "current_statefulset_can_select_its_rollout_reservation" {
+  command = plan
+  variables {
+    rollout_node_placement = { pool_name = "golinks-release", reservation = "golinks" }
+  }
+  assert {
+    condition = (
+      kubernetes_stateful_set_v1.day2[0].spec[0].template[0].spec[0].node_selector["cloud.google.com/gke-nodepool"] == "golinks-release" &&
+      one(kubernetes_stateful_set_v1.day2[0].spec[0].template[0].spec[0].toleration).value == "golinks"
+    )
+    error_message = "The current StatefulSet can use the reserved pool before the reviewed controller handoff."
+  }
+}
+
+run "rollout_reservation_refuses_conflicting_node_pool" {
+  command = plan
+  variables {
+    rollout_node_placement = { pool_name = "golinks-release", reservation = "golinks" }
+    node_selector          = { "cloud.google.com/gke-nodepool" = "other-pool" }
+  }
+  expect_failures = [terraform_data.rolling_admission]
+}
+
 run "rolling_refuses_implicit_statefulset_replacement" {
   command = plan
   variables { rolling_deploys = true }

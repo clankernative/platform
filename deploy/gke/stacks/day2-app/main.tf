@@ -273,14 +273,14 @@ resource "kubernetes_stateful_set_v1" "day2" {
         host_pid      = var.native_enrollment_placement != null
         host_network  = false
         host_ipc      = false
-        node_selector = merge(var.node_selector, local.native_node_selector)
+        node_selector = local.app_node_selector
 
         dynamic "toleration" {
-          for_each = var.native_enrollment_placement == null ? [] : [var.native_enrollment_placement]
+          for_each = local.app_tolerations
           content {
-            key      = "day2.dev/native-enrollment"
+            key      = toleration.value.key
             operator = "Equal"
-            value    = toleration.value.profile
+            value    = toleration.value.value
             effect   = "NoSchedule"
           }
         }
@@ -1162,7 +1162,17 @@ resource "kubernetes_cron_job_v1" "backup" {
             host_network                    = false
             host_ipc                        = false
 
-            node_selector = local.native_enabled ? merge(var.node_selector, local.native_node_selector) : var.node_selector
+            node_selector = local.native_enabled ? local.app_node_selector : merge(var.node_selector, local.rollout_node_selector)
+
+            dynamic "toleration" {
+              for_each = local.rollout_tolerations
+              content {
+                key      = toleration.value.key
+                operator = "Equal"
+                value    = toleration.value.value
+                effect   = "NoSchedule"
+              }
+            }
 
             security_context {
               run_as_non_root = true

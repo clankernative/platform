@@ -3581,6 +3581,33 @@ fn rollout_helpers_stay_on_incumbent_node_and_failure_never_scales_it() -> Resul
 }
 
 #[test]
+fn rollout_helper_keeps_the_exact_pool_reservation() -> Result<()> {
+    let harness = Harness::new();
+    let mut session = harness.open(Operation::Rollout, |_| {}, true)?;
+    let spec = &mut session.controller["spec"]["template"]["spec"];
+    spec["nodeSelector"] = json!({"cloud.google.com/gke-nodepool":"golinks-release"});
+    spec["tolerations"] = json!([
+        {"key":"day2.dev/rollout","operator":"Equal","value":"golinks","effect":"NoSchedule"},
+        {"key":"example.com/unrelated","operator":"Exists"}
+    ]);
+
+    let manifest = session.render_pod("reservation-check", PROBE_SCRATCH)?;
+    assert!(manifest.contains("cloud.google.com/gke-nodepool: \"golinks-release\""));
+    assert!(manifest.contains("\"key\":\"day2.dev/rollout\""));
+    assert!(manifest.contains("\"value\":\"golinks\""));
+    assert!(manifest.contains("values: [node-a]"));
+    assert!(!manifest.contains("example.com/unrelated"));
+    assert!(!manifest.contains("nodeName:"));
+
+    session.controller["spec"]["template"]["spec"]["tolerations"][0]["operator"] = json!("Exists");
+    let error = session
+        .render_pod("reservation-check", PROBE_SCRATCH)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "invalid_rollout_reservation");
+    Ok(())
+}
+
+#[test]
 fn rolling_rehearsal_opens_both_artifacts_beside_its_disposable_instance() -> Result<()> {
     let harness = Harness::new();
     let mut session = harness.open(Operation::Rollout, |_| {}, true)?;
