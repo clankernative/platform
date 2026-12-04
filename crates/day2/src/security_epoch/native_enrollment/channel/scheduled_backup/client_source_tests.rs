@@ -18,6 +18,24 @@ fn courier_free_function(source: &str, name: &str) -> Option<syn::ItemFn> {
     Some(actual)
 }
 
+fn mutation_fragment(source: &str) -> String {
+    if source.is_empty() {
+        return String::new();
+    }
+    if let Ok(expression) = syn::parse_str::<syn::Expr>(source) {
+        return expression.to_token_stream().to_string();
+    }
+    if let Ok(block) = syn::parse_str::<syn::Block>(&format!("{{{source}}}")) {
+        let statements = block.stmts;
+        return quote::quote!(#(#statements)*).to_string();
+    }
+    syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+        .parse_str(source)
+        .expect("mutation fragment must be complete Rust syntax")
+        .to_token_stream()
+        .to_string()
+}
+
 fn closed_courier_receiver_contract(source: &str) -> bool {
     for (name, error) in [
         (
@@ -206,11 +224,8 @@ fn actual_mechanical_ready_receive_has_fixed_profile_bound_same_clock_and_whole_
         ("actual.bytes>0&&actual.bytes<=wire.len()", "true"),
         ("original.remaining().map(|_|())", "Ok(())"),
     ] {
-        let from = from
-            .parse::<proc_macro2::TokenStream>()
-            .unwrap()
-            .to_string();
-        let to = to.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        let from = mutation_fragment(from);
+        let to = mutation_fragment(to);
         assert_eq!(body.matches(&from).count(), 1);
         let mut file = syn::parse_file(SOURCE).unwrap();
         for item in &mut file.items {
@@ -292,14 +307,8 @@ fn actual_closed_courier_receiver_pins_all_missing_prerequisites_and_independent
             .block
             .to_token_stream()
             .to_string();
-        let before = before
-            .parse::<proc_macro2::TokenStream>()
-            .unwrap()
-            .to_string();
-        let after = after
-            .parse::<proc_macro2::TokenStream>()
-            .unwrap()
-            .to_string();
+        let before = mutation_fragment(before);
+        let after = mutation_fragment(after);
         assert_eq!(actual.matches(&before).count(), 1, "{name}: {before}");
         assert!(
             !closed_courier_receiver_contract(&replace_body(
@@ -326,11 +335,8 @@ fn actual_courier_socket_checks_live_in_held_branch_and_cannot_move_to_missing_b
         ("rustix::fs::fcntl_getfl(socket)?", "unrelated_flags()?"),
         ("&self.courier_socket", "&other_socket"),
     ] {
-        let from = from
-            .parse::<proc_macro2::TokenStream>()
-            .unwrap()
-            .to_string();
-        let to = to.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        let from = mutation_fragment(from);
+        let to = mutation_fragment(to);
         assert_eq!(actual.matches(&from).count(), 1);
         assert!(!courier_socket_post_contract(&replace_body(
             SOURCE,
@@ -1466,6 +1472,11 @@ fn replace_body(source: &str, name: &str, body: &str) -> String {
 #[test]
 fn actual_unadmitted_client_installs_one_fixed_socket_and_spends_hello_before_sending() {
     assert!(fixed_hello(SOURCE));
+    let hello = method(SOURCE, "connect_and_send_hello")
+        .unwrap()
+        .block
+        .to_token_stream()
+        .to_string();
     for (old, new) in [
         ("self.socket = Some(File::from(socket));", "drop(socket);"),
         (
@@ -1476,7 +1487,7 @@ fn actual_unadmitted_client_installs_one_fixed_socket_and_spends_hello_before_se
             "self.progress = Progress::HelloAttempted;",
             "self.progress = Progress::Connected;",
         ),
-        ("requester::encode_hello_data(", "other_encoder("),
+        ("requester::encode_hello_data", "other_encoder"),
         (
             "SendFlags::DONTWAIT | SendFlags::NOSIGNAL",
             "SendFlags::DONTWAIT",
@@ -1487,27 +1498,28 @@ fn actual_unadmitted_client_installs_one_fixed_socket_and_spends_hello_before_se
             "wait(socket, PollFlags::OUT, &mut replacement)",
         ),
     ] {
-        assert_eq!(SOURCE.matches(old).count(), 1, "mutation target {old}");
+        let old = mutation_fragment(old);
+        let new = mutation_fragment(new);
+        assert_eq!(hello.matches(&old).count(), 1, "mutation target {old}");
         assert!(
-            !fixed_hello(&SOURCE.replacen(old, new, 1)),
+            !fixed_hello(&replace_body(
+                SOURCE,
+                "connect_and_send_hello",
+                &hello.replacen(&old, &new, 1)
+            )),
             "mutation {old}"
         );
     }
-    let moved = SOURCE
-        .replacen("self.socket = Some(File::from(socket));", "", 1)
+    let moved = hello
+        .replacen(&mutation_fragment("self.socket = Some(File::from(socket));"), "", 1)
         .replacen(
-            "configure(socket)?;",
-            "configure(socket)?; self.socket = Some(File::from(socket));",
+            &mutation_fragment("configure(socket)?;"),
+            &mutation_fragment("configure(socket)?; self.socket = Some(File::from(socket));"),
             1,
         );
-    assert!(!fixed_hello(&moved));
+    assert!(!fixed_hello(&replace_body(SOURCE, "connect_and_send_hello", &moved)));
     // Mutate the real Hello body,
     // rather than relying on the first loop/break anywhere in the source file.
-    let hello = method(SOURCE, "connect_and_send_hello")
-        .unwrap()
-        .block
-        .to_token_stream()
-        .to_string();
     assert_eq!(hello.matches("loop {").count(), 1);
     let reset_body = hello.replacen(
         "loop {",
