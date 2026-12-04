@@ -34,22 +34,74 @@ fn copy_post_inputs(method: &syn::ImplItemFn, name: &str) -> Option<Vec<String>>
 
 fn copy_boundary_calls(method: &syn::ImplItemFn) -> bool {
     let expected: [(&str, syn::Expr); 6] = [
-        ("issuer_post", syn::parse_quote!(self.post_ready_boundary(issuer, native, original, costs))),
-        ("generation", syn::parse_quote!({ state.require_issuer(issuer)?; state.issuance.require_open() })),
-        ("creator", syn::parse_quote!(self.copy_anchors.as_mut().context("backup_copy_creator_missing")?.check_copy_actors(
-            self.capture_sender.as_mut().context("backup_copy_sender_missing")?,
-            (self.copy_endpoint.as_ref().context("backup_copy_endpoint_missing")?,
-             self.copy_endpoint_root.as_ref().context("backup_copy_endpoint_root_missing")?), original, costs))),
-        ("exclusion", syn::parse_quote!(self.copy_anchors.as_mut().context("backup_copy_creator_missing")?.check_copy_exclusion(
-            self.copy_exclusion.as_ref().context("backup_copy_exclusion_missing")?,
-            &issuer.policy.bootstrap.scope, original))),
-        ("resources", syn::parse_quote!(self.post_copy_resources(original))),
-        ("comparisons", syn::parse_quote!(self.check_copy_comparisons(issuer, original))),
+        (
+            "issuer_post",
+            syn::parse_quote!(self.post_ready_boundary(issuer, native, original, costs)),
+        ),
+        (
+            "generation",
+            syn::parse_quote!({
+                state.require_issuer(issuer)?;
+                state.issuance.require_open()
+            }),
+        ),
+        (
+            "creator",
+            syn::parse_quote!(
+                self.copy_anchors
+                    .as_mut()
+                    .context("backup_copy_creator_missing")?
+                    .check_copy_actors(
+                        self.capture_sender
+                            .as_mut()
+                            .context("backup_copy_sender_missing")?,
+                        (
+                            self.copy_endpoint
+                                .as_ref()
+                                .context("backup_copy_endpoint_missing")?,
+                            self.copy_endpoint_root
+                                .as_ref()
+                                .context("backup_copy_endpoint_root_missing")?
+                        ),
+                        original,
+                        costs
+                    )
+            ),
+        ),
+        (
+            "exclusion",
+            syn::parse_quote!(
+                self.copy_anchors
+                    .as_mut()
+                    .context("backup_copy_creator_missing")?
+                    .check_copy_exclusion(
+                        self.copy_exclusion
+                            .as_ref()
+                            .context("backup_copy_exclusion_missing")?,
+                        &issuer.policy.bootstrap.scope,
+                        original
+                    )
+            ),
+        ),
+        (
+            "resources",
+            syn::parse_quote!(self.post_copy_resources(original)),
+        ),
+        (
+            "comparisons",
+            syn::parse_quote!(self.check_copy_comparisons(issuer, original)),
+        ),
     ];
     expected.iter().all(|(name, expression)| {
-        let actual = method.block.stmts.iter().filter_map(|s| warm_source_caught_body(s, name)).collect::<Vec<_>>();
-        actual.len() == 1 && canonical(actual[0].to_token_stream()).to_string()
-            == canonical(expression.to_token_stream()).to_string()
+        let actual = method
+            .block
+            .stmts
+            .iter()
+            .filter_map(|s| warm_source_caught_body(s, name))
+            .collect::<Vec<_>>();
+        actual.len() == 1
+            && canonical(actual[0].to_token_stream()).to_string()
+                == canonical(expression.to_token_stream()).to_string()
     })
 }
 
@@ -352,27 +404,61 @@ fn actual_issuer_copy_guard_precedes_each_read_and_full_validation_precedes_priv
     let selected = outer_selected_method(service, "CourierAttempt", "post_copy_boundary");
     for (name, from, to) in [
         ("issuer_post", "native", "unrelated_native"),
-        ("generation", "state.require_issuer", "unrelated_state.require_issuer"),
+        (
+            "generation",
+            "state.require_issuer",
+            "unrelated_state.require_issuer",
+        ),
         ("creator", "self.copy_anchors", "unrelated_anchors"),
-        ("exclusion", "&issuer.policy.bootstrap.scope", "&unrelated_scope"),
+        (
+            "exclusion",
+            "&issuer.policy.bootstrap.scope",
+            "&unrelated_scope",
+        ),
         ("resources", "original", "unrelated_original"),
         ("comparisons", "issuer", "unrelated_issuer"),
     ] {
-        let statement = selected.block.stmts.iter().find(|statement|
-            warm_source_caught_body(statement, name).is_some()).unwrap();
+        let statement = selected
+            .block
+            .stmts
+            .iter()
+            .find(|statement| warm_source_caught_body(statement, name).is_some())
+            .unwrap();
         let mut removed = statement.clone();
-        let syn::Stmt::Local(local) = &mut removed else { unreachable!() };
+        let syn::Stmt::Local(local) = &mut removed else {
+            unreachable!()
+        };
         *local.init.as_mut().unwrap().expr = syn::parse_quote!(Ok(Ok(())));
-        let changed = outer_mutate_method(service, "CourierAttempt", "post_copy_boundary",
-            &statement.to_token_stream().to_string(), &removed.to_token_stream().to_string());
-        assert!(!issuer_copy_pipeline_contract(&changed, anchors, reader), "removed {name}");
+        let changed = outer_mutate_method(
+            service,
+            "CourierAttempt",
+            "post_copy_boundary",
+            &statement.to_token_stream().to_string(),
+            &removed.to_token_stream().to_string(),
+        );
+        assert!(
+            !issuer_copy_pipeline_contract(&changed, anchors, reader),
+            "removed {name}"
+        );
         let mut targets = 0;
-        let foreign = outer_replace_tokens(statement.to_token_stream(), &from.parse().unwrap(),
-            &to.parse().unwrap(), &mut targets);
+        let foreign = outer_replace_tokens(
+            statement.to_token_stream(),
+            &from.parse().unwrap(),
+            &to.parse().unwrap(),
+            &mut targets,
+        );
         assert_eq!(targets, 1, "foreign operand target {name}");
-        let changed = outer_mutate_method(service, "CourierAttempt", "post_copy_boundary",
-            &statement.to_token_stream().to_string(), &foreign.to_string());
-        assert!(!issuer_copy_pipeline_contract(&changed, anchors, reader), "foreign {name}");
+        let changed = outer_mutate_method(
+            service,
+            "CourierAttempt",
+            "post_copy_boundary",
+            &statement.to_token_stream().to_string(),
+            &foreign.to_string(),
+        );
+        assert!(
+            !issuer_copy_pipeline_contract(&changed, anchors, reader),
+            "foreign {name}"
+        );
     }
     for (from, to) in [
         (
