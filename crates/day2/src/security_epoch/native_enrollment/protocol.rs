@@ -1487,26 +1487,40 @@ mod backup_pre_observation_tests {
 
     #[test]
     fn complete_policy_and_request_data_at_new_field_bounds_keep_existing_caps() -> Result<()> {
-        let fixture=Fixture::new()?;
-        let mut policy=fixture.identity.policy.clone();
-        policy.revision=u64::MAX;
-        let selected=policy.scheduled_backup.as_mut().expect("selected fixture purpose");
-        selected.request.epoch=u64::MAX.try_into()?;
-        selected.request.bucket="b".repeat(63);
+        let fixture = Fixture::new()?;
+        let mut policy = fixture.identity.policy.clone();
+        policy.revision = u64::MAX;
+        let selected = policy
+            .scheduled_backup
+            .as_mut()
+            .expect("selected fixture purpose");
+        selected.request.epoch = u64::MAX.try_into()?;
+        selected.request.bucket = "b".repeat(63);
         policy.validate()?;
-        let raw=serde_json::to_vec(&policy)?;
-        let intent=requester::complete_offer_intent_data(
-            policy.scheduled_backup.as_ref().unwrap(),&policy.store,
-            &fixture.workload.job_name,&fixture.workload.job_uid,&fixture.workload.pod_uid,&fixture.offer,
+        let raw = serde_json::to_vec(&policy)?;
+        let intent = requester::complete_offer_intent_data(
+            policy.scheduled_backup.as_ref().unwrap(),
+            &policy.store,
+            &fixture.workload.job_name,
+            &fixture.workload.job_uid,
+            &fixture.workload.pod_uid,
+            &fixture.offer,
         )?;
-        let submit=requester::encode_submit_data(&intent)?;
-        assert!(raw.len() as u64<=crate::security_epoch::native_enrollment::policy::MAX_POLICY_BYTES);
-        assert!(intent.len()<=crate::security_epoch::scheduled_backup::MAX_PAYLOAD);
-        assert!(submit.len()<=requester::MAX_SUBMIT_BYTES);
-        assert_eq!(requester::decode_submit_data(&submit)?,intent);
+        let submit = requester::encode_submit_data(&intent)?;
+        assert!(
+            raw.len() as u64 <= crate::security_epoch::native_enrollment::policy::MAX_POLICY_BYTES
+        );
+        assert!(intent.len() <= crate::security_epoch::scheduled_backup::MAX_PAYLOAD);
+        assert!(submit.len() <= requester::MAX_SUBMIT_BYTES);
+        assert_eq!(requester::decode_submit_data(&submit)?, intent);
         // Sizes only. This comparison DATA test does not verify the old fixture
         // certificate against changed policy or qualify any native owner.
-        println!("bounded comparison bytes: policy={} intent={} submit={}",raw.len(),intent.len(),submit.len());
+        println!(
+            "bounded comparison bytes: policy={} intent={} submit={}",
+            raw.len(),
+            intent.len(),
+            submit.len()
+        );
         Ok(())
     }
 
