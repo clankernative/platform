@@ -1161,15 +1161,9 @@ impl RuntimeSession {
         self.helpers.insert(name.clone());
         let output = self.docker(&args)?;
         self.helpers.remove(&name);
-        let summary: Value =
-            serde_json::from_str(output.trim()).context("runtime backup summary")?;
-        ensure!(
-            summary["verified"] == true
-                && summary["app"] == APP
-                && summary["artifact"] == self.artifact_id
-                && summary["backup"] == "/evidence/runtime-backup",
-            "runtime backup summary"
-        );
+        let summary =
+            day2_ops::backup::verify_scheduled_local_evidence(&output, APP, &self.artifact_id)
+                .context("runtime backup evidence")?;
         self.native(
             index,
             "/workspace/platform/cli/day2",

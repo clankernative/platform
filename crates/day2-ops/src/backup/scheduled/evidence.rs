@@ -176,6 +176,21 @@ struct UploadFields {
 }
 
 impl Summary {
+    fn decode(raw: &str) -> Result<Self> {
+        ensure!(
+            raw.len() <= MAX_RECORD_BYTES && raw.lines().count() == 1,
+            "scheduled_backup_evidence_bound"
+        );
+        day2::json::decode(raw.trim().as_bytes())
+            .map_err(|_| anyhow::anyhow!("scheduled_backup_evidence_codec"))
+    }
+
+    fn selects(&self, app: &str, artifact: &str) -> Result<bool> {
+        let selection = &self.0.0.selection.0;
+        Ok(selection.app_commitment == app_commitment(app)?
+            && selection.artifact == Digest::try_from(artifact.to_owned())?)
+    }
+
     pub(super) fn verified(manifest: &Manifest) -> Result<Self> {
         Ok(Self(Object(RecordFields {
             format: 1,
@@ -253,6 +268,18 @@ impl Summary {
     }
 }
 
+/// Check the bounded receipt from a local scheduled backup. The qualification
+/// runner must separately restore the archive and check its contents.
+pub fn verify_local(raw: &str, expected_app: &str, expected_artifact: &str) -> Result<Value> {
+    let summary = Summary::decode(raw)?;
+    ensure!(
+        matches!(summary.0.0.completion.0, CompletionFields::Verified {})
+            && summary.selects(expected_app, expected_artifact)?,
+        "scheduled_backup_verification_evidence"
+    );
+    summary.to_value()
+}
+
 pub(super) fn verify_uploaded(
     raw: &str,
     expected_app: &str,
@@ -260,12 +287,7 @@ pub(super) fn verify_uploaded(
     bucket: &str,
     base_prefix: &str,
 ) -> Result<Value> {
-    ensure!(
-        raw.len() <= MAX_RECORD_BYTES && raw.lines().count() == 1,
-        "scheduled_backup_evidence_bound"
-    );
-    let summary: Summary = day2::json::decode(raw.trim().as_bytes())
-        .map_err(|_| anyhow::anyhow!("scheduled_backup_evidence_codec"))?;
+    let summary = Summary::decode(raw)?;
     let record = &summary.0.0;
     let CompletionFields::Uploaded {
         destination_commitment: observed,
@@ -278,8 +300,7 @@ pub(super) fn verify_uploaded(
     };
     let prefix = format!("{base_prefix}/{}", run_stamp.0);
     ensure!(
-        record.selection.0.app_commitment == app_commitment(expected_app)?
-            && record.selection.0.artifact == Digest::try_from(expected_artifact.to_owned())?
+        summary.selects(expected_app, expected_artifact)?
             && *observed == destination_commitment(bucket, &prefix)?
             && *objects >= 3
             && *bytes > 0,
@@ -391,6 +412,21 @@ mod tests {
         }
         assert!(check(&local.to_string()).is_err());
         assert_eq!(check(&format!("{complete}\n"))?, complete);
+        Ok(())
+    }
+
+    #[test]
+    fn local_verification_requires_the_exact_app_artifact_and_phase() -> Result<()> {
+        let manifest = manifest()?;
+        let value = Summary::verified(&manifest)?.to_value()?;
+        let raw = format!("{value}\n");
+        assert_eq!(verify_local(&raw, APP, &manifest.artifact)?, value);
+        assert!(verify_local(&raw, "other-app", &manifest.artifact).is_err());
+        assert!(verify_local(&raw, APP, &day2::digest(b"other artifact")).is_err());
+        assert!(verify_local(&uploaded()?.to_string(), APP, &manifest.artifact).is_err());
+        let mut legacy = value;
+        legacy["verified"] = json!(true);
+        assert!(verify_local(&legacy.to_string(), APP, &manifest.artifact).is_err());
         Ok(())
     }
 

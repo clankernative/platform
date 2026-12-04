@@ -15,6 +15,7 @@ use std::{
 use crate::{backup, offsite};
 
 mod evidence;
+pub use evidence::verify_local as verify_local_success;
 
 struct Upload {
     bucket: String,
