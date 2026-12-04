@@ -1584,7 +1584,7 @@ impl CourierActorData {
 }
 
 impl CourierReadyData {
-    fn validate_data(&self) -> Result<()> {
+    pub(in crate::security_epoch::native_enrollment) fn validate_data(&self) -> Result<()> {
         self.issuer_self.validate_data()?;
         self.job_message.validate_data()?;
         self.job_connection.validate_data()?;

@@ -298,6 +298,13 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
         let capture_sender = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.courier.post_capture_sender(&mut self.original)
         }));
+        let unsigned_original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.courier.post_unsigned_original(
+                self.original
+                    .as_mut()
+                    .context("native_issuer_request_not_entered")?,
+            )
+        }));
         // Fence the SAME request after all actual resource/actor I/O, before
         // entering the distinct existing health-only ParentAfter acquisition.
         let final_original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -320,6 +327,7 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
             capture,
             greeting_sender,
             capture_sender,
+            unsigned_original,
             final_original,
         ])
     }
