@@ -54,12 +54,23 @@ fn copy_creator_move_contract(service: &str) -> bool {
         syn::parse_quote!(Ok(())),
     ];
     method.block.stmts.len() >= expected.len()
-        && method.block.stmts[method.block.stmts.len() - expected.len()..].iter()
-            .zip(expected).all(|(a,b)| canonical(a.to_token_stream()).to_string() == canonical(b.to_token_stream()).to_string())
-        && body.contains(&fragment("self.require_issuer(issuer)?; self.issuance.require_open()?;"))
-        && body.contains(&fragment("nix::sys::socket::getsockopt(endpoint, nix::sys::socket::sockopt::PeerCredentials)?"))
+        && method.block.stmts[method.block.stmts.len() - expected.len()..]
+            .iter()
+            .zip(expected)
+            .all(|(a, b)| {
+                canonical(a.to_token_stream()).to_string()
+                    == canonical(b.to_token_stream()).to_string()
+            })
+        && body.contains(&fragment(
+            "self.require_issuer(issuer)?; self.issuance.require_open()?;",
+        ))
+        && body.contains(&fragment(
+            "nix::sys::socket::getsockopt(endpoint, nix::sys::socket::sockopt::PeerCredentials)?",
+        ))
         && body.contains(&fragment("let pid = u32::try_from(credentials.pid())?;"))
-        && body.contains(&fragment(".filter(|(process, _, role)| *process == pid && *role == NativeRole::EpochController)"))
+        && body.contains(&fragment(
+            ".filter(|(process, _, role)| *process == pid && *role == NativeRole::EpochController)",
+        ))
         && body.contains(&fragment("identities.next().is_none()"))
         && body.contains(&fragment("self.enrolled.get_mut(&identity)"))
         && !body.contains(&fragment("entry.backup_spent = false"))
@@ -69,7 +80,7 @@ fn copy_creator_move_contract(service: &str) -> bool {
 fn actual_creator_move_spends_before_allocations_and_keeps_old_owners_until_inert_moves() {
     let source = include_str!("service.rs");
     assert!(copy_creator_move_contract(source));
-    for (from,to) in [
+    for (from, to) in [
         ("entry.backup_spent = true;", ""),
         ("entry.backup_spent = true;", "entry.backup_spent = false;"),
         ("!entry.backup_spent", "true"),
@@ -81,16 +92,27 @@ fn actual_creator_move_spends_before_allocations_and_keeps_old_owners_until_iner
         ("courier.copy_controller.is_none()", "true"),
         ("courier.copy_runtime.is_none()", "true"),
         ("entry.public_key.clone()", "unrelated.public_key.clone()"),
-        ("entry.backup_anchors.take()", "unrelated.backup_anchors.take()"),
-        ("u32::try_from(credentials.pid())?", "courier.copy_controller.as_ref().unwrap().process"),
+        (
+            "entry.backup_anchors.take()",
+            "unrelated.backup_anchors.take()",
+        ),
+        (
+            "u32::try_from(credentials.pid())?",
+            "courier.copy_controller.as_ref().unwrap().process",
+        ),
         ("identities.next().is_none()", "true"),
     ] {
-        let changed = outer_mutate_method(source, "IssuerState", "move_copy_creator_into", from, to);
+        let changed =
+            outer_mutate_method(source, "IssuerState", "move_copy_creator_into", from, to);
         assert!(!copy_creator_move_contract(&changed), "{from}");
     }
-    let changed = outer_mutate_method(source, "IssuerState", "move_copy_creator_into",
+    let changed = outer_mutate_method(
+        source,
+        "IssuerState",
+        "move_copy_creator_into",
         "entry.backup_spent = true; let key = entry.public_key.clone();",
-        "let key = entry.public_key.clone(); entry.backup_spent = true;");
+        "let key = entry.public_key.clone(); entry.backup_spent = true;",
+    );
     assert!(!copy_creator_move_contract(&changed));
 }
 
@@ -173,7 +195,11 @@ fn copy_signature_custody_contract(service: &str) -> bool {
         "CourierAttempt",
         "sign_received_introduction_fixed",
     );
-    let method = outer_selected_method(service, "CourierAttempt", "sign_received_introduction_fixed");
+    let method = outer_selected_method(
+        service,
+        "CourierAttempt",
+        "sign_received_introduction_fixed",
+    );
     let Some(syn::Expr::Block(requested)) = method
         .block
         .stmts
@@ -648,7 +674,11 @@ fn settled_observer_anchor_contract(service: &str, root: &str) -> bool {
         && run.contains(&fragment(
             "let request_failed = request_failed || !matches!(&retained, Ok(Ok(())));",
         ))
-        && copy_post_inputs(&outer_selected_method(root, "IssuerRequestRoot < 'issuer >", "run_once"), "settled").as_deref()
+        && copy_post_inputs(
+            &outer_selected_method(root, "IssuerRequestRoot < 'issuer >", "run_once"),
+            "settled",
+        )
+        .as_deref()
             == Some(
                 ["served", "posts", "checked", "retained"]
                     .map(str::to_owned)
@@ -11679,12 +11709,36 @@ fn actual_issuer_courier_holder_keeps_closed_resources_and_all_independent_posts
         ),
         ("empty", "socket: None", "socket: Some(unrelated())"),
         ("empty", "copy_attempted: false", "copy_attempted: true"),
-        ("empty", "copy_context_checked: false", "copy_context_checked: true"),
-        ("empty", "copy_anchors: None", "copy_anchors: Some(unrelated())"),
-        ("empty", "copy_reader: None", "copy_reader: Some(unrelated())"),
-        ("empty", "copy_validated: None", "copy_validated: Some(unrelated())"),
-        ("empty", "copy_introduction_wire: None", "copy_introduction_wire: Some(unrelated())"),
-        ("empty", "backup_handoff::MAX_CAPTURE_BYTES", "backup_handoff::MAX_DATA_BYTES"),
+        (
+            "empty",
+            "copy_context_checked: false",
+            "copy_context_checked: true",
+        ),
+        (
+            "empty",
+            "copy_anchors: None",
+            "copy_anchors: Some(unrelated())",
+        ),
+        (
+            "empty",
+            "copy_reader: None",
+            "copy_reader: Some(unrelated())",
+        ),
+        (
+            "empty",
+            "copy_validated: None",
+            "copy_validated: Some(unrelated())",
+        ),
+        (
+            "empty",
+            "copy_introduction_wire: None",
+            "copy_introduction_wire: Some(unrelated())",
+        ),
+        (
+            "empty",
+            "backup_handoff::MAX_CAPTURE_BYTES",
+            "backup_handoff::MAX_DATA_BYTES",
+        ),
         ("capture_socket", "self.socket.is_none()", "true"),
         ("capture_socket", "self.socket=Some(socket);", ""),
         (
@@ -11731,8 +11785,16 @@ fn actual_issuer_courier_holder_keeps_closed_resources_and_all_independent_posts
         ("refuse", "self.capture_receive.refuse();", ""),
         ("refuse", "self.copy_context_checked = false;", ""),
         ("refuse", "anchors.refuse_copy();", ""),
-        ("refuse", "if let Some(reader) = &mut self.copy_reader { reader.refuse_data(); }", ""),
-        ("refuse", "Err(reader) => reader.refuse_data(),", "Err(_) => (),"),
+        (
+            "refuse",
+            "if let Some(reader) = &mut self.copy_reader { reader.refuse_data(); }",
+            "",
+        ),
+        (
+            "refuse",
+            "Err(reader) => reader.refuse_data(),",
+            "Err(_) => (),",
+        ),
     ] {
         let changed = outer_mutate_method(service, "CourierAttempt", method, from, to);
         assert!(
