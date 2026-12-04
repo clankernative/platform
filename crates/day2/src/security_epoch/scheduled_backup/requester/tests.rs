@@ -2014,31 +2014,39 @@ fn source_free_pre_observation_reuses_all_actual_workload_checks_and_the_winning
 #[test]
 fn actual_pre_observation_and_full_intent_share_one_fixed_workload_collector() -> Result<()> {
     use quote::ToTokens;
-    fn body_tokens(mut block:syn::Block)->String {
-        fn trailing_arguments(expression:&mut syn::Expr) {
+    fn body_tokens(mut block: syn::Block) -> String {
+        fn trailing_arguments(expression: &mut syn::Expr) {
             match expression {
-                syn::Expr::Call(call)=>{
+                syn::Expr::Call(call) => {
                     trailing_arguments(&mut call.func);
-                    for arg in &mut call.args {trailing_arguments(arg);}
+                    for arg in &mut call.args {
+                        trailing_arguments(arg);
+                    }
                     call.args.pop_punct();
                 }
-                syn::Expr::MethodCall(call)=>{
+                syn::Expr::MethodCall(call) => {
                     trailing_arguments(&mut call.receiver);
-                    for arg in &mut call.args {trailing_arguments(arg);}
+                    for arg in &mut call.args {
+                        trailing_arguments(arg);
+                    }
                     call.args.pop_punct();
                 }
-                syn::Expr::Try(expr)=>trailing_arguments(&mut expr.expr),
-                syn::Expr::Reference(expr)=>trailing_arguments(&mut expr.expr),
-                syn::Expr::Paren(expr)=>trailing_arguments(&mut expr.expr),
-                syn::Expr::Group(expr)=>trailing_arguments(&mut expr.expr),
-                _=>{},
+                syn::Expr::Try(expr) => trailing_arguments(&mut expr.expr),
+                syn::Expr::Reference(expr) => trailing_arguments(&mut expr.expr),
+                syn::Expr::Paren(expr) => trailing_arguments(&mut expr.expr),
+                syn::Expr::Group(expr) => trailing_arguments(&mut expr.expr),
+                _ => {}
             }
         }
         for statement in &mut block.stmts {
             match statement {
-                syn::Stmt::Local(local)=>if let Some(init)=&mut local.init {trailing_arguments(&mut init.expr);},
-                syn::Stmt::Expr(expr,_)=>trailing_arguments(expr),
-                _=>{},
+                syn::Stmt::Local(local) => {
+                    if let Some(init) = &mut local.init {
+                        trailing_arguments(&mut init.expr);
+                    }
+                }
+                syn::Stmt::Expr(expr, _) => trailing_arguments(expr),
+                _ => {}
             }
         }
         block.to_token_stream().to_string()
@@ -2055,10 +2063,7 @@ fn actual_pre_observation_and_full_intent_share_one_fixed_workload_collector() -
                         "validate_workload_data" | "validate_workload_observation_data"
                     ) =>
                 {
-                    Some((
-                        f.sig.ident.to_string(),
-                        body_tokens(*f.block),
-                    ))
+                    Some((f.sig.ident.to_string(), body_tokens(*f.block)))
                 }
                 _ => None,
             })
@@ -2081,10 +2086,7 @@ fn actual_pre_observation_and_full_intent_share_one_fixed_workload_collector() -
         collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)
     });
     let expected = vec![
-        (
-            "validate_workload_data".to_owned(),
-            body_tokens(full),
-        ),
+        ("validate_workload_data".to_owned(), body_tokens(full)),
         (
             "validate_workload_observation_data".to_owned(),
             body_tokens(pre),
@@ -2092,14 +2094,23 @@ fn actual_pre_observation_and_full_intent_share_one_fixed_workload_collector() -
     ];
     let source = include_str!("../requester.rs");
     assert_eq!(bodies(source), expected);
-    let punctuated:syn::Block=syn::parse_quote!({
+    let punctuated: syn::Block = syn::parse_quote!({
         selected.validate_data()?;
-        let intent=Intent::decode_data(intent_bytes,)?;
-        let data=collect_workload_observation_data(selected,policy_revision,runtime_subject,responses,)?;
-        require_workload_intent(selected,&intent,&data,)?;
-        Ok(data,)
+        let intent = Intent::decode_data(intent_bytes)?;
+        let data = collect_workload_observation_data(
+            selected,
+            policy_revision,
+            runtime_subject,
+            responses,
+        )?;
+        require_workload_intent(selected, &intent, &data)?;
+        Ok(data)
     });
-    assert_eq!(body_tokens(punctuated),expected[0].1,"only optional trailing call punctuation is insignificant");
+    assert_eq!(
+        body_tokens(punctuated),
+        expected[0].1,
+        "only optional trailing call punctuation is insignificant"
+    );
     for (from, to) in [
         (
             "collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)",
