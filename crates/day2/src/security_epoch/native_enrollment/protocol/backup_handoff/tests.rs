@@ -3082,6 +3082,24 @@ fn correctly_resigned_introduction_cannot_change_actual_source_binding_or_reuse_
         intent: signed.data.intent.clone(),
         pending: signed.data.pending.clone(),
     };
+    // Both signatures can be genuine while the inner comparison disagrees
+    // with the authenticated outer statement. Each shared field must agree.
+    for (index, field) in ["issuer", "policy", "pending", "courier_request", "receiver_challenge", "issuer_page"].into_iter().enumerate() {
+        let mut changed = signed.clone();
+        let replacement = Digest::new(field.as_bytes());
+        let mut value = serde_json::to_value(&changed.data.comparison.data)?;
+        value[field] = serde_json::to_value(&replacement)?;
+        changed.data.comparison.data = serde_json::from_value(value)?;
+        resign_introduction(&f, &mut changed)?;
+        assert!(changed.encode_data().is_err(), "inner/outer coherence {field}");
+        assert!(changed.verify_for_controller_data(&f.policy, &f.certificate, &local).is_err(), "signed mismatch {field}");
+        let mut raw = signed.encode_data()?;
+        let start = 16 + (8 + index)*32;
+        raw[start..start+32].copy_from_slice(&digest_wire_data(&replacement)?);
+        raw[464..528].copy_from_slice(&signature_wire_data(&changed.data.comparison.signature)?);
+        raw[896..960].copy_from_slice(&signature_wire_data(&changed.signature)?);
+        assert!(decode_issuer_controller_challenge_data(&raw).is_err(), "wire mismatch {field}");
+    }
     for index in 0..COMPLETION_HEADER_BYTES {
         let mut changed = signed.clone();
         let mut page = changed.data.issuer_page.bytes_data()?;
