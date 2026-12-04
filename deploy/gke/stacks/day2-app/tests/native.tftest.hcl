@@ -24,6 +24,7 @@ variables {
     })
   }))
   native_enrollment_json = jsonencode({
+    revision  = 1,
     bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
     store     = jsondecode(file("tests/oauth-instance.json")).control.security_epochs.app_epoch
     runtime   = { architecture = "amd64", node_name = "native-node", node_uid = "native-node-uid" }
@@ -94,6 +95,7 @@ run "native_app_preserves_uid_and_uses_unprivileged_same_volume_attachment" {
   assert {
     condition = (
       kubernetes_config_map_v1.native_policy[0].immutable &&
+      kubernetes_config_map_v1.native_policy[0].metadata[0].name == "day2-native-enrollment-policy-r1" &&
       one([for mount in kubernetes_stateful_set_v1.day2[0].spec[0].template[0].spec[0].container[0].volume_mount : mount if mount.mount_path == "/etc/day2/native-enrollment.json"]).sub_path == "native-enrollment.json" &&
       one([for mount in kubernetes_stateful_set_v1.day2[0].spec[0].template[0].spec[0].container[0].volume_mount : mount if mount.mount_path == "/run/day2-native-enrollment"]).read_only &&
       one([for mount in kubernetes_stateful_set_v1.day2[0].spec[0].template[0].spec[0].container[0].volume_mount : mount if mount.mount_path == "/state"]).name == "state" &&
@@ -118,6 +120,50 @@ run "native_app_refuses_missing_enrollment" {
   expect_failures = [terraform_data.native_admission]
 }
 
+run "policy_revision_name_is_independent_of_full_policy_bytes" {
+  command = plan
+  variables {
+    native_enrollment_json = jsonencode({
+      revision  = 2
+      bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
+      store     = jsondecode(file("tests/oauth-instance.json")).control.security_epochs.app_epoch
+      runtime   = { architecture = "amd64", node_name = "native-node", node_uid = "native-node-uid" }
+    })
+  }
+  assert {
+    condition = (kubernetes_config_map_v1.native_policy[0].metadata[0].name == "day2-native-enrollment-policy-r2" &&
+      kubernetes_config_map_v1.native_policy[0].immutable &&
+      kubernetes_config_map_v1.native_policy[0].data["native-enrollment.json"] == var.native_enrollment_json &&
+    one([for v in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : v if v.name == "native-policy"]).config_map[0].name == "day2-native-enrollment-policy-r2")
+    error_message = "Only independent canonical revision selects the same immutable policy for App and Job; all policy bytes stay present."
+  }
+}
+
+run "native_policy_refuses_zero_revision" {
+  command = plan
+  variables {
+    native_enrollment_json = jsonencode({
+      revision  = 0
+      bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
+      store     = jsondecode(file("tests/oauth-instance.json")).control.security_epochs.app_epoch
+      runtime   = { architecture = "amd64", node_name = "native-node", node_uid = "native-node-uid" }
+    })
+  }
+  expect_failures = [terraform_data.native_admission]
+}
+
+run "native_policy_refuses_missing_revision" {
+  command = plan
+  variables {
+    native_enrollment_json = jsonencode({
+      bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
+      store     = jsondecode(file("tests/oauth-instance.json")).control.security_epochs.app_epoch
+      runtime   = { architecture = "amd64", node_name = "native-node", node_uid = "native-node-uid" }
+    })
+  }
+  expect_failures = [terraform_data.native_admission]
+}
+
 run "native_backup_is_suspended_without_source_storage_or_role_mounts" {
   command = plan
   assert {
@@ -135,13 +181,22 @@ run "native_backup_is_suspended_without_source_storage_or_role_mounts" {
   }
   assert {
     condition = (
-      toset([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume.name]) == toset(["instance", "scheduled-backup-peer", "tmp", "backup"]) &&
+      toset([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume.name]) == toset(["instance", "native-policy", "backup-job-inputs", "scheduled-backup-peer", "tmp", "backup"]) &&
       one([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume if volume.name == "scheduled-backup-peer"]).host_path[0].path == "/run/day2-native-enrollment/scheduled-backup" &&
       one([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume if volume.name == "scheduled-backup-peer"]).host_path[0].type == "Directory" &&
-      toset([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount.mount_path]) == toset(["/srv/day2/instance.json", "/run/day2-native-enrollment/scheduled-backup", "/tmp", "/backup"]) &&
+      toset([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount.mount_path]) == toset(["/srv/day2/instance.json", "/etc/day2/native-enrollment.json", "/etc/day2/backup-job/job-name", "/etc/day2/backup-job/job-uid", "/etc/day2/backup-job/pod-uid", "/run/day2-native-enrollment/scheduled-backup", "/tmp", "/backup"]) &&
+      one([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume if volume.name == "native-policy"]).config_map[0].name == kubernetes_config_map_v1.native_policy[0].metadata[0].name &&
+      one([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount if mount.name == "native-policy"]).read_only &&
+      alltrue([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount.read_only if mount.name == "backup-job-inputs"]) &&
+      length([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount if mount.name == "backup-job-inputs"]) == 3 &&
+      { for item in one([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume if volume.name == "backup-job-inputs"]).downward_api[0].items : item.path => item.field_ref[0].field_path } == {
+        "job-name" = "metadata.labels['batch.kubernetes.io/job-name']"
+        "job-uid"  = "metadata.labels['batch.kubernetes.io/controller-uid']"
+        "pod-uid"  = "metadata.uid"
+      } &&
       one([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount if mount.name == "scheduled-backup-peer"]).read_only
     )
-    error_message = "The native Job gets exactly public instance config, scratch and the existing read-only dedicated child; never a database PVC, storage child, enrollment parent, device or auto-created directory."
+    error_message = "The native Job gets only the same read-only public policy, three downward metadata files, public instance config, scratch and dedicated socket child; no state, token, storage/enrollment parent, device or directory creation."
   }
   assert {
     condition = (
@@ -169,6 +224,7 @@ run "native_app_refuses_foreign_epoch_store" {
   command = plan
   variables {
     native_enrollment_json = jsonencode({
+      revision  = 1,
       bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
       store     = { scope = { installation = "other", environment = "production", app = "example_app" } }
       runtime   = { architecture = "amd64", node_name = "native-node", node_uid = "native-node-uid" }
@@ -220,6 +276,7 @@ run "native_app_refuses_noncanonical_runtime_architecture" {
   command = plan
   variables {
     native_enrollment_json = jsonencode({
+      revision  = 1,
       bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
       store     = jsondecode(file("tests/oauth-instance.json")).control.security_epochs.app_epoch
       runtime   = { architecture = "x86_64", node_name = "native-node", node_uid = "native-node-uid" }
@@ -232,6 +289,7 @@ run "native_app_refuses_other_runtime_architecture" {
   command = plan
   variables {
     native_enrollment_json = jsonencode({
+      revision  = 1,
       bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
       store     = jsondecode(file("tests/oauth-instance.json")).control.security_epochs.app_epoch
       runtime   = { architecture = "arm64", node_name = "native-node", node_uid = "native-node-uid" }

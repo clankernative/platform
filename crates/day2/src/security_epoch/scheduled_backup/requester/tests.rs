@@ -30,7 +30,7 @@ fn completion_frame_data(
 #[test]
 fn received_page_image_is_only_an_expectation_after_all_nine_intent_fields_match() -> Result<()> {
     let fixture = Fixture::new()?;
-    let intent = complete_offer_intent_data(&serde_json::to_vec(&fixture.intent)?, &offer_data())?;
+    let intent = fixture.complete(&offer_data())?;
     let image = digest("fully verified image is still a separate obligation");
     let frame = completion_frame_data(completion_binding_data(&intent, &image)?);
     assert_eq!(completion_expected_image_data(&intent, &frame)?, image);
@@ -117,6 +117,32 @@ fn submit_wire_is_one_canonical_purpose_and_preserves_the_complete_intent() -> R
     Ok(())
 }
 
+#[test]
+fn largest_new_request_fields_fit_the_unchanged_intent_and_submit_bounds() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.policy.request.epoch = u64::MAX.try_into()?;
+    fixture.policy.request.bucket = "b".repeat(63);
+    fixture.policy.cron_job.name = "c".repeat(52);
+    fixture.policy.scope.app = "a".repeat(63).try_into()?;
+    fixture.store.scope = fixture.policy.scope.clone();
+    let name = format!("{}-29922780", fixture.policy.cron_job.name);
+    let bytes = complete_offer_intent_data(
+        &fixture.policy,
+        &fixture.store,
+        &name,
+        &uid(3),
+        &uid(4),
+        &offer_data(),
+    )?;
+    let intent = Intent::decode_data(&bytes)?;
+    assert_eq!(intent.destination.prefix.len(), 80);
+    assert!(bytes.len() <= super::super::MAX_PAYLOAD);
+    let submit = encode_submit_data(&bytes)?;
+    assert!(submit.len() <= MAX_SUBMIT_BYTES);
+    assert_eq!(decode_submit_data(&submit)?, bytes);
+    Ok(())
+}
+
 fn offer_data() -> SubmitOfferData {
     SubmitOfferData::new_data(
         digest("actual-controller"),
@@ -130,12 +156,235 @@ fn offer_data() -> SubmitOfferData {
 }
 
 #[test]
+fn job_label_slot_parser_is_canonical_checked_and_never_a_scheduler_proof() -> Result<()> {
+    for (name, expected) in [
+        ("calendar-backup-0", "1970-01-01T00:00:00Z"),
+        ("calendar-backup-29922780", "2026-11-22T17:00:00Z"),
+        ("calendar-backup-1", "1970-01-01T00:01:00Z"),
+    ] {
+        assert_eq!(
+            slot_from_job_name_data("calendar-backup", name)?.0,
+            expected
+        );
+    }
+    for name in [
+        "calendar-backup",
+        "calendar-backup-",
+        "other-29922780",
+        "calendar-backupx-29922780",
+        "calendar-backup-029922780",
+        "calendar-backup-+1",
+        "calendar-backup--1",
+        "calendar-backup-1x",
+        "calendar-backup-1-2",
+        "calendar-backup-1.0",
+        "calendar-backup-1\n",
+        "calendar-backup- 1",
+        "calendar-backup-١",
+        "calendar-backup-18446744073709551615",
+        "calendar-backup-18446744073709551616",
+        "calendar-backup-4223371680",
+    ] {
+        assert!(
+            slot_from_job_name_data("calendar-backup", name).is_err(),
+            "{name}"
+        );
+    }
+    // A manual actor can pick this exact name. Parsing is only an earlier
+    // expectation; actual authenticated CREATE remains separately unavailable.
+    assert!(slot_from_job_name_data("calendar-backup", "calendar-backup-29922780").is_ok());
+    let mut dotted = Fixture::new()?;
+    dotted.policy.cron_job.name = "calendar.backup".into();
+    assert!(
+        dotted.policy.validate_data().is_err(),
+        "existing selected DNS-label profile is unchanged"
+    );
+    assert!(slot_from_job_name_data("calendar.backup", "calendar.backup-29922780").is_err());
+    Ok(())
+}
+
+#[test]
+fn actual_job_annotation_must_match_name_exactly_and_manual_from_cronjob_refuses() -> Result<()> {
+    let fixture = Fixture::new()?;
+    assert!(fixture.check_pre_observation().is_ok());
+    for slot in ["2026-11-22T17:00:01Z", "2026-11-22T17:01:00Z"] {
+        let mut changed = Fixture::new()?;
+        changed.objects[3]["metadata"]["annotations"][SLOT] = json!(slot);
+        assert!(changed.check_pre_observation().is_err());
+    }
+    let mut manual = Fixture::new()?;
+    manual.objects[3]["metadata"]["annotations"]["cronjob.kubernetes.io/instantiate"] =
+        json!("manual");
+    assert!(
+        manual.check_pre_observation().is_err(),
+        "manual --from=cronjob is not scheduled"
+    );
+    Ok(())
+}
+
+#[test]
+fn complete_constructor_uses_only_selected_request_and_keeps_source_current_check_separate()
+-> Result<()> {
+    let fixture = Fixture::new()?;
+    let offer = offer_data();
+    let bytes = fixture.complete(&offer)?;
+    let parsed = Intent::decode_data(&bytes)?;
+    assert_eq!(parsed.source.store, Digest::of(&fixture.store)?);
+    assert_eq!(parsed.source.authority, fixture.store.authority_key()?);
+    assert_eq!(parsed.source.epoch, fixture.policy.request.epoch);
+    assert_eq!(parsed.source.artifact, fixture.policy.request.artifact);
+    assert_eq!(parsed.destination.bucket, fixture.policy.request.bucket);
+    assert_eq!(parsed.destination.readers, fixture.policy.request.readers);
+    assert_eq!(parsed.destination.prefix, "calendar/20261122T170000Z");
+    require_source_selection_data(
+        &bytes,
+        &fixture.store,
+        parsed.source.epoch,
+        &parsed.source.artifact,
+    )?;
+    assert!(
+        require_source_selection_data(
+            &bytes,
+            &fixture.store,
+            8.try_into()?,
+            &parsed.source.artifact
+        )
+        .is_err()
+    );
+    assert!(
+        require_source_selection_data(
+            &bytes,
+            &fixture.store,
+            parsed.source.epoch,
+            &digest("current changed artifact")
+        )
+        .is_err()
+    );
+    let mut foreign = fixture.store.clone();
+    foreign.scope.app = "foreign".to_owned().try_into()?;
+    assert!(
+        complete_offer_intent_data(
+            &fixture.policy,
+            &foreign,
+            "calendar-backup-29922780",
+            &uid(3),
+            &uid(4),
+            &offer
+        )
+        .is_err()
+    );
+    for value in ["", "manual", "00000000-0000-0000-0000-00000000000Z"] {
+        assert!(
+            complete_offer_intent_data(
+                &fixture.policy,
+                &fixture.store,
+                "calendar-backup-29922780",
+                value,
+                &uid(4),
+                &offer
+            )
+            .is_err()
+        );
+        assert!(
+            complete_offer_intent_data(
+                &fixture.policy,
+                &fixture.store,
+                "calendar-backup-29922780",
+                &uid(3),
+                value,
+                &offer
+            )
+            .is_err()
+        );
+    }
+    let mut raw = serde_json::to_value(&fixture.policy)?;
+    raw.as_object_mut().unwrap().remove("request");
+    assert!(serde_json::from_value::<RequesterPolicy>(raw).is_err());
+    for field in ["epoch", "artifact", "bucket", "readers"] {
+        let mut raw = serde_json::to_value(&fixture.policy)?;
+        raw["request"].as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<RequesterPolicy>(raw).is_err(),
+            "{field}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn generated_submit_selections_replay_twice_against_independent_request_expectations() -> Result<()>
+{
+    let replay = || -> Result<Vec<Vec<u8>>> {
+        let fixture = Fixture::new()?;
+        let mut trace = Vec::new();
+        for index in 0..64_u32 {
+            let mut selected = fixture.policy.clone();
+            selected.generation = Digest::of(&("reviewed generation", index / 8))?;
+            selected.request.epoch = u64::from(1 + index).try_into()?;
+            selected.request.artifact = Digest::of(&("requested artifact", index))?;
+            let job = uid(100 + index);
+            let pod = uid(200 + index);
+            let offer = offer_data();
+            let bytes = complete_offer_intent_data(
+                &selected,
+                &fixture.store,
+                "calendar-backup-29922780",
+                &job,
+                &pod,
+                &offer,
+            )?;
+            let actual: Value = serde_json::from_slice(&bytes)?;
+            // Independent JSON expectation: no constructor/slot/key helper is
+            // used to choose the target, UID, destination or operation here.
+            let stable = Digest::of(&json!([
+                "day2-scheduled-backup-slot-v1",
+                "fixture",
+                "canary",
+                "calendar",
+                uid(1),
+                "2026-11-22T17:00:00Z"
+            ]))?;
+            let expected_operation = Digest::of(&json!([
+                "day2-scheduled-backup-operation-v1",
+                selected.generation,
+                stable,
+                job
+            ]))?;
+            assert_eq!(actual["operation"], json!(expected_operation));
+            assert_eq!(
+                actual["slot"],
+                json!({"scope":{"installation":"fixture","environment":"canary","app":"calendar"},"cron_job_uid":uid(1),"scheduled_at":"2026-11-22T17:00:00Z"})
+            );
+            assert_eq!(
+                actual["source"],
+                json!({"store":Digest::of(&fixture.store)?,"authority":fixture.store.authority_key()?,"epoch":1+index,"artifact":selected.request.artifact})
+            );
+            assert_eq!(actual["requester"]["job_uid"], json!(job));
+            assert_eq!(actual["requester"]["pod_uid"], json!(pod));
+            assert_eq!(
+                actual["destination"],
+                json!({"bucket":"fixture-private-backups","prefix":"calendar/20261122T170000Z","readers":selected.request.readers})
+            );
+            let wire = encode_submit_data(&bytes)?;
+            assert_eq!(decode_submit_data(&wire)?, bytes);
+            assert!(wire.len() <= MAX_SUBMIT_BYTES);
+            let mut foreign = offer.clone();
+            foreign.original = digest("different original");
+            assert!(require_submit_offer_data(&bytes, &foreign).is_err());
+            trace.push(wire);
+        }
+        Ok(trace)
+    };
+    assert_eq!(replay()?, replay()?);
+    Ok(())
+}
+
+#[test]
 fn issuer_cohort_changes_connection_intent_action_and_completion_but_never_reopens_the_slot()
 -> Result<()> {
     let fixture = Fixture::new()?;
     let offer = offer_data();
-    let candidate = serde_json::to_vec(&fixture.intent)?;
-    let before = complete_offer_intent_data(&candidate, &offer)?;
+    let before = fixture.complete(&offer)?;
     require_issuer_cohort_data(&before, &offer.issuer)?;
     let different = digest("same-root different whole certificate generation");
     assert!(require_issuer_cohort_data(&before, &different).is_err());
@@ -161,7 +410,7 @@ fn issuer_cohort_changes_connection_intent_action_and_completion_but_never_reope
     )?;
     changed.require_connection_data(17)?;
     assert_ne!(changed.connection, offer.connection);
-    let after = complete_offer_intent_data(&candidate, &changed)?;
+    let after = fixture.complete(&changed)?;
     assert!(require_submit_offer_data(&after, &offer).is_err());
     assert!(require_issuer_cohort_data(&after, &offer.issuer).is_err());
     require_issuer_cohort_data(&after, &changed.issuer)?;
@@ -190,7 +439,7 @@ fn issuer_cohort_changes_connection_intent_action_and_completion_but_never_reope
 fn completion_projection_binds_all_actual_intent_dimensions_and_the_full_image() -> Result<()> {
     let fixture = Fixture::new()?;
     let offer = offer_data();
-    let bytes = complete_offer_intent_data(&serde_json::to_vec(&fixture.intent)?, &offer)?;
+    let bytes = fixture.complete(&offer)?;
     let intent = Intent::decode_data(&bytes)?;
     let image = digest("complete immutable file image and inventory");
     let actual = completion_binding_data(&bytes, &image)?;
@@ -297,7 +546,7 @@ fn completion_projection_rejects_noncanonical_and_incomplete_intent_instead_of_d
 fn source_action_data_binds_each_frozen_intent_dimension_and_the_stable_slot() -> Result<()> {
     let fixture = Fixture::new()?;
     let offer = offer_data();
-    let bytes = complete_offer_intent_data(&serde_json::to_vec(&fixture.intent)?, &offer)?;
+    let bytes = fixture.complete(&offer)?;
     let baseline = source_action_data(&bytes, &offer)?;
     let original: Value = serde_json::from_slice(&bytes)?;
     let other = digest("different source action member");
@@ -357,8 +606,7 @@ fn source_action_data_keeps_the_actual_offer_original_nonces_endpoint_and_proces
 -> Result<()> {
     let fixture = Fixture::new()?;
     let offer = offer_data();
-    let candidate = serde_json::to_vec(&fixture.intent)?;
-    let bytes = complete_offer_intent_data(&candidate, &offer)?;
+    let bytes = fixture.complete(&offer)?;
     let baseline = source_action_data(&bytes, &offer)?;
     let other = digest("different retained offer member");
     for offer in [
@@ -435,7 +683,7 @@ fn source_action_data_keeps_the_actual_offer_original_nonces_endpoint_and_proces
         )?,
     ] {
         assert!(source_action_data(&bytes, &offer).is_err());
-        let joined = complete_offer_intent_data(&candidate, &offer)?;
+        let joined = fixture.complete(&offer)?;
         assert_ne!(source_action_data(&joined, &offer)?, baseline);
     }
     for malformed in [
@@ -516,12 +764,11 @@ fn hello_is_strict_canonical_bounded_data_and_offer_keeps_its_connection_binding
 #[test]
 fn candidate_intent_binds_every_saved_offer_field_without_changing_other_data() -> Result<()> {
     let fixture = Fixture::new()?;
-    let candidate = serde_json::to_vec(&fixture.intent)?;
     let offer = offer_data();
-    let complete = complete_offer_intent_data(&candidate, &offer)?;
+    let complete = fixture.complete(&offer)?;
     require_submit_offer_data(&complete, &offer)?;
     let parsed = Intent::decode_data(&complete)?;
-    let mut expected = fixture.intent;
+    let mut expected = fixture.intent.clone();
     expected.requester.process = offer.job.clone();
     expected.transport = Transport {
         controller: offer.controller.clone(),
@@ -549,7 +796,7 @@ fn candidate_intent_binds_every_saved_offer_field_without_changing_other_data() 
     }
     let mut reflected = offer.clone();
     reflected.controller_nonce = reflected.requester_nonce.clone();
-    assert!(complete_offer_intent_data(&candidate, &reflected).is_err());
+    assert!(fixture.complete(&reflected).is_err());
     assert!(require_submit_offer_data(&complete, &reflected).is_err());
     Ok(())
 }
@@ -571,6 +818,7 @@ fn object_selection(name: &str, n: u32) -> KubernetesObjectSelection {
 
 struct Fixture {
     policy: RequesterPolicy,
+    store: EpochStore,
     intent: Intent,
     objects: [Value; 7],
 }
@@ -580,13 +828,32 @@ pub(super) fn policy_fixture_data() -> Result<RequesterPolicy> {
 }
 
 impl Fixture {
+    fn complete(&self, offer: &SubmitOfferData) -> Result<Vec<u8>> {
+        complete_offer_intent_data(
+            &self.policy,
+            &self.store,
+            self.objects[3]["metadata"]["name"].as_str().unwrap(),
+            self.objects[3]["metadata"]["uid"].as_str().unwrap(),
+            self.objects[4]["metadata"]["uid"].as_str().unwrap(),
+            offer,
+        )
+    }
+
     fn new() -> Result<Self> {
         let scope = AuthorityScope {
             installation: "fixture".to_owned().try_into()?,
             environment: "canary".to_owned().try_into()?,
             app: "calendar".to_owned().try_into()?,
         };
+        let mut store = crate::security_epoch::tests::selection();
+        store.scope = scope.clone();
         let mut policy = RequesterPolicy {
+            request: RequestedBackupData {
+                epoch: 7.try_into()?,
+                artifact: digest("artifact"),
+                bucket: "fixture-private-backups".into(),
+                readers: digest("readers"),
+            },
             scope: scope.clone(),
             generation: digest("reviewed-generation"),
             eligible_from: "2026-11-22T17:00:00Z".into(),
@@ -617,8 +884,21 @@ impl Fixture {
         let pod_spec = json!({"serviceAccountName":"backup","automountServiceAccountToken":false,"restartPolicy":"Never","enableServiceLinks":false,
             "containers":[{"name":"backup","image":format!("fixture.invalid/image@{}",policy.image.as_str()),"command":["/usr/local/bin/day2-backup"],
               "securityContext":{"runAsNonRoot":true,"runAsUser":10001,"runAsGroup":10001,"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"privileged":false,"capabilities":{"drop":["ALL"]},"seccompProfile":{"type":"RuntimeDefault"}},
-              "volumeMounts":[{"name":"socket","mountPath":"/run/day2-backup","readOnly":true},{"name":"scratch","mountPath":"/tmp"}]}],
-            "volumes":[{"name":"socket","hostPath":{"path":"/run/day2-backup/calendar","type":"Directory"}},{"name":"scratch","emptyDir":{"sizeLimit":"64Mi"}}]});
+              "volumeMounts":[{"name":"scheduled-backup-peer","mountPath":"/run/day2-native-enrollment/scheduled-backup","readOnly":true},{"name":"tmp","mountPath":"/tmp"},
+                {"name":"instance","mountPath":"/srv/day2/instance.json","subPath":"instance.json","readOnly":true},
+                {"name":"native-policy","mountPath":"/etc/day2/native-enrollment.json","subPath":"native-enrollment.json","readOnly":true},
+                {"name":"backup-job-inputs","mountPath":"/etc/day2/backup-job/job-name","subPath":"job-name","readOnly":true},
+                {"name":"backup-job-inputs","mountPath":"/etc/day2/backup-job/job-uid","subPath":"job-uid","readOnly":true},
+                {"name":"backup-job-inputs","mountPath":"/etc/day2/backup-job/pod-uid","subPath":"pod-uid","readOnly":true},
+                {"name":"backup","mountPath":"/backup"}]}],
+            "volumes":[{"name":"scheduled-backup-peer","hostPath":{"path":"/run/day2-native-enrollment/scheduled-backup","type":"Directory"}},{"name":"tmp","emptyDir":{"medium":"Memory","sizeLimit":"64Mi"}},
+                {"name":"instance","configMap":{"name":"fixture-instance","defaultMode":292}},
+                {"name":"native-policy","configMap":{"name":"day2-native-enrollment-policy-r1","defaultMode":292,"items":[{"key":"native-enrollment.json","path":"native-enrollment.json"}]}},
+                {"name":"backup-job-inputs","downwardAPI":{"defaultMode":292,"items":[
+                    {"path":"job-name","fieldRef":{"apiVersion":"v1","fieldPath":"metadata.labels['batch.kubernetes.io/job-name']"}},
+                    {"path":"job-uid","fieldRef":{"apiVersion":"v1","fieldPath":"metadata.labels['batch.kubernetes.io/controller-uid']"}},
+                    {"path":"pod-uid","fieldRef":{"apiVersion":"v1","fieldPath":"metadata.uid"}}]}},
+                {"name":"backup","emptyDir":{"sizeLimit":"64Mi"}}]});
         let mut running = pod_spec.clone();
         running["nodeName"] = json!("node-one");
         let cron_spec = json!({"suspend":false,"schedule":"0 * * * *","timeZone":"Etc/UTC","concurrencyPolicy":"Forbid","startingDeadlineSeconds":60,
@@ -633,13 +913,27 @@ impl Fixture {
         account["metadata"]["annotations"]["iam.gke.io/gcp-service-account"] =
             json!("backup@fixture-project.iam.gserviceaccount.com");
         let cron = json!({"apiVersion":"batch/v1","kind":"CronJob","metadata":meta("calendar-backup",1),"spec":cron_spec});
-        let mut job = json!({"apiVersion":"batch/v1","kind":"Job","metadata":meta("calendar-backup-123",3),"spec":{"backoffLimit":0,"parallelism":1,"completions":1,"activeDeadlineSeconds":300,"template":{"metadata":{"annotations":annotations},"spec":pod_spec}},"status":{"active":1}});
+        let mut job = json!({"apiVersion":"batch/v1","kind":"Job","metadata":meta("calendar-backup-29922780",3),"spec":{"backoffLimit":0,"parallelism":1,"completions":1,"activeDeadlineSeconds":300,"template":{"metadata":{"annotations":annotations},"spec":pod_spec}},"status":{"active":1}});
         job["metadata"]["annotations"][SLOT] = json!("2026-11-22T17:00:00Z");
         job["metadata"]["ownerReferences"] = json!([{"apiVersion":"batch/v1","kind":"CronJob","name":"calendar-backup","uid":uid(1),"controller":true}]);
-        let mut pod = json!({"apiVersion":"v1","kind":"Pod","metadata":meta("calendar-backup-123-abc",4),"spec":running,"status":{"phase":"Running","containerStatuses":[{"name":"backup","containerID":format!("containerd://{}","a".repeat(64)),"imageID":format!("docker-pullable://fixture.invalid/image@{}",policy.image.as_str()),"restartCount":0,"state":{"running":{}}}]}});
-        pod["metadata"]["ownerReferences"] = json!([{"apiVersion":"batch/v1","kind":"Job","name":"calendar-backup-123","uid":uid(3),"controller":true}]);
+        let mut pod = json!({"apiVersion":"v1","kind":"Pod","metadata":meta("calendar-backup-29922780-abc",4),"spec":running,"status":{"phase":"Running","containerStatuses":[{"name":"backup","containerID":format!("containerd://{}","a".repeat(64)),"imageID":format!("docker-pullable://fixture.invalid/image@{}",policy.image.as_str()),"restartCount":0,"state":{"running":{}}}]}});
+        pod["metadata"]["ownerReferences"] = json!([{"apiVersion":"batch/v1","kind":"Job","name":"calendar-backup-29922780","uid":uid(3),"controller":true}]);
         let admission = json!({"apiVersion":"admissionregistration.k8s.io/v1","kind":"ValidatingAdmissionPolicy","metadata":{"name":"calendar-backup","uid":uid(6),"generation":1},"spec":policy.policy_spec_data()?,"status":{"observedGeneration":1,"typeChecking":{"expressionWarnings":[]}}});
         let binding = json!({"apiVersion":"admissionregistration.k8s.io/v1","kind":"ValidatingAdmissionPolicyBinding","metadata":{"name":"calendar-backup","uid":uid(7)},"spec":policy.binding_spec_data()});
+        let expected_slot_key = Digest::new(&serde_json::to_vec(&json!([
+            "day2-scheduled-backup-slot-v1",
+            "fixture",
+            "canary",
+            "calendar",
+            uid(1),
+            "2026-11-22T17:00:00Z"
+        ]))?);
+        let expected_operation = Digest::new(&serde_json::to_vec(&json!([
+            "day2-scheduled-backup-operation-v1",
+            policy.generation,
+            expected_slot_key,
+            uid(3)
+        ]))?);
         let intent = Intent {
             slot: Slot {
                 scope,
@@ -662,8 +956,8 @@ impl Fixture {
                 process: digest("actual-process-precondition"),
             },
             source: Source {
-                store: digest("store"),
-                authority: digest("authority"),
+                store: Digest::of(&store)?,
+                authority: store.authority_key()?,
                 epoch: 7.try_into()?,
                 artifact: digest("artifact"),
             },
@@ -675,7 +969,7 @@ impl Fixture {
                 controller_nonce: digest("controller-nonce"),
                 original: digest("original"),
             },
-            operation: digest("operation"),
+            operation: expected_operation,
             destination: Destination {
                 bucket: "fixture-private-backups".into(),
                 prefix: "calendar/20261122T170000Z".into(),
@@ -684,6 +978,7 @@ impl Fixture {
         };
         Ok(Self {
             policy,
+            store,
             intent,
             objects: [namespace, account, cron, job, pod, admission, binding],
         })
@@ -697,8 +992,9 @@ impl Fixture {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         validate_workload_observation_data(
             &self.policy,
+            1,
             &ReviewedSubject {
-                pod_name: "calendar-backup-123-abc".into(),
+                pod_name: "calendar-backup-29922780-abc".into(),
                 pod_uid: uid(4),
             },
             WorkloadResponses {
@@ -721,8 +1017,9 @@ impl Fixture {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         validate_workload_data(
             &self.policy,
+            1,
             &ReviewedSubject {
-                pod_name: "calendar-backup-123-abc".into(),
+                pod_name: "calendar-backup-29922780-abc".into(),
                 pod_uid: uid(4),
             },
             &serde_json::to_vec(&self.intent)?,
@@ -867,6 +1164,119 @@ fn full_approved_specs_refuse_unknown_mutators_and_never_hash_them_into_selectio
         f.policy.running_pod_spec = Digest::of(spec)?;
         assert!(f.check().is_err(), "forbidden {path}");
     }
+    Ok(())
+}
+
+#[test]
+fn actual_workload_profile_requires_only_the_fixed_downward_files_and_current_socket() -> Result<()>
+{
+    assert!(Fixture::new()?.check().is_ok());
+    for (path, value, error) in [
+        (
+            "/volumes/3/configMap/name",
+            json!("day2-native-enrollment-policy-r2"),
+            "backup_requester_policy_reference",
+        ),
+        (
+            "/volumes/3/configMap/name",
+            json!("day2-native-enrollment-policy-r01"),
+            "backup_requester_policy_reference",
+        ),
+        (
+            "/volumes/3/configMap/items/0/path",
+            json!("other"),
+            "backup_requester_policy_reference",
+        ),
+        (
+            "/containers/0/volumeMounts/3/readOnly",
+            json!(false),
+            "backup_requester_policy_mount",
+        ),
+        (
+            "/containers/0/volumeMounts/3/mountPath",
+            json!("/etc/day2/other.json"),
+            "backup_requester_policy_mount",
+        ),
+        (
+            "/volumes/4/downwardAPI/items/0/fieldRef/fieldPath",
+            json!("metadata.name"),
+            "backup_requester_job_input_projection",
+        ),
+        (
+            "/volumes/4/downwardAPI/items/1/fieldRef/fieldPath",
+            json!("metadata.uid"),
+            "backup_requester_job_input_projection",
+        ),
+        (
+            "/volumes/4/downwardAPI/items/2/path",
+            json!("other"),
+            "backup_requester_job_input_projection",
+        ),
+        (
+            "/volumes/4/downwardAPI/defaultMode",
+            json!(420),
+            "backup_requester_job_input_projection",
+        ),
+        (
+            "/containers/0/volumeMounts/4/readOnly",
+            json!(false),
+            "backup_requester_job_input_mount",
+        ),
+        (
+            "/containers/0/volumeMounts/4/subPath",
+            json!("pod-uid"),
+            "backup_requester_job_input_mount",
+        ),
+        (
+            "/containers/0/volumeMounts/4/mountPath",
+            json!("/etc/day2/backup-job/other"),
+            "backup_requester_job_input_mount",
+        ),
+        (
+            "/volumes/4",
+            json!({"name":"backup-job-inputs","projected":{"sources":[{"serviceAccountToken":{"path":"token"}}]}}),
+            "backup_requester_volume_kind",
+        ),
+        (
+            "/volumes/4",
+            json!({"name":"backup-job-inputs","emptyDir":{}}),
+            "backup_requester_job_inputs_missing",
+        ),
+        (
+            "/volumes/0/hostPath/path",
+            json!("/run/day2-backup/calendar"),
+            "backup_requester_socket_directory",
+        ),
+    ] {
+        let mut fixture = Fixture::new()?;
+        let mut template = fixture.objects[3]["spec"]["template"]["spec"].clone();
+        *template.pointer_mut(path).expect("exact fixture field") = value;
+        fixture.objects[3]["spec"]["template"]["spec"] = template.clone();
+        fixture.objects[2]["spec"]["jobTemplate"]["spec"]["template"]["spec"] = template.clone();
+        template["nodeName"] = json!("node-one");
+        fixture.objects[4]["spec"] = template;
+        // Re-select ALL changed complete specs. Only the actual independent
+        // profile may reject: stale digest or Pod derivation is not the oracle.
+        fixture.policy.cron_spec = Digest::of(&fixture.objects[2]["spec"])?;
+        fixture.policy.job_pod_spec = Digest::of(&fixture.objects[3]["spec"]["template"]["spec"])?;
+        fixture.policy.running_pod_spec = Digest::of(&fixture.objects[4]["spec"])?;
+        fixture.intent.cron_job_spec = fixture.policy.cron_spec.clone();
+        fixture.intent.admission_generation = fixture.policy.admission_generation_data()?;
+        let failure = fixture.check().unwrap_err();
+        assert_eq!(failure.to_string(), error, "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn actual_receiver_recomputes_operation_from_its_checked_slot_generation_and_job() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    assert!(fixture.check().is_ok());
+    fixture.intent.operation = digest("foreign operation with otherwise identical request");
+    assert_eq!(
+        fixture.check().unwrap_err().to_string(),
+        "backup_requester_intent_join"
+    );
     Ok(())
 }
 
@@ -1604,6 +2014,43 @@ fn source_free_pre_observation_reuses_all_actual_workload_checks_and_the_winning
 #[test]
 fn actual_pre_observation_and_full_intent_share_one_fixed_workload_collector() -> Result<()> {
     use quote::ToTokens;
+    fn body_tokens(mut block: syn::Block) -> String {
+        fn trailing_arguments(expression: &mut syn::Expr) {
+            match expression {
+                syn::Expr::Call(call) => {
+                    trailing_arguments(&mut call.func);
+                    for arg in &mut call.args {
+                        trailing_arguments(arg);
+                    }
+                    call.args.pop_punct();
+                }
+                syn::Expr::MethodCall(call) => {
+                    trailing_arguments(&mut call.receiver);
+                    for arg in &mut call.args {
+                        trailing_arguments(arg);
+                    }
+                    call.args.pop_punct();
+                }
+                syn::Expr::Try(expr) => trailing_arguments(&mut expr.expr),
+                syn::Expr::Reference(expr) => trailing_arguments(&mut expr.expr),
+                syn::Expr::Paren(expr) => trailing_arguments(&mut expr.expr),
+                syn::Expr::Group(expr) => trailing_arguments(&mut expr.expr),
+                _ => {}
+            }
+        }
+        for statement in &mut block.stmts {
+            match statement {
+                syn::Stmt::Local(local) => {
+                    if let Some(init) = &mut local.init {
+                        trailing_arguments(&mut init.expr);
+                    }
+                }
+                syn::Stmt::Expr(expr, _) => trailing_arguments(expr),
+                _ => {}
+            }
+        }
+        block.to_token_stream().to_string()
+    }
     fn bodies(source: &str) -> Vec<(String, String)> {
         syn::parse_file(source)
             .unwrap()
@@ -1616,10 +2063,7 @@ fn actual_pre_observation_and_full_intent_share_one_fixed_workload_collector() -
                         "validate_workload_data" | "validate_workload_observation_data"
                     ) =>
                 {
-                    Some((
-                        f.sig.ident.to_string(),
-                        f.block.to_token_stream().to_string(),
-                    ))
+                    Some((f.sig.ident.to_string(), body_tokens(*f.block)))
                 }
                 _ => None,
             })
@@ -1628,30 +2072,53 @@ fn actual_pre_observation_and_full_intent_share_one_fixed_workload_collector() -
     let full: syn::Block = syn::parse_quote!({
         selected.validate_data()?;
         let intent = Intent::decode_data(intent_bytes)?;
-        let data = collect_workload_observation_data(selected, runtime_subject, responses)?;
+        let data = collect_workload_observation_data(
+            selected,
+            policy_revision,
+            runtime_subject,
+            responses,
+        )?;
         require_workload_intent(selected, &intent, &data)?;
         Ok(data)
     });
     let pre: syn::Block = syn::parse_quote!({
         selected.validate_data()?;
-        collect_workload_observation_data(selected, runtime_subject, responses)
+        collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)
     });
     let expected = vec![
-        (
-            "validate_workload_data".to_owned(),
-            full.to_token_stream().to_string(),
-        ),
+        ("validate_workload_data".to_owned(), body_tokens(full)),
         (
             "validate_workload_observation_data".to_owned(),
-            pre.to_token_stream().to_string(),
+            body_tokens(pre),
         ),
     ];
     let source = include_str!("../requester.rs");
     assert_eq!(bodies(source), expected);
+    let punctuated: syn::Block = syn::parse_quote!({
+        selected.validate_data()?;
+        let intent = Intent::decode_data(intent_bytes)?;
+        let data = collect_workload_observation_data(
+            selected,
+            policy_revision,
+            runtime_subject,
+            responses,
+        )?;
+        require_workload_intent(selected, &intent, &data)?;
+        Ok(data)
+    });
+    assert_eq!(
+        body_tokens(punctuated),
+        expected[0].1,
+        "only optional trailing call punctuation is insignificant"
+    );
     for (from, to) in [
         (
-            "collect_workload_observation_data(selected, runtime_subject, responses)",
-            "different_collector(selected, runtime_subject, responses)",
+            "collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)",
+            "different_collector(selected, policy_revision, runtime_subject, responses)",
+        ),
+        (
+            "collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)",
+            "collect_workload_observation_data(selected, foreign_revision, runtime_subject, responses)",
         ),
         ("require_workload_intent(selected, &intent, &data)?;", ""),
     ] {

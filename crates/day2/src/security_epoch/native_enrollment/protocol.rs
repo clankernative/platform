@@ -1485,6 +1485,45 @@ mod backup_pre_observation_tests {
         }
     }
 
+    #[test]
+    fn complete_policy_and_request_data_at_new_field_bounds_keep_existing_caps() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let mut policy = fixture.identity.policy.clone();
+        policy.revision = u64::MAX;
+        let selected = policy
+            .scheduled_backup
+            .as_mut()
+            .expect("selected fixture purpose");
+        selected.request.epoch = u64::MAX.try_into()?;
+        selected.request.bucket = "b".repeat(63);
+        policy.validate()?;
+        let raw = serde_json::to_vec(&policy)?;
+        let intent = requester::complete_offer_intent_data(
+            policy.scheduled_backup.as_ref().unwrap(),
+            &policy.store,
+            &fixture.workload.job_name,
+            &fixture.workload.job_uid,
+            &fixture.workload.pod_uid,
+            &fixture.offer,
+        )?;
+        let submit = requester::encode_submit_data(&intent)?;
+        assert!(
+            raw.len() as u64 <= crate::security_epoch::native_enrollment::policy::MAX_POLICY_BYTES
+        );
+        assert!(intent.len() <= crate::security_epoch::scheduled_backup::MAX_PAYLOAD);
+        assert!(submit.len() <= requester::MAX_SUBMIT_BYTES);
+        assert_eq!(requester::decode_submit_data(&submit)?, intent);
+        // Sizes only. This comparison DATA test does not verify the old fixture
+        // certificate against changed policy or qualify any native owner.
+        println!(
+            "bounded comparison bytes: policy={} intent={} submit={}",
+            raw.len(),
+            intent.len(),
+            submit.len()
+        );
+        Ok(())
+    }
+
     // Synthetic comparison DATA only: no native stage, issuer, Job, CREATE,
     // Source, original or upload owner is constructed by these codec fixtures.
     struct Fixture {
@@ -1513,7 +1552,9 @@ mod backup_pre_observation_tests {
             ] {
                 role.namespace.uid = "00000000-0000-0000-0000-000000000002".into();
             }
-            let (mut selected, mut intent, mut workload) = requester::comparison_fixture_data()?;
+            let (mut selected, _intent, mut workload) = requester::comparison_fixture_data()?;
+            let artifact = Digest::new(b"actual-source-artifact-fixture");
+            selected.request.artifact = artifact.clone();
             selected.scope = policy.bootstrap.scope.clone();
             selected.cluster = Digest::of(&policy.bootstrap.cluster)?;
             selected.node_name = policy.runtime.node_name.clone();
@@ -1567,19 +1608,13 @@ mod backup_pre_observation_tests {
                 ),
                 Digest::new(b"preobserve-fixture-original"),
             )?;
-            intent["slot"]["scope"] = serde_json::to_value(&selected.scope)?;
-            intent["requester"]["cluster"] = serde_json::to_value(&selected.cluster)?;
-            intent["requester"]["node"] = serde_json::to_value(&selected.node)?;
-            intent["requester"]["namespace_uid"] = json!(selected.namespace.uid);
-            intent["requester"]["image"] = serde_json::to_value(&selected.image)?;
             workload.admission_generation = selected.admission_generation_data()?;
-            intent["admission_generation"] = serde_json::to_value(&workload.admission_generation)?;
-            intent["destination"]["prefix"] =
-                json!(format!("{}/20261122T170000Z", selected.scope.app.as_str()));
-            let artifact = Digest::new(b"actual-source-artifact-fixture");
-            intent["source"] = json!({"store":Digest::of(&policy.store)?, "authority":policy.store.authority_key()?, "epoch":7, "artifact":artifact});
             let intent = requester::complete_offer_intent_data(
-                &requester::fixture_intent_bytes(intent)?,
+                &selected,
+                &policy.store,
+                &workload.job_name,
+                &workload.job_uid,
+                &workload.pod_uid,
                 &offer,
             )?;
             let runtime = RuntimeBinding {

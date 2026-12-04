@@ -11,6 +11,7 @@ variables {
     })
   }))
   native_enrollment_json = jsonencode({
+    revision  = 1,
     bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
     store     = jsondecode(file("tests/oauth-instance.json")).control.security_epochs.app_epoch
     runtime   = { architecture = "amd64", node_name = "native-node", node_uid = "native-node-uid" }
@@ -89,6 +90,7 @@ run "native_shell_refuses_foreign_epoch_store" {
   command = plan
   variables {
     native_enrollment_json = jsonencode({
+      revision  = 1,
       bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
       store     = { scope = { installation = "other", environment = "production", app = "workspace" } }
       runtime   = { architecture = "amd64", node_name = "native-node", node_uid = "native-node-uid" }
@@ -143,6 +145,7 @@ run "native_shell_refuses_noncanonical_runtime_architecture" {
   command = plan
   variables {
     native_enrollment_json = jsonencode({
+      revision  = 1,
       bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
       store     = jsondecode(file("tests/oauth-instance.json")).control.security_epochs.app_epoch
       runtime   = { architecture = "x86_64", node_name = "native-node", node_uid = "native-node-uid" }
@@ -155,6 +158,7 @@ run "native_shell_refuses_other_runtime_architecture" {
   command = plan
   variables {
     native_enrollment_json = jsonencode({
+      revision  = 1,
       bootstrap = jsondecode(file("tests/native-bootstrap.fixture.json"))
       store     = jsondecode(file("tests/oauth-instance.json")).control.security_epochs.app_epoch
       runtime   = { architecture = "arm64", node_name = "native-node", node_uid = "native-node-uid" }

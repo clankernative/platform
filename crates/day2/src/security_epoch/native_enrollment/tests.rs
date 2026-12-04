@@ -943,6 +943,7 @@ pub(super) fn policy(root: &KeyOwner) -> EnrollmentPolicy {
     let store = crate::security_epoch::tests::selection();
     let bootstrap = crate::security_epoch::control_slot_tests::policy(&store);
     EnrollmentPolicy {
+        revision: 1,
         scheduled_backup: None,
         bootstrap,
         store,
@@ -6015,7 +6016,7 @@ fn scheduled_observation_signature_binds_actual_comparison_inputs_and_expiry() -
     ] {
         role.namespace.uid = "00000000-0000-0000-0000-000000000002".into();
     }
-    let (mut selected, mut intent, mut workload) = requester::comparison_fixture_data()?;
+    let (mut selected, _intent, mut workload) = requester::comparison_fixture_data()?;
     selected.scope = policy.bootstrap.scope.clone();
     selected.cluster = Digest::of(&policy.bootstrap.cluster)?;
     selected.node_name = policy.runtime.node_name.clone();
@@ -6032,23 +6033,7 @@ fn scheduled_observation_signature_binds_actual_comparison_inputs_and_expiry() -
     let mut job = process(selected.executable.clone());
     job.process += 1;
     job.start_ticks += 1;
-    intent["slot"]["scope"] = serde_json::to_value(&selected.scope)?;
-    intent["requester"]["cluster"] = serde_json::to_value(&selected.cluster)?;
-    intent["requester"]["node"] = serde_json::to_value(&selected.node)?;
-    intent["requester"]["namespace_uid"] = serde_json::to_value(&selected.namespace.uid)?;
-    intent["requester"]["image"] = serde_json::to_value(&selected.image)?;
-    intent["requester"]["process"] =
-        serde_json::to_value(Digest::of(&("day2-scheduled-backup-process-v1", &job))?)?;
-    intent["transport"]["controller"] = serde_json::to_value(Digest::of(&(
-        "day2-scheduled-backup-controller-v1",
-        &controller_key,
-        &controller,
-    ))?)?;
     workload.admission_generation = selected.admission_generation_data()?;
-    intent["admission_generation"] = serde_json::to_value(&workload.admission_generation)?;
-    intent["destination"]["prefix"] =
-        serde_json::json!(format!("{}/20261122T170000Z", selected.scope.app.as_str()));
-    let bytes = requester::fixture_intent_bytes(intent)?;
     let data = IssuerData {
         policy: policy.digest()?,
         root_version: policy.root.version.clone(),
@@ -6061,6 +6046,29 @@ fn scheduled_observation_signature_binds_actual_comparison_inputs_and_expiry() -
         signature: root.sign("issuer-birth", &data)?,
         data,
     };
+    let offer = requester::SubmitOfferData::new_data(
+        Digest::of(&(
+            "day2-scheduled-backup-controller-v1",
+            &controller_key,
+            &controller,
+        ))?,
+        certificate.digest()?,
+        Digest::of(&("day2-scheduled-backup-process-v1", &job))?,
+        57,
+        (
+            Digest::new(b"synthetic-hello"),
+            Digest::new(b"synthetic-offer"),
+        ),
+        Digest::new(b"synthetic-controller-original"),
+    )?;
+    let bytes = requester::complete_offer_intent_data(
+        &selected,
+        &policy.store,
+        &workload.job_name,
+        &workload.job_uid,
+        &workload.pod_uid,
+        &offer,
+    )?;
     let request = Digest::new(b"actual-request");
     let challenge = Digest::new(b"actual-challenge");
     let data = BackupObservationData {

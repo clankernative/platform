@@ -24,7 +24,32 @@ use rustix::{
     fs::OFlags,
     net::{self, AddressFamily, SendFlags, SocketFlags, SocketType},
 };
-use std::{fs::File, io::IoSliceMut, marker::PhantomData, os::fd::AsFd, rc::Rc, thread::ThreadId};
+use std::{
+    fs::File,
+    io::{IoSliceMut, Read},
+    marker::PhantomData,
+    os::{fd::AsFd, unix::fs::MetadataExt},
+    rc::Rc,
+    thread::ThreadId,
+};
+
+const JOB_INPUT_PATHS: [&str; 3] = [
+    "/etc/day2/backup-job/job-name",
+    "/etc/day2/backup-job/job-uid",
+    "/etc/day2/backup-job/pod-uid",
+];
+const MAX_JOB_INPUT_BYTES: u64 = 63;
+
+// Observed file comparison DATA only. Actual Files stay in the SAME client.
+#[derive(PartialEq, Eq)]
+struct JobInputStamp {
+    device: u64,
+    inode: u64,
+    mount: u64,
+    length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Progress {
@@ -60,8 +85,14 @@ pub(super) struct UnadmittedScheduledBackupClient {
     offer_packet: Option<net::ReceivedPidfdPacket>,
     offer_root_data: Option<PidfsComparisonData>,
     offer: Option<backup_handoff::SignedControllerOfferData>,
-    // Closed future receive custody only. No DATA-taking initializer supplies
-    // the missing genuine frozen Intent/Submit or capture context.
+    submit_attempted: bool,
+    submit_checked: bool,
+    submit_wire: Option<Vec<u8>>,
+    job_inputs: [Option<File>; 3],
+    job_input_stamps: [Option<JobInputStamp>; 3],
+    job_input_bytes: [Vec<u8>; 3],
+    // Intent/Submit freeze belongs to THIS one-shot preparation. The later
+    // capture/Ready context remains unavailable, with no DATA-taking initializer.
     courier_intent: Option<Vec<u8>>,
     courier_request_wire: Option<Vec<u8>>,
     courier_socket: Option<File>,
@@ -110,6 +141,12 @@ impl UnadmittedScheduledBackupClient {
             offer_packet: None,
             offer_root_data: None,
             offer: None,
+            submit_attempted: false,
+            submit_checked: false,
+            submit_wire: None,
+            job_inputs: [None, None, None],
+            job_input_stamps: [None, None, None],
+            job_input_bytes: [Vec::new(), Vec::new(), Vec::new()],
             courier_intent: None,
             courier_request_wire: None,
             courier_socket: None,
@@ -209,11 +246,13 @@ impl UnadmittedScheduledBackupClient {
         )
     }
 
-    /// Closed continuation on THIS Job resource root. The missing genuine
-    /// frozen Submit/capture supplier refuses before any Ready wait, parsing
-    /// or handoff. A received header/Offer cannot construct that prerequisite.
+    /// Closed continuation on THIS Job resource root. Fixed Submit-send and
+    /// later capture prerequisites refuse before any Ready wait or handoff.
+    /// A received header cannot supply the independently frozen request.
     pub(super) fn receive_ready_and_handoff_closed(&mut self) -> Result<std::convert::Infallible> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.prepare_submit_data()?;
+            require_submit_send_closed()?;
             require_frozen_courier_submit_closed()?;
             self.require_courier_context()?;
             self.receive_courier_ready_once()?;
@@ -234,6 +273,8 @@ impl UnadmittedScheduledBackupClient {
         let own_root =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_self_root()));
         let native_self = self.post_reviewed_self();
+        let job_inputs =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_job_inputs()));
         let courier_socket =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_courier_socket()));
         let courier_message =
@@ -255,6 +296,7 @@ impl UnadmittedScheduledBackupClient {
             capture_packets,
             own_root,
             native_self,
+            job_inputs,
             courier_socket,
             courier_message,
             courier_connector,
@@ -269,7 +311,199 @@ impl UnadmittedScheduledBackupClient {
         anyhow::bail!("backup_courier_forwarding_unavailable")
     }
 
+    fn prepare_submit_data(&mut self) -> Result<()> {
+        let requested =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.prepare_submit_once()));
+        let socket = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_socket()));
+        let message =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_offer_packet()));
+        let connection = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_connection_root()
+        }));
+        let self_root =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_self_root()));
+        let inputs =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_job_inputs()));
+        let native_self = self.post_reviewed_self();
+        let original = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.original.remaining().map(|_| ())
+        }));
+        let results = [
+            requested,
+            socket,
+            message,
+            connection,
+            self_root,
+            inputs,
+            native_self,
+            original,
+        ];
+        if results.iter().any(|r| !matches!(r, Ok(Ok(())))) {
+            self.refuse();
+        }
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts(results)
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        self.submit_checked = true;
+        Ok(())
+    }
+
+    fn prepare_submit_once(&mut self) -> Result<()> {
+        ensure!(
+            !std::mem::replace(&mut self.submit_attempted, true)
+                && !self.submit_checked
+                && self.submit_wire.is_none()
+                && self.courier_intent.is_none(),
+            "backup_client_submit_preparation_spent"
+        );
+        self.check_window()?;
+        ensure!(
+            self.progress == Progress::OfferReceived,
+            "backup_client_submit_before_offer"
+        );
+        self.check_offer_packet()?;
+        self.check_connection_root()?;
+        self.check_self_root()?;
+        let policy = self
+            .policy
+            .as_ref()
+            .context("backup_client_policy_missing")?;
+        let offer = self.offer.as_ref().context("backup_client_offer_missing")?;
+        offer.verify_key_lineage_data(
+            policy,
+            self.requester_nonce
+                .as_ref()
+                .context("backup_client_requester_nonce_missing")?,
+        )?;
+        self.capture_job_inputs()?;
+        let policy = self.policy.as_ref().expect("same admitted policy");
+        let selected = policy
+            .scheduled_backup
+            .as_ref()
+            .context("backup_client_policy_disabled")?;
+        let offer = self.offer.as_ref().expect("same verified Offer");
+        self.courier_intent = Some(requester::complete_offer_intent_data(
+            selected,
+            &policy.store,
+            std::str::from_utf8(&self.job_input_bytes[0])
+                .map_err(|_| anyhow::anyhow!("backup_job_input_encoding"))?,
+            std::str::from_utf8(&self.job_input_bytes[1])
+                .map_err(|_| anyhow::anyhow!("backup_job_input_encoding"))?,
+            std::str::from_utf8(&self.job_input_bytes[2])
+                .map_err(|_| anyhow::anyhow!("backup_job_input_encoding"))?,
+            &offer.data.offer,
+        )?);
+        self.submit_wire = Some(requester::encode_submit_data(
+            self.courier_intent.as_ref().expect("same retained Intent"),
+        )?);
+        self.require_frozen_submit_data()
+    }
+
+    fn require_frozen_submit_data(&mut self) -> Result<()> {
+        self.check_window()?;
+        let intent = self
+            .courier_intent
+            .as_ref()
+            .context("backup_client_submit_intent_missing")?;
+        let wire = self
+            .submit_wire
+            .as_ref()
+            .context("backup_client_submit_wire_missing")?;
+        ensure!(
+            requester::decode_submit_data(wire)? == *intent,
+            "backup_client_frozen_submit_changed"
+        );
+        let policy = self
+            .policy
+            .as_ref()
+            .context("backup_client_policy_missing")?;
+        let offer = self.offer.as_ref().context("backup_client_offer_missing")?;
+        offer.verify_key_lineage_data(
+            policy,
+            self.requester_nonce
+                .as_ref()
+                .context("backup_client_requester_nonce_missing")?,
+        )?;
+        requester::require_submit_offer_data(intent, &offer.data.offer)?;
+        requester::require_issuer_cohort_data(intent, &offer.data.certificate.digest()?)
+    }
+
+    fn capture_job_inputs(&mut self) -> Result<()> {
+        ensure!(
+            self.job_inputs.iter().all(Option::is_none)
+                && self.job_input_stamps.iter().all(Option::is_none)
+                && self.job_input_bytes.iter().all(Vec::is_empty),
+            "backup_job_input_occupied"
+        );
+        for (index, path) in JOB_INPUT_PATHS.iter().enumerate() {
+            self.original.remaining()?;
+            self.job_inputs[index] = Some(File::from(rustix::fs::openat2(
+                rustix::fs::CWD,
+                *path,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                rustix::fs::Mode::empty(),
+                rustix::fs::ResolveFlags::NO_SYMLINKS | rustix::fs::ResolveFlags::NO_MAGICLINKS,
+            )?));
+            let file = self.job_inputs[index]
+                .as_ref()
+                .expect("installed actual projected file");
+            self.job_input_stamps[index] = Some(job_input_stamp_data(file, &mut self.original)?);
+            file.take(MAX_JOB_INPUT_BYTES + 1)
+                .read_to_end(&mut self.job_input_bytes[index])?;
+            ensure!(
+                self.job_input_bytes[index].len() as u64
+                    == self.job_input_stamps[index]
+                        .as_ref()
+                        .expect("same stamp")
+                        .length,
+                "backup_job_input_length_changed"
+            );
+            self.post_job_input(index)?;
+        }
+        Ok(())
+    }
+
+    fn post_job_input(&mut self, index: usize) -> Result<()> {
+        if let Some(file) = &self.job_inputs[index] {
+            let actual = job_input_stamp_data(file, &mut self.original)?;
+            ensure!(
+                self.job_input_stamps[index].as_ref() == Some(&actual),
+                "backup_job_input_changed"
+            );
+            let named = rustix::fs::statx(
+                rustix::fs::CWD,
+                JOB_INPUT_PATHS[index],
+                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+                rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::MNT_ID,
+            )?;
+            ensure!(
+                named.stx_mask
+                    & (rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::MNT_ID).bits()
+                    == (rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::MNT_ID).bits()
+                    && named.stx_ino == actual.inode
+                    && named.stx_mnt_id == actual.mount,
+                "backup_job_input_name_changed"
+            );
+        } else {
+            ensure!(
+                self.job_input_stamps[index].is_none() && self.job_input_bytes[index].is_empty(),
+                "backup_job_input_missing"
+            );
+        }
+        self.original.remaining().map(|_| ())
+    }
+
+    fn post_job_inputs(&mut self) -> Result<()> {
+        let name =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_job_input(0)));
+        let job = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_job_input(1)));
+        let pod = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_job_input(2)));
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([name, job, pod])
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
     fn require_courier_context(&mut self) -> Result<()> {
+        ensure!(self.submit_checked, "backup_client_submit_not_settled");
+        self.require_frozen_submit_data()?;
         self.check_window()?;
         self.check_offer_packet()?;
         self.check_connection_root()?;
@@ -963,6 +1197,53 @@ impl UnadmittedScheduledBackupClient {
     }
 }
 
+fn job_input_stamp_data(file: &File, original: &mut NativeAcquisition) -> Result<JobInputStamp> {
+    original.remaining()?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file()
+            && meta.uid() == 0
+            && meta.gid() == 0
+            && meta.mode() & 0o7777 == 0o444
+            && meta.len() > 0
+            && meta.len() <= MAX_JOB_INPUT_BYTES,
+        "backup_job_input_profile"
+    );
+    ensure!(
+        rustix::fs::fstatvfs(file)?
+            .f_flag
+            .contains(rustix::fs::StatVfsMountFlags::RDONLY),
+        "backup_job_input_writable_mount"
+    );
+    let mounted = rustix::fs::statx(
+        file,
+        "",
+        rustix::fs::AtFlags::EMPTY_PATH,
+        rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::MNT_ID,
+    )?;
+    let mask = rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::MNT_ID;
+    ensure!(
+        mounted.stx_mask & mask.bits() == mask.bits()
+            && mounted.stx_ino == meta.ino()
+            && mounted.stx_ino != 0
+            && mounted.stx_mnt_id != 0,
+        "backup_job_input_mount"
+    );
+    original.remaining()?;
+    Ok(JobInputStamp {
+        device: meta.dev(),
+        inode: meta.ino(),
+        mount: mounted.stx_mnt_id,
+        length: meta.len(),
+        modified: (meta.mtime(), meta.mtime_nsec()),
+        changed: (meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
+fn require_submit_send_closed() -> Result<()> {
+    anyhow::bail!("backup_client_submit_send_unavailable")
+}
+
 fn require_frozen_courier_submit_closed() -> Result<()> {
     anyhow::bail!("backup_courier_frozen_submit_unavailable")
 }
@@ -1198,6 +1479,7 @@ mod courier_ready_mechanical_tests {
     #[test]
     fn missing_submit_and_native_clock_prerequisites_never_become_positive() {
         for _ in 0..32 {
+            assert!(require_submit_send_closed().is_err());
             assert!(require_frozen_courier_submit_closed().is_err());
             assert!(require_courier_clock_qualification_closed().is_err());
         }

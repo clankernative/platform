@@ -1,4 +1,5 @@
 {
+  "revision": 1,
   "bootstrap": {
     "scope": {
       "installation": "fixture",

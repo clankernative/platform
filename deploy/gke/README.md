@@ -283,13 +283,44 @@ path rather than an ordinary migration stamp. Ordinary mode retains the existing
 maintenance activation guard. `release_managed` cannot select this native mode.
 
 Both workloads use hostPID on the selected protected native node, UID/GID10001,
-RuntimeDefault, a read-only root filesystem and dropALL. The public policy is a
-content-addressed immutable ConfigMap mounted through a regular read-only
-subPath at `/etc/day2/native-enrollment.json`. The existing fixed
+RuntimeDefault, a read-only root filesystem and dropALL. The public policy is
+mounted through a regular read-only ConfigMap subPath at
+`/etc/day2/native-enrollment.json`. The App and its scheduled Job share the
+immutable `day2-native-enrollment-policy-r<revision>` object. The Shell retains
+its separate existing content-addressed immutable policy object. The existing fixed
 `/run/day2-native-enrollment` directory is mounted read-only; it is never created
 or repaired by these workloads. No containerd, device, KMS or ptrace grant is
 added. These initial-namespace processes and the dedicated node remain accepted
 TCB; this is not hostile-code containment.
+
+Every serialized `EnrollmentPolicy` requires an independent `revision` integer
+from1 through18446744073709551615. It is included in the full policy hash;
+`scheduled_backup.generation` remains its separate reviewed Digest. For the
+App/Job object, reviewed writers strictly increase revision for changed policy,
+create the new immutable object and update template references in the same
+reviewed apply, then retire the old object. Creation precedes replacement through
+the ConfigMap lifecycle. Source/mock tests do not qualify a live rotation or
+authorize an apply. Existing stronger full-policy equality, retained file and
+native-owner checks remain; a higher revision supplies no replacement owner or
+restart-persistent floor. Other role resources keep their existing ownership.
+
+The optional scheduled selection requires `request` containing the requested
+source `epoch` and `artifact`, the adopted per-app private `bucket`, and `readers`
+commitment in that same file. Epoch/artifact are expected preconditions checked
+against Controller's current snapshot. The destination prefix is derived from
+the selected app and exact scheduled UTC slot. No CLI/instance argument selects
+a native request destination or source authority.
+
+The suspended native Job gets that same read-only policy and exactly three
+read-only downward files: Job name, controller-UID label and Pod UID. A strict
+selected CronJob-name/minute suffix supplies earlier slot comparison DATA only.
+The issuer independently compares the authenticated actual Job annotation,
+UID/owner chain, complete Pod/template specs and exact revision-named policy
+mount. Manual-from-CronJob and canonical-looking spoofed names never supply
+protected persisted CREATE. That supplier still refuses. The Job retains its
+same original and freezes complete canonical Intent/Submit only after actual
+Offer lineage and local resource checks; Submit send, capture/clock completion,
+Ready forwarding, CREATE and ACK acceptance remain closed.
 
 App mounts the SAME existing PVC at `/state` as well as the installation's state
 path. It receives only its own explicit Kubernetes API token/CA and a subject

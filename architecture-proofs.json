@@ -11490,6 +11490,7 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
+        "fn capture_job_inputs (& mut self) -> Result < () >",
         "fn capture_reviewed_self (& mut self) -> Result < () >",
         "fn check_connection_root (& mut self) -> Result < () >",
         "fn check_offer_packet (& mut self) -> Result < () >",
@@ -11506,13 +11507,18 @@
         "fn post_courier_originals (& mut self) -> Result < () >",
         "fn post_courier_ready_job (& mut self) -> Result < () >",
         "fn post_courier_socket (& mut self) -> Result < () >",
+        "fn post_job_input (& mut self , index : usize) -> Result < () >",
+        "fn post_job_inputs (& mut self) -> Result < () >",
         "fn post_reviewed_self (& mut self) -> std :: thread :: Result < Result < () > >",
+        "fn prepare_submit_data (& mut self) -> Result < () >",
+        "fn prepare_submit_once (& mut self) -> Result < () >",
         "fn receive_courier_ready_once (& mut self) -> Result < () >",
         "pub (super) fn receive_offer_data (& mut self) -> Result < () >",
         "fn receive_offer_once (& mut self) -> Result < () >",
         "pub (super) fn receive_ready_and_handoff_closed (& mut self) -> Result < std :: convert :: Infallible >",
         "fn refuse (& mut self)",
-        "fn require_courier_context (& mut self) -> Result < () >"
+        "fn require_courier_context (& mut self) -> Result < () >",
+        "fn require_frozen_submit_data (& mut self) -> Result < () >"
       ],
       "factories": [
         {
@@ -11521,6 +11527,10 @@
         }
       ],
       "material_uses": [
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn capture_job_inputs (& mut self) -> Result < () >"
+        },
         {
           "owner": "UnadmittedScheduledBackupClient",
           "signature": "fn capture_reviewed_self (& mut self) -> Result < () >"
@@ -11583,7 +11593,23 @@
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_job_input (& mut self , index : usize) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_job_inputs (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
           "signature": "fn post_reviewed_self (& mut self) -> std :: thread :: Result < Result < () > >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn prepare_submit_data (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn prepare_submit_once (& mut self) -> Result < () >"
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
@@ -11600,6 +11626,10 @@
         {
           "owner": "UnadmittedScheduledBackupClient",
           "signature": "fn require_courier_context (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn require_frozen_submit_data (& mut self) -> Result < () >"
         },
         {
           "owner": "UnadmittedScheduledBackupClient",

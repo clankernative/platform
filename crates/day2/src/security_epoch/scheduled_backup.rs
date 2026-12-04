@@ -148,20 +148,24 @@ struct Destination {
 }
 
 impl Destination {
-    fn validate_data(&self, slot: &Slot) -> Result<()> {
+    fn validate_bucket_data(bucket: &str) -> Result<()> {
         // A deliberately narrow configured bucket profile, not an endpoint or
         // permission selected by the incoming requester. Actual policy equality
         // and create-only uploader identity are separate accepting obligations.
         ensure!(
-            (3..=63).contains(&self.bucket.len())
-                && self
-                    .bucket
+            (3..=63).contains(&bucket.len())
+                && bucket
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                && self.bucket.as_bytes()[0].is_ascii_alphanumeric()
-                && self.bucket.as_bytes()[self.bucket.len() - 1].is_ascii_alphanumeric(),
+                && bucket.as_bytes()[0].is_ascii_alphanumeric()
+                && bucket.as_bytes()[bucket.len() - 1].is_ascii_alphanumeric(),
             "backup_request_bucket"
         );
+        Ok(())
+    }
+
+    fn validate_data(&self, slot: &Slot) -> Result<()> {
+        Self::validate_bucket_data(&self.bucket)?;
         ensure!(self.prefix.len() <= 128, "backup_request_prefix_bound");
         let stamp = self
             .prefix
