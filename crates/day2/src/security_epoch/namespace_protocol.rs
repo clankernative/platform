@@ -585,13 +585,17 @@ mod backup_exclusion_fdinfo_tests {
         let flags =
             u64::from((rustix::fs::fcntl_getfl(actual)? | rustix::fs::OFlags::CLOEXEC).bits());
         let bytes = std::fs::read(format!("/proc/self/fdinfo/{}", actual.as_raw_fd()))?;
-        check(&bytes, locker, (
-            stat.stx_dev_major,
-            stat.stx_dev_minor,
-            stat.stx_ino,
-            stat.stx_mnt_id,
-            flags,
-        ))
+        check(
+            &bytes,
+            locker,
+            (
+                stat.stx_dev_major,
+                stat.stx_dev_minor,
+                stat.stx_ino,
+                stat.stx_mnt_id,
+                flags,
+            ),
+        )
     }
 
     #[cfg(target_os = "linux")]
@@ -642,13 +646,23 @@ mod backup_exclusion_fdinfo_tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("exclusion");
         let original = std::fs::OpenOptions::new()
-            .read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
         let duplicate = original.try_clone()?;
-        let contender = std::fs::OpenOptions::new().read(true).write(true).open(&path)?;
+        let contender = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)?;
         original.try_lock()?;
         drop(original);
         observe_mechanical_fd(&duplicate, std::process::id())?;
-        assert!(contender.try_lock().is_err(), "held duplicate still excludes a new OFD");
+        assert!(
+            contender.try_lock().is_err(),
+            "held duplicate still excludes a new OFD"
+        );
         assert!(observe_mechanical_fd(&contender, std::process::id()).is_err());
         drop(duplicate);
         contender.try_lock()?;
@@ -659,20 +673,28 @@ mod backup_exclusion_fdinfo_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn real_replaced_name_and_wrong_locker_cannot_describe_the_held_exclusion()
-    -> anyhow::Result<()> {
+    fn real_replaced_name_and_wrong_locker_cannot_describe_the_held_exclusion() -> anyhow::Result<()>
+    {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("exclusion");
         let held = std::fs::OpenOptions::new()
-            .read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
         held.try_lock()?;
         observe_mechanical_fd(&held, std::process::id())?;
         let wrong_locker = std::process::id().checked_add(1).unwrap();
         assert!(observe_mechanical_fd(&held, wrong_locker).is_err());
         std::fs::rename(&path, directory.path().join("old-exclusion"))?;
         let replacement = std::fs::OpenOptions::new()
-            .read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
         let old = held.metadata()?;
         let named = std::fs::metadata(&path)?;
         assert_ne!((old.dev(), old.ino()), (named.dev(), named.ino()));

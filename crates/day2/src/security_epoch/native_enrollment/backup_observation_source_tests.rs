@@ -10160,7 +10160,8 @@ fn fixed_issuer_prefix_contract(service: &str, root: &str) -> bool {
                 self.native.capture_courier_self_root(
                     self.original.as_mut().expect("same request original"),
                 )?;
-                self.serve_courier_closed(state, costs).map(|never| match never {})
+                self.serve_courier_closed(state, costs)
+                    .map(|never| match never {})
             }
         }
     });
@@ -11021,8 +11022,13 @@ fn issuer_courier_closed_contract(root: &str, source: &str) -> bool {
     });
     let output: syn::ReturnType = syn::parse_quote!(-> Result<std::convert::Infallible>);
     let delegate: syn::Block = syn::parse_quote!({
-        self.courier
-            .serve_closed(self.issuer, state, &mut self.native, &mut self.original, costs)
+        self.courier.serve_closed(
+            self.issuer,
+            state,
+            &mut self.native,
+            &mut self.original,
+            costs,
+        )
     });
     let actual_delegate = outer_selected_method(
         root,
@@ -11043,10 +11049,10 @@ fn closed_copy_prerequisite_contract(root: &str, source: &str) -> bool {
     let gate: syn::ItemFn = syn::parse_str(&issuer_source_function(
         source,
         "require_copy_prerequisites_closed",
-    )).unwrap();
-    let expected_gate: syn::Block = syn::parse_quote!({
-        anyhow::bail!("native_backup_issuer_ready_unavailable")
-    });
+    ))
+    .unwrap();
+    let expected_gate: syn::Block =
+        syn::parse_quote!({ anyhow::bail!("native_backup_issuer_ready_unavailable") });
     let producer = outer_selected_method(source, "CourierAttempt", "prepare_received_page_fixed");
     let first: syn::Stmt = syn::parse_quote! { require_copy_prerequisites_closed()?; };
     let selected = selected_method(root, "IssuerRequestRoot < 'issuer >", "serve_selected");
@@ -11056,14 +11062,25 @@ fn closed_copy_prerequisite_contract(root: &str, source: &str) -> bool {
         == canonical(expected_gate.to_token_stream()).to_string()
         && gate.sig.inputs.is_empty()
         && producer.block.stmts.first().is_some_and(|actual| {
-            canonical(actual.to_token_stream()).to_string() == canonical(first.to_token_stream()).to_string()
+            canonical(actual.to_token_stream()).to_string()
+                == canonical(first.to_token_stream()).to_string()
         })
-        && canonical(producer.block.to_token_stream()).to_string()
-            .matches(&fragment("require_copy_prerequisites_closed()")).count() == 1
-        && selected.matches(&fragment("self.serve_courier_closed(state,costs)")).count() == 1
+        && canonical(producer.block.to_token_stream())
+            .to_string()
+            .matches(&fragment("require_copy_prerequisites_closed()"))
+            .count()
+            == 1
+        && selected
+            .matches(&fragment("self.serve_courier_closed(state,costs)"))
+            .count()
+            == 1
         && caller.matches(&call).count() == 1
-        && caller.find(&fragment("self.sign_ready_fixed(issuer,native,original,costs)?;"))
-            .zip(caller.find(&call)).is_some_and(|(sign, call)| sign < call)
+        && caller
+            .find(&fragment(
+                "self.sign_ready_fixed(issuer,native,original,costs)?;",
+            ))
+            .zip(caller.find(&call))
+            .is_some_and(|(sign, call)| sign < call)
 }
 
 #[test]
@@ -11084,16 +11101,33 @@ fn actual_closed_copy_caller_keeps_same_state_and_refuses_before_first_capture_w
         "std::mem::replace(&mut self.copy_attempted,true); require_copy_prerequisites_closed()?;",
         "require_copy_prerequisites_closed()?; require_copy_prerequisites_closed()?;",
     ] {
-        let changed = outer_mutate_method(source, "CourierAttempt", "prepare_received_page_fixed",
-            "require_copy_prerequisites_closed()?;", replacement);
-        assert!(!closed_copy_prerequisite_contract(root, &changed), "{replacement}");
+        let changed = outer_mutate_method(
+            source,
+            "CourierAttempt",
+            "prepare_received_page_fixed",
+            "require_copy_prerequisites_closed()?;",
+            replacement,
+        );
+        assert!(
+            !closed_copy_prerequisite_contract(root, &changed),
+            "{replacement}"
+        );
     }
-    let changed = outer_mutate_method(source, "CourierAttempt", "serve_closed",
+    let changed = outer_mutate_method(
+        source,
+        "CourierAttempt",
+        "serve_closed",
         "self.prepare_received_page_fixed(issuer,state,native,original,costs)?;",
-        "self.prepare_received_page_fixed(issuer,other_state,native,original,costs)?;");
+        "self.prepare_received_page_fixed(issuer,other_state,native,original,costs)?;",
+    );
     assert!(!closed_copy_prerequisite_contract(root, &changed));
-    let changed = outer_mutate_method(root, "IssuerRequestRoot < 'issuer >", "serve_selected",
-        "self.serve_courier_closed(state,costs)", "self.serve_courier_closed(other_state,costs)");
+    let changed = outer_mutate_method(
+        root,
+        "IssuerRequestRoot < 'issuer >",
+        "serve_selected",
+        "self.serve_courier_closed(state,costs)",
+        "self.serve_courier_closed(other_state,costs)",
+    );
     assert!(!closed_copy_prerequisite_contract(&changed, source));
 }
 
