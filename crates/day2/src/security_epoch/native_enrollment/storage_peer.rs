@@ -3,11 +3,12 @@
 //! A successful exchange alone is neither provider P3 nor a serving writer.
 
 mod continuation;
-pub(in crate::security_epoch) use continuation::RestoredPeerConnection;
+pub(in crate::security_epoch::native_enrollment) use continuation::AppDisposedSigningLoan;
 pub(crate) use continuation::{
     AppHolderPeerContinuity, ControllerCurrentRendezvous, ControllerHolderPeerContinuity,
     CurrentStoragePeerPhase, PendingAppCurrentPeer, QueuedAppCurrentPeer,
 };
+pub(in crate::security_epoch) use continuation::{FrozenBackupAppDisposed, RestoredPeerConnection};
 
 #[cfg(target_os = "linux")]
 use super::storage_peer_native::Peer;

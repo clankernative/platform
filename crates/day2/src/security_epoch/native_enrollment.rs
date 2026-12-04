@@ -22,6 +22,8 @@ pub(in crate::security_epoch) use handshake::simulation::{
     LifecycleHandshake, LifecycleModelError, LifecycleProgress, LifecycleReference,
 };
 pub(in crate::security_epoch) mod issuer_costs;
+#[cfg(any(target_os = "linux", test))]
+mod issuer_ingress;
 #[cfg(target_os = "linux")]
 mod issuer_peer;
 #[cfg(target_os = "linux")]
@@ -49,6 +51,8 @@ pub(crate) use protected_restore::{
     ProtectedRestoreReply, ProtectedRestoreRequest, ProtectedRestoreShell,
 };
 pub(in crate::security_epoch) use protocol::backup_handoff::SignedPendingData as ScheduledBackupPendingData;
+#[cfg(target_os = "linux")]
+pub(in crate::security_epoch) use protocol::backup_handoff::capture_pending_wire_data;
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::security_epoch) use protocol::backup_handoff::decode_capture_data as decode_scheduled_backup_capture_data;
 #[cfg(target_os = "linux")]
@@ -88,6 +92,7 @@ mod serving_peer;
 mod serving_peer_native;
 mod serving_peer_wire;
 mod storage_peer;
+pub(in crate::security_epoch) use storage_peer::FrozenBackupAppDisposed;
 #[cfg(target_os = "linux")]
 mod storage_peer_native;
 mod storage_peer_wire;
@@ -309,6 +314,7 @@ pub(in crate::security_epoch) use owner::{
     RetiredRestoredAppNative,
 };
 pub(crate) use owner::{
+    AppBackupCarrierTail, AppBackupSourceAttempt, AppBackupTerminal, AppBackupTerminalCommit,
     EnrolledCurrentRequest, EnrolledOriginalClock, EnrolledProcessRoleOwner, EnrolledRoleStage,
     EnrolledStorageStage, FrozenRoleIssuer, NativeConsumerCompletion, NativeConsumerOrigin,
     RestoredAppRefusal, RestoredAppRequestSettlement, SameEnrolledOwner, UnselectedShellRequest,

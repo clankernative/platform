@@ -1,10 +1,13 @@
 //! Stable native executor ownership. Nothing here adopts a parsed certificate as
 //! authority, moves a role between threads, or renews a failed original.
 
+use super::storage_peer::FrozenBackupAppDisposed;
 use crate::deployment::{NativeRestoredHostInputs, RestoredHostInstallation};
+use crate::oauth::native_management::{AppBackupExclusion, AppBackupTerminalSlot};
 use crate::oauth::native_management::{
     NativeConsumerAffinity, NativeConsumerContext, NativeRequestFinalContext,
 };
+use crate::security_epoch::bootstrap::AppBackupSourceObservation;
 use crate::security_epoch::bootstrap::ServingDisposition;
 use crate::security_epoch::native_clock::{NativeAcquisition, NativeOriginalRefusal, boottime};
 #[cfg(target_os = "linux")]
@@ -25,6 +28,7 @@ use crate::security_epoch::native_enrollment::{
     runtime,
 };
 use crate::security_epoch::serving::{NativeProviderUse, NativeSqlUse, RuntimeServingUse};
+use crate::security_epoch::storage_authority::AppBackupPhysicalTail;
 use anyhow::{Context, Result, ensure};
 use day2_capabilities::{Digest, security_epoch::AuthorityScope};
 #[cfg(target_os = "linux")]
@@ -2953,13 +2957,305 @@ struct ControllerNativeRetirement<'role> {
 /// ACK or a Known publication. There is intentionally no successful-disposal
 /// or owner/stage getter: the concrete consuming storage join must supply it.
 /// Dropping this owner, including after real retirement, poisons its actual App.
-pub(in crate::security_epoch) struct RetiredBackupAppNative<'role> {
-    stage: EnrolledRoleStage<'role>,
+pub(in crate::security_epoch) struct RetiredBackupAppNative<'retired, 'role> {
+    // The owning App carrier retains the actual stage. This exclusive loan
+    // prevents any other access until disposition; the native frame itself
+    // must still be Request(Owned), never a detached saved/restore borrow.
+    stage: &'retired mut EnrolledRoleStage<'role>,
     original: Option<NativeOriginalRefusal>,
+    completed: bool,
 }
 
-impl Drop for RetiredBackupAppNative<'_> {
+pub(crate) struct AppBackupCarrierTail<'carrier> {
+    completed: &'carrier mut bool,
+    local: std::marker::PhantomData<Rc<()>>,
+}
+
+pub(crate) struct AppBackupSourceAttempt<'source, 'role> {
+    storage: &'source mut crate::security_epoch::ServingParticipant,
+    stage: EnrolledRoleStage<'role>,
+    scope: &'source AuthorityScope,
+    completed: bool,
+}
+
+impl<'source, 'role> AppBackupSourceAttempt<'source, 'role> {
+    pub(crate) fn capture(
+        storage: &'source mut crate::security_epoch::ServingParticipant,
+        stage: EnrolledRoleStage<'role>,
+        scope: &'source AuthorityScope,
+    ) -> Self {
+        Self {
+            storage,
+            stage,
+            scope,
+            completed: false,
+        }
+    }
+
+    pub(crate) fn check_entry(&mut self) -> Result<()> {
+        self.stage.check_for(self.scope, NativeRole::AppHost)
+    }
+
+    pub(crate) fn run(mut self, hold: &mut AppBackupExclusion<'_>) -> Result<()> {
+        // This same carrier lends its own completion duty alongside its actual
+        // owned stage and storage. No caller-selected tuple or callback exists.
+        self.stage.check_for(self.scope, NativeRole::AppHost)?;
+        let Self {
+            storage,
+            stage,
+            completed,
+            ..
+        } = &mut self;
+        let carrier = AppBackupCarrierTail {
+            completed,
+            local: std::marker::PhantomData,
+        };
+        storage.backup_source(stage, hold, carrier)
+    }
+}
+
+impl Drop for AppBackupSourceAttempt<'_, '_> {
     fn drop(&mut self) {
+        // Negative memory transitions only; actual counter/transport and file
+        // owners remain retained. No live check, borrow, I/O or reconstruction.
+        if !self.completed {
+            self.stage.refuse();
+            self.storage.refuse();
+        }
+    }
+}
+
+pub(crate) struct AppBackupTerminalCommit<
+    'commit,
+    'ledger,
+    'terminal,
+    'storage,
+    'counter,
+    'parents,
+    'stage,
+    'role,
+    'carrier,
+> {
+    terminal: &'commit mut AppBackupTerminal<
+        'terminal,
+        'storage,
+        'counter,
+        'parents,
+        'stage,
+        'role,
+        'carrier,
+    >,
+    slot: AppBackupTerminalSlot<'ledger>,
+}
+
+impl<'commit, 'ledger, 'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>
+    AppBackupTerminalCommit<
+        'commit,
+        'ledger,
+        'terminal,
+        'storage,
+        'counter,
+        'parents,
+        'stage,
+        'role,
+        'carrier,
+    >
+{
+    /// The actual exclusion supplies its still-borrowed, prevalidated slot.
+    /// Neither component is a DTO or available through a getter/factory.
+    pub(crate) fn capture(
+        terminal: &'commit mut AppBackupTerminal<
+            'terminal,
+            'storage,
+            'counter,
+            'parents,
+            'stage,
+            'role,
+            'carrier,
+        >,
+        slot: AppBackupTerminalSlot<'ledger>,
+    ) -> Self {
+        Self { terminal, slot }
+    }
+
+    /// One consuming operation selects ONLY its own retained root and slot.
+    /// No caller supplies a packet, stage, carrier, Sent marker or success bit.
+    pub(crate) fn finish(mut self) -> Result<()> {
+        self.terminal.retire()?;
+        self.slot.remove_for_fixed_commit();
+        let tail = self
+            .terminal
+            .carrier
+            .take()
+            .expect("prevalidated terminal carrier");
+        self.terminal.send_and_dispose()?;
+        *tail.completed = true;
+        self.terminal.completed = true;
+        self.slot.complete_fixed_commit();
+        Ok(())
+    }
+}
+
+/// One genuine App terminal root. All native/storage/OLD/counter parents and
+/// the actual outer carrier's negative duty stay here until the fixed send and
+/// its infallible disposition are both complete. No caller can supply a Sent
+/// marker, stage, packet or completion bit to the final entry.
+pub(crate) struct AppBackupTerminal<
+    'terminal,
+    'storage,
+    'counter,
+    'parents,
+    'stage,
+    'role,
+    'carrier,
+> {
+    physical: AppBackupPhysicalTail<'terminal, 'storage>,
+    observation: AppBackupSourceObservation<'counter, 'parents>,
+    stage: Option<&'stage mut EnrolledRoleStage<'role>>,
+    retired: Option<RetiredBackupAppNative<'stage, 'role>>,
+    frozen: Option<FrozenBackupAppDisposed>,
+    carrier: Option<AppBackupCarrierTail<'carrier>>,
+    source_completed: &'terminal mut bool,
+    app_valid: &'terminal mut bool,
+    counter_finished: bool,
+    completed: bool,
+}
+
+impl<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>
+    AppBackupTerminal<'terminal, 'storage, 'counter, 'parents, 'stage, 'role, 'carrier>
+{
+    /// Called only by the physical owner's fixed consuming operation, with its
+    /// own disjoint fields and the same source phase's retained parent loans.
+    pub(in crate::security_epoch) fn capture(
+        physical: AppBackupPhysicalTail<'terminal, 'storage>,
+        observation: AppBackupSourceObservation<'counter, 'parents>,
+        stage: &'stage mut EnrolledRoleStage<'role>,
+        carrier: AppBackupCarrierTail<'carrier>,
+        source_completed: &'terminal mut bool,
+        app_valid: &'terminal mut bool,
+    ) -> Self {
+        Self {
+            physical,
+            observation,
+            stage: Some(stage),
+            retired: None,
+            frozen: None,
+            carrier: Some(carrier),
+            source_completed,
+            app_valid,
+            counter_finished: false,
+            completed: false,
+        }
+    }
+
+    pub(in crate::security_epoch) fn prepare(&mut self) -> Result<()> {
+        let stage = self
+            .stage
+            .as_deref_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_app_terminal_stage_missing"))?;
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.physical.check(stage)?;
+            self.observation.check(stage)?;
+            self.frozen = Some(self.physical.freeze(stage)?);
+            Ok(())
+        }));
+        let physical =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.physical.check(stage)));
+        let old = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.observation.check(stage)
+        }));
+        let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check()));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            physical, old, native,
+        ]);
+        crate::security_epoch::bootstrap::settle_source_result(requested, posts)
+    }
+
+    /// No OLD or ordinary counter check may follow this attempt. The physical
+    /// and native parents post independently even on counter Err or unwind.
+    pub(crate) fn finish_counter(&mut self) -> Result<()> {
+        ensure!(
+            !self.counter_finished && self.frozen.is_some(),
+            "backup_app_terminal_counter_not_prepared"
+        );
+        let stage = self
+            .stage
+            .as_deref_mut()
+            .ok_or_else(|| anyhow::anyhow!("backup_app_terminal_stage_missing"))?;
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.observation.finish_counter(stage)
+        }));
+        let physical =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.physical.check(stage)));
+        let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check()));
+        let posts =
+            crate::security_epoch::bootstrap::settle_scheduled_backup_posts([physical, native]);
+        crate::security_epoch::bootstrap::settle_source_result(requested, posts)?;
+        self.counter_finished = true;
+        Ok(())
+    }
+
+    /// The actual ledger slot is still borrowed and its Cell poison guard is
+    /// already armed. This takes the external owned-stage reference, never a
+    /// reborrow into this struct, and retains its retired loan before returning.
+    fn retire(&mut self) -> Result<()> {
+        ensure!(
+            self.counter_finished
+                && self.frozen.is_some()
+                && self.carrier.is_some()
+                && self.retired.is_none(),
+            "backup_app_terminal_not_prepared"
+        );
+        let stage = self
+            .stage
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("backup_app_terminal_stage_missing"))?;
+        let retired = stage.retire_backup_app_native()?;
+        self.retired = Some(retired);
+        Ok(())
+    }
+
+    /// Only the fixed bridge calls this, after exact slot removal and native
+    /// retirement. The actual packet send is once/nonblocking; everything
+    /// following it is a prevalidated memory move, with this root still armed.
+    fn send_and_dispose(&mut self) -> Result<()> {
+        let retired = self.retired.as_mut().expect("retained terminal original");
+        let frozen = self.frozen.take().expect("prevalidated terminal packet");
+        self.physical.send_and_publish(frozen)?;
+        self.physical.commit_ready();
+        *self.app_valid = true;
+        *self.source_completed = true;
+        retired.completed = true;
+        Ok(())
+    }
+}
+
+impl Drop for AppBackupTerminal<'_, '_, '_, '_, '_, '_, '_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.physical.refuse();
+            self.observation.refuse();
+            *self.app_valid = false;
+            if let Some(stage) = &mut self.stage {
+                stage.refuse();
+            }
+            // Independent actual native duty stays armed even after a child
+            // disposition move, until the WHOLE root reaches its last step.
+            if let Some(retired) = &mut self.retired {
+                retired.stage.refuse();
+                if let Some(original) = &retired.original {
+                    original.refuse();
+                }
+            }
+        }
+    }
+}
+
+impl Drop for RetiredBackupAppNative<'_, '_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
         self.stage.owner.refused = true;
         self.stage.acquisition.refuse();
         if let Some(original) = &self.original {
@@ -3012,20 +3308,75 @@ impl RetainedControllerNative<'_> {
     }
 }
 
+/// Compare only the actual saved-request binding. This is not a native sample
+/// or a reusable witness. Fixed callers retain their existing fresh native,
+/// requester and transport checks before/after every effect or wait.
+pub(in crate::security_epoch) fn check_saved_backup_original_binding(
+    stage: &mut EnrolledRoleStage<'_>,
+    original: &mut NativeAcquisition,
+) -> Result<()> {
+    let requested = (|| {
+        ensure!(
+            stage.purpose == StagePurpose::CurrentRole
+                && stage.owner.role == NativeRole::EpochController,
+            "backup_saved_request_binding_role_or_purpose"
+        );
+        stage.acquisition.require_saved_backup_original(original)
+    })();
+    if requested.is_err() {
+        stage.refuse();
+        original.refuse();
+        stage.owner.refused = true;
+    }
+    requested
+}
+
+/// Fixed closed backup retirement, kept in this owning root so the reviewed
+/// stage method surface does not grow. No stage/owner/original is returned.
+pub(in crate::security_epoch::native_enrollment) fn retire_saved_backup_original(
+    stage: &mut EnrolledRoleStage<'_>,
+    original: &mut NativeAcquisition,
+) -> Result<()> {
+    let requested = (|| {
+        stage.require_current_role()?;
+        ensure!(
+            stage.owner.role == NativeRole::EpochController,
+            "backup_retirement_controller_required"
+        );
+        stage.check_serving_acquisition(original)?;
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("backup_retirement_platform_unsupported");
+        #[cfg(target_os = "linux")]
+        {
+            stage
+                .acquisition
+                .retire_saved_backup(&mut stage.owner.clock, original)
+        }
+    })();
+    if requested.is_err() {
+        stage.refuse();
+        original.refuse();
+        stage.owner.refused = true;
+    }
+    requested
+}
+
 impl<'role> EnrolledRoleStage<'role> {
-    /// Consume the actual App-owned Current original after the concrete Source
-    /// join's final file/counter/OLD posts. An ordinary finish, borrowed request
-    /// or Controller/restore turn cannot supply this terminal native owner.
+    /// Exclusively retain the carrier's actual owned App Current stage after
+    /// the concrete Source join's final file/counter/OLD posts. Borrowing this
+    /// owned stage is not native borrowed-frame detachment. An ordinary finish,
+    /// saved/restore frame or Controller turn cannot supply this native loan.
     /// Nothing after retire_owned may sample the old original or do I/O.
-    pub(in crate::security_epoch) fn retire_backup_app_native(
-        self,
-    ) -> Result<RetiredBackupAppNative<'role>> {
+    pub(in crate::security_epoch) fn retire_backup_app_native<'retired>(
+        &'retired mut self,
+    ) -> Result<RetiredBackupAppNative<'retired, 'role>> {
         // Install whole-owner negative cleanup BEFORE any fallible check.
-        let mut retired = RetiredBackupAppNative {
+        let retired = RetiredBackupAppNative {
             stage: self,
             original: None,
+            completed: false,
         };
-        let stage = &mut retired.stage;
+        let stage = &mut *retired.stage;
         stage.require_current_role()?;
         ensure!(
             stage.owner.role == NativeRole::AppHost,
@@ -3040,6 +3391,7 @@ impl<'role> EnrolledRoleStage<'role> {
             stage.acquisition.check_guard(stage.owner, stage.purpose)?;
             let original = stage.acquisition.retire_owned(&mut stage.owner.clock)?;
             // Only infallible owning moves follow the real final sample.
+            let mut retired = retired;
             retired.original = Some(original);
             Ok(retired)
         }
@@ -3099,6 +3451,63 @@ pub(crate) struct EnrolledRoleStage<'a> {
     purpose: StagePurpose,
     acquisition: EnrolledStageFrame<'a>,
     deadline: Duration,
+}
+
+/// Only the concrete whole Source/request pair can select this fixed
+/// statement. There is no general signing closure, key or bytes getter.
+pub(in crate::security_epoch::native_enrollment) fn sign_scheduled_backup_controller_source(
+    stage: &mut EnrolledRoleStage<'_>,
+    requester: &mut super::ScheduledBackupRequesterLoan<'_>,
+    transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+) -> Result<()> {
+    let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stage.require_current_role()?;
+        let scope = stage.storage()?.scheduled_backup_root_selection()?.scope;
+        stage.check_for(&scope, NativeRole::EpochController)?;
+        requester.check(stage)?;
+        let (raw, pending, envelope) = transfer.response_pending_data()?;
+        let data = requester.prepare_controller_source_data(stage, &pending, &raw, envelope)?;
+        ensure!(
+            data.issuer == stage.owner.certificate.digest()?
+                && data.policy == stage.owner.policy.digest()?,
+            "backup_controller_signing_cohort_changed"
+        );
+        let signature = stage.owner.key.sign(
+            super::protocol::backup_handoff::CONTROLLER_RESPONSE_PURPOSE,
+            &data,
+        )?;
+        // The actual request installs the whole signature before its
+        // first fallible check and keeps it through every outer post.
+        requester.retain_controller_source_data(
+            stage,
+            super::protocol::backup_handoff::SignedControllerSourceData { data, signature },
+            &raw,
+        )
+    }));
+    let actor_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        requester.post_issuer_challenge_actor()
+    }));
+    let requester_post =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| requester.check(stage)));
+    let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stage.check()));
+    let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+        actor_post,
+        requester_post,
+        native_post,
+    ]);
+    if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+        requester.refuse();
+        stage.refuse_serving();
+        transfer.refuse_data();
+    }
+    match requested {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(Err(error)) => Err(error),
+        Ok(Ok(())) => match posts {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        },
+    }
 }
 
 impl EnrolledRoleStage<'_> {
@@ -3964,6 +4373,14 @@ impl Drop for UnselectedShellRequest {
 
 const _: () = {
     macro_rules! assert_not_impl {
+        ($owner:ty, $bound:path) => {{
+            trait Ambiguous<T> {
+                fn check() {}
+            }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <$owner as Ambiguous<_>>::check;
+        }};
         ($bound:path) => {{
             trait Ambiguous<T> {
                 fn check() {}
@@ -3985,7 +4402,7 @@ const _: () = {
             let _ = <PreparedRestoredAppConfirmation as Ambiguous<_>>::check;
             let _ = <InstalledRestoredAppConfirmation as Ambiguous<_>>::check;
             let _ = <RetainedControllerNative<'static> as Ambiguous<_>>::check;
-            let _ = <RetiredBackupAppNative<'static> as Ambiguous<_>>::check;
+            let _ = <RetiredBackupAppNative<'static, 'static> as Ambiguous<_>>::check;
             let _ = <RestoredControllerRequestAttempt<'static,'static,'static> as Ambiguous<_>>::check;
             let _ = <RestoredControllerPeerInputs<'static> as Ambiguous<_>>::check;
             let _ = <RestoredControllerPeerAttempt<'static, 'static, 'static, 'static, 'static> as Ambiguous<_,>>::check;
@@ -4035,6 +4452,58 @@ const _: () = {
     assert_not_impl!(Sync);
     assert_not_impl!(serde::Serialize);
     assert_not_impl!(serde::Deserialize<'static>);
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Clone
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Copy
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Default
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::fmt::Debug
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Send
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        Sync
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::ops::Deref
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::os::fd::AsFd
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::os::fd::AsRawFd
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        std::os::fd::IntoRawFd
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        AsRef<std::fs::File>
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        serde::Serialize
+    );
+    assert_not_impl!(
+        AppBackupTerminal<'static, 'static, 'static, 'static, 'static, 'static, 'static>,
+        serde::Deserialize<'static>
+    );
 };
 
 impl Drop for EnrolledCurrentRequest {
@@ -4082,24 +4551,8 @@ impl EnrolledCurrentRequest {
         original: &mut NativeAcquisition,
     ) -> Result<()> {
         let requested = (|| {
-            {
-                let mut stage = owner.borrow_current_request(self)?;
-                stage.require_current_role()?;
-                ensure!(
-                    stage.owner.role == NativeRole::EpochController,
-                    "backup_retirement_controller_required"
-                );
-                stage.check_serving_acquisition(original)?;
-            }
-            #[cfg(not(target_os = "linux"))]
-            anyhow::bail!("backup_retirement_platform_unsupported");
-            #[cfg(target_os = "linux")]
-            {
-                self.frame_mut()?
-                    .retire_scheduled_backup(&mut owner.clock, original)?;
-                self.finished = true;
-                Ok(())
-            }
+            let mut stage = owner.borrow_saved_backup_request(self)?;
+            retire_saved_backup_original(&mut stage, original)
         })();
         if requested.is_err() {
             self.refuse();
@@ -4308,13 +4761,9 @@ impl EnrolledProcessRoleOwner {
         result
     }
 
-    /// Reborrow the SAME original with no clock factory, entropy or new grant.
-    /// Both input borrows last through the returned stage; neither owner can
-    /// be moved, finalized or concurrently reused while that stage is live.
-    pub(crate) fn borrow_current_request<'request>(
-        &'request mut self,
-        request: &'request mut EnrolledCurrentRequest,
-    ) -> Result<EnrolledRoleStage<'request>> {
+    /// Shared exact owner/request binding checks for ordinary and the closed
+    /// scheduled-backup borrow. No clock, stage or authority is constructed.
+    fn check_saved_request(&mut self, request: &mut EnrolledCurrentRequest) -> Result<Duration> {
         let result = (|| {
             self.check_local()?;
             ensure!(!request.finished, "native_enrollment_request_finished");
@@ -4341,10 +4790,51 @@ impl EnrolledProcessRoleOwner {
                 return Err(error);
             }
         };
+        Ok(deadline)
+    }
+
+    /// Reborrow the SAME original with no clock factory, entropy or new grant.
+    /// Both input borrows last through the returned stage; neither owner can
+    /// be moved, finalized or concurrently reused while that stage is live.
+    pub(crate) fn borrow_current_request<'request>(
+        &'request mut self,
+        request: &'request mut EnrolledCurrentRequest,
+    ) -> Result<EnrolledRoleStage<'request>> {
+        let deadline = self.check_saved_request(request)?;
         let mut stage = EnrolledRoleStage {
             owner: self,
             purpose: StagePurpose::CurrentRole,
             acquisition: EnrolledStageFrame::borrowed(request.frame_mut()?),
+            deadline,
+        };
+        stage.check()?;
+        Ok(stage)
+    }
+
+    /// Only the actual outer scheduled-backup action uses this closed borrow.
+    /// The same checked saved request lends BOTH its own frame and completion
+    /// field; no scalar, independent bool, clock factory or owner getter exists.
+    pub(in crate::security_epoch::native_enrollment) fn borrow_saved_backup_request<'request>(
+        &'request mut self,
+        request: &'request mut EnrolledCurrentRequest,
+    ) -> Result<EnrolledRoleStage<'request>> {
+        if self.role != NativeRole::EpochController {
+            self.refused = true;
+            request.refuse();
+            anyhow::bail!("backup_saved_request_controller_required");
+        }
+        let deadline = self.check_saved_request(request)?;
+        let acquisition = match EnrolledStageFrame::scheduled_backup(request) {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.refused = true;
+                return Err(error);
+            }
+        };
+        let mut stage = EnrolledRoleStage {
+            owner: self,
+            purpose: StagePurpose::CurrentRole,
+            acquisition,
             deadline,
         };
         stage.check()?;
@@ -7272,6 +7762,380 @@ mod restored_owned_capture_gate_tests {
                     "seed {seed} step {step}"
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod backup_app_terminal_commit_controls {
+    use quote::ToTokens;
+
+    fn layout(value: &impl ToTokens) -> String {
+        fn trim(tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+            tokens.into_iter().map(|token| match token {
+                proc_macro2::TokenTree::Group(group) => {
+                    let mut inner = trim(group.stream()).into_iter().collect::<Vec<_>>();
+                    if matches!(inner.last(), Some(proc_macro2::TokenTree::Punct(p)) if p.as_char()==',') { inner.pop(); }
+                    proc_macro2::TokenTree::Group(proc_macro2::Group::new(group.delimiter(), inner.into_iter().collect()))
+                }
+                other => other,
+            }).collect()
+        }
+        trim(value.to_token_stream()).to_string()
+    }
+
+    fn method(source: &str, owner: &str, name: &str) -> syn::ImplItemFn {
+        syn::parse_file(source).unwrap().items.into_iter().filter_map(|item|match item {
+            syn::Item::Impl(item) if matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident==owner)) => Some(item),_=>None,
+        }).flat_map(|item|item.items).find_map(|item| match item {
+            syn::ImplItem::Fn(item) if item.sig.ident==name => Some(item),_=>None,
+        }).unwrap()
+    }
+
+    fn final_entry(source: &str) -> bool {
+        let actual = method(source, "AppBackupTerminalCommit", "finish");
+        let expected: syn::Block = syn::parse_quote!({
+            self.terminal.retire()?;
+            self.slot.remove_for_fixed_commit();
+            let tail = self
+                .terminal
+                .carrier
+                .take()
+                .expect("prevalidated terminal carrier");
+            self.terminal.send_and_dispose()?;
+            *tail.completed = true;
+            self.terminal.completed = true;
+            self.slot.complete_fixed_commit();
+            Ok(())
+        });
+        let signature: syn::Signature = syn::parse_quote!(fn finish(mut self)->Result<()>);
+        layout(&actual.sig) == layout(&signature) && layout(&actual.block) == layout(&expected)
+    }
+
+    fn disposition(source: &str) -> bool {
+        let actual = method(source, "AppBackupTerminal", "send_and_dispose");
+        let expected: syn::Block = syn::parse_quote!({
+            let retired = self.retired.as_mut().expect("retained terminal original");
+            let frozen = self.frozen.take().expect("prevalidated terminal packet");
+            self.physical.send_and_publish(frozen)?;
+            self.physical.commit_ready();
+            *self.app_valid = true;
+            *self.source_completed = true;
+            retired.completed = true;
+            Ok(())
+        });
+        let signature: syn::Signature =
+            syn::parse_quote!(fn send_and_dispose(&mut self)->Result<()>);
+        layout(&actual.sig) == layout(&signature) && layout(&actual.block) == layout(&expected)
+    }
+
+    fn rewrite(source: &str, owner: &str, name: &str, block: syn::Block) -> String {
+        let mut file = syn::parse_file(source).unwrap();
+        let mut count = 0;
+        for item in &mut file.items {
+            if let syn::Item::Impl(item) = item
+                && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident==owner))
+            {
+                for item in &mut item.items {
+                    if let syn::ImplItem::Fn(item) = item
+                        && item.sig.ident == name
+                    {
+                        item.block = block.clone();
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 1);
+        file.to_token_stream().to_string()
+    }
+
+    #[test]
+    fn actual_terminal_entry_binds_slot_retirement_send_and_all_disposition_to_one_same_root() {
+        let source = include_str!("owner.rs");
+        assert!(final_entry(source));
+        let actual = method(source, "AppBackupTerminalCommit", "finish")
+            .block
+            .to_token_stream()
+            .to_string();
+        for (target, replacement) in [
+            ("self . terminal . retire () ? ;", ""),
+            ("self . slot . remove_for_fixed_commit () ;", ""),
+            (
+                "self . terminal . carrier . take ()",
+                "other . terminal . carrier . take ()",
+            ),
+            ("self . terminal . send_and_dispose () ? ;", ""),
+            ("* tail . completed = true ;", ""),
+            ("self . terminal . completed = true ;", ""),
+            ("self . slot . complete_fixed_commit () ;", ""),
+        ] {
+            assert_eq!(actual.matches(target).count(), 1, "{target}");
+            let changed = syn::parse_str(&actual.replacen(target, replacement, 1)).unwrap();
+            assert!(
+                !final_entry(&rewrite(
+                    source,
+                    "AppBackupTerminalCommit",
+                    "finish",
+                    changed
+                )),
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
+    fn actual_native_disposition_selects_only_its_retained_original_and_packet_after_the_send() {
+        let source = include_str!("owner.rs");
+        assert!(disposition(source));
+        let actual = method(source, "AppBackupTerminal", "send_and_dispose")
+            .block
+            .to_token_stream()
+            .to_string();
+        for (target, replacement) in [
+            ("self . retired . as_mut ()", "other . retired . as_mut ()"),
+            ("self . frozen . take ()", "other . frozen . take ()"),
+            ("self . physical . send_and_publish (frozen) ? ;", ""),
+            ("self . physical . commit_ready () ;", ""),
+            ("retired . completed = true ;", ""),
+        ] {
+            assert_eq!(actual.matches(target).count(), 1, "{target}");
+            let replacement: syn::Block =
+                syn::parse_str(&actual.replacen(target, replacement, 1)).unwrap();
+            let mut file = syn::parse_file(source).unwrap();
+            for item in &mut file.items {
+                if let syn::Item::Impl(item) = item
+                    && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="AppBackupTerminal"))
+                {
+                    for item in &mut item.items {
+                        if let syn::ImplItem::Fn(item) = item
+                            && item.sig.ident == "send_and_dispose"
+                        {
+                            item.block = replacement.clone();
+                        }
+                    }
+                }
+            }
+            assert!(
+                !disposition(&file.to_token_stream().to_string()),
+                "{target}"
+            );
+        }
+    }
+
+    fn physical_preparation_post(source: &str) -> bool {
+        let actual = method(source, "AppBackupPhysical", "finish_source");
+        let body = layout(&actual.block);
+        let parts = [
+            "let mut terminal = crate :: security_epoch :: native_enrollment :: AppBackupTerminal :: capture",
+            "let prepared = std :: panic :: catch_unwind",
+            "terminal . prepare ()",
+            "self . hold . post_source_action (prepared) ? ;",
+            "self . hold . finish_source (& mut terminal)",
+        ];
+        let mut from = 0;
+        for part in parts {
+            let Some(at) = body[from..].find(part) else {
+                return false;
+            };
+            from += at + part.len();
+        }
+        actual.block.stmts.len() == 5
+            && body.matches("post_source_action").count() == 1
+            && body.matches("terminal . prepare ()").count() == 1
+    }
+
+    fn actual_hold_post(source: &str) -> bool {
+        let actual = method(source, "AppBackupExclusion", "post_source_action");
+        let expected: syn::Block = syn::parse_quote!({
+            let held =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_drained()));
+            match super::backup_source_posts([requested, held]) {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result,
+            }
+        });
+        layout(&actual.block) == layout(&expected)
+    }
+
+    #[test]
+    fn actual_physical_preparation_always_posts_the_same_exclusion_before_counter_or_slot_work() {
+        let physical = include_str!("../storage_authority/initial/backup_source.rs");
+        let hold = include_str!("../../oauth/native_management/response_tickets.rs");
+        assert!(physical_preparation_post(physical));
+        assert!(actual_hold_post(hold));
+        let mut stale = method(physical, "AppBackupPhysical", "finish_source").block;
+        stale
+            .stmts
+            .insert(4, syn::parse_quote!(self.hold.check_drained()?;));
+        assert!(!physical_preparation_post(&rewrite(
+            physical,
+            "AppBackupPhysical",
+            "finish_source",
+            stale
+        )));
+        for (source, owner, name, target, replacement, guard) in [
+            (
+                physical,
+                "AppBackupPhysical",
+                "finish_source",
+                "self . hold . post_source_action (prepared) ? ;",
+                "",
+                physical_preparation_post as fn(&str) -> bool,
+            ),
+            (
+                physical,
+                "AppBackupPhysical",
+                "finish_source",
+                "post_source_action (prepared)",
+                "post_source_action (Ok (Ok (())))",
+                physical_preparation_post,
+            ),
+            (
+                hold,
+                "AppBackupExclusion",
+                "post_source_action",
+                "self . check_drained ()",
+                "Ok (())",
+                actual_hold_post,
+            ),
+            (
+                hold,
+                "AppBackupExclusion",
+                "post_source_action",
+                "[requested , held]",
+                "[held , requested]",
+                actual_hold_post,
+            ),
+            (
+                hold,
+                "AppBackupExclusion",
+                "post_source_action",
+                "Err (panic) => std :: panic :: resume_unwind (panic)",
+                "Err (_) => Ok (())",
+                actual_hold_post,
+            ),
+        ] {
+            let body = method(source, owner, name)
+                .block
+                .to_token_stream()
+                .to_string();
+            assert_eq!(body.matches(target).count(), 1, "{target}");
+            let block = syn::parse_str(&body.replacen(target, replacement, 1)).unwrap();
+            assert!(!guard(&rewrite(source, owner, name, block)), "{target}");
+        }
+    }
+
+    fn terminal_sender(source: &str) -> bool {
+        let actual = method(source, "Channel", "send_frozen_backup_app_disposed");
+        let expected: syn::Block = syn::parse_quote!({
+            let sent = net::send(
+                &frozen.socket,
+                &frozen.bytes,
+                SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+            );
+            let (errno, short) = match sent {
+                Ok(written) if written == frozen.bytes.len() => {
+                    self.transcript = Some(frozen.delivered);
+                    return Ok(());
+                }
+                Ok(written) => (None, Some(written)),
+                Err(error) => (Some(error), None),
+            };
+            self.refuse();
+            frozen.refused.set(true);
+            let mut failure = frozen.failure.take().expect("prepared terminal send error");
+            let actual = failure
+                .downcast_mut::<super::BackupAppDisposedSendFailure>()
+                .expect("prepared terminal send cause");
+            actual.errno = errno;
+            actual.short = short;
+            Err(failure)
+        });
+        layout(&actual.block) == layout(&expected)
+    }
+
+    #[test]
+    fn actual_terminal_sender_attempts_once_without_wait_and_only_full_delivery_publishes_cursor() {
+        let source = include_str!("channel/storage.rs");
+        assert!(terminal_sender(source));
+        let actual = method(source, "Channel", "send_frozen_backup_app_disposed")
+            .block
+            .to_token_stream()
+            .to_string();
+        for (target, replacement) in [
+            (
+                "SendFlags :: DONTWAIT | SendFlags :: NOSIGNAL",
+                "SendFlags :: NOSIGNAL",
+            ),
+            ("written == frozen . bytes . len ()", "true"),
+            ("self . transcript = Some (frozen . delivered) ;", ""),
+            ("self . refuse () ;", ""),
+            ("frozen . refused . set (true) ;", ""),
+            ("actual . errno = errno ;", "actual . errno = None ;"),
+        ] {
+            assert_eq!(actual.matches(target).count(), 1, "{target}");
+            let block = syn::parse_str(&actual.replacen(target, replacement, 1)).unwrap();
+            assert!(
+                !terminal_sender(&rewrite(
+                    source,
+                    "Channel",
+                    "send_frozen_backup_app_disposed",
+                    block
+                )),
+                "{target}"
+            );
+        }
+        for statement in [
+            syn::parse_quote!(stage.check()?;),
+            syn::parse_quote!(wait()?;),
+            syn::parse_quote!(self.transcript=Some(frozen.delivered);),
+        ] {
+            let mut body = method(source, "Channel", "send_frozen_backup_app_disposed").block;
+            body.stmts.insert(0, statement);
+            assert!(!terminal_sender(&rewrite(
+                source,
+                "Channel",
+                "send_frozen_backup_app_disposed",
+                body
+            )));
+        }
+    }
+
+    #[test]
+    fn actual_terminal_root_keeps_independent_negative_parents_until_whole_completion() {
+        let actual = method(include_str!("owner.rs"), "AppBackupTerminal", "drop");
+        let expected: syn::Block = syn::parse_quote!({
+            if !self.completed {
+                self.physical.refuse();
+                self.observation.refuse();
+                *self.app_valid = false;
+                if let Some(stage) = &mut self.stage {
+                    stage.refuse();
+                }
+                if let Some(retired) = &mut self.retired {
+                    retired.stage.refuse();
+                    if let Some(original) = &retired.original {
+                        original.refuse();
+                    }
+                }
+            }
+        });
+        assert_eq!(layout(&actual.block), layout(&expected));
+        let body = layout(&actual.block);
+        for target in [
+            "self . physical . refuse () ;",
+            "self . observation . refuse () ;",
+            "* self . app_valid = false ;",
+            "stage . refuse () ;",
+            "retired . stage . refuse () ;",
+            "original . refuse () ;",
+        ] {
+            assert!(body.contains(target), "{target}");
+            assert_ne!(
+                layout(&syn::parse_str::<syn::Block>(&body.replacen(target, "", 1)).unwrap()),
+                layout(&expected)
+            );
         }
     }
 }

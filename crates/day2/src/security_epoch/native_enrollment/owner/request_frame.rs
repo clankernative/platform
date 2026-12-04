@@ -2,7 +2,9 @@
 //! The generic storage only moves ownership; it never checks a guard or grants
 //! authority. Model tests may use marker DATA, never a fabricated native guard.
 
-use super::{EnrolledProcessRoleOwner, NativeConsumerOrigin, OwnerIdentity};
+use super::{
+    EnrolledCurrentRequest, EnrolledProcessRoleOwner, NativeConsumerOrigin, OwnerIdentity,
+};
 use crate::security_epoch::native_clock::{
     NativeAcquisition, NativeConnectionClock, NativeOriginalRefusal,
 };
@@ -178,6 +180,12 @@ const _: () = {
 
 enum StageSource<'a> {
     Request(Access<'a, ProtectedRestoreActionGuard>),
+    // Only the checked outer scheduled-backup owner lends this WHOLE saved
+    // request. Neither the frame nor its completion field is a caller input.
+    ScheduledBackup {
+        frame: &'a mut EnrolledRequestFrame,
+        finished: &'a mut bool,
+    },
     // These are the six fixed restored-App suppliers, not another way to
     // borrow a Controller request. The actual owner identity stays bound.
     App {
@@ -206,14 +214,10 @@ impl EnrolledRequestFrame {
         refuse_frame(&mut self.inner);
     }
 
-    /// Retire THIS owned saved request using its same, at-most-five-second
-    /// backup view. This is not borrowed-stage detachment or a restore turn.
-    /// The whole frame stays in its owner; no resource is dropped here.
-    pub(super) fn retire_scheduled_backup(
-        &mut self,
-        clock: &mut NativeConnectionClock,
-        original: &mut NativeAcquisition,
-    ) -> Result<()> {
+    /// Historical binding checks only, never a fresh native sample, completion
+    /// witness or permission to cross an I/O boundary. Both entry and final
+    /// retirement inspect these SAME actual fields; no ceiling is copied.
+    fn require_backup_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         let requested = (|| {
             ensure!(
                 self.inner.guard.is_none(),
@@ -236,7 +240,26 @@ impl EnrolledRequestFrame {
                         .is_some_and(|limit| limit <= Duration::from_secs(5)),
                 "backup_retirement_original_changed"
             );
-            // This is the final real sample, on the SAME narrower view, not
+            Ok(())
+        })();
+        if requested.is_err() {
+            self.refuse();
+            original.refuse();
+        }
+        requested
+    }
+
+    /// Retire THIS owned saved request using its same, at-most-five-second
+    /// backup view. This is not borrowed-stage detachment or a restore turn.
+    /// The whole frame stays in its owner; no resource is dropped here.
+    pub(super) fn retire_scheduled_backup(
+        &mut self,
+        clock: &mut NativeConnectionClock,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = (|| {
+            self.require_backup_original(original)?;
+            // The final real sample remains on the SAME narrower view, not
             // the possibly wider parent. Equality/rewind/refusal still fail.
             clock.retire_checked(original)
         })();
@@ -273,6 +296,30 @@ impl<'a> EnrolledStageFrame<'a> {
         }
     }
 
+    pub(super) fn scheduled_backup(request: &'a mut EnrolledCurrentRequest) -> Result<Self> {
+        let valid = !request.finished
+            && request.role == NativeRole::EpochController
+            && request
+                .acquisition
+                .as_ref()
+                .is_some_and(|frame| frame.inner.guard.is_none());
+        if !valid {
+            request.refuse();
+            anyhow::bail!("backup_saved_request_not_available");
+        }
+        let EnrolledCurrentRequest {
+            acquisition,
+            finished,
+            ..
+        } = request;
+        Ok(Self {
+            source: StageSource::ScheduledBackup {
+                frame: acquisition.as_mut().expect("checked saved backup request"),
+                finished,
+            },
+        })
+    }
+
     pub(super) fn app(
         original: &'a mut NativeAcquisition,
         owner: &EnrolledProcessRoleOwner,
@@ -297,6 +344,7 @@ impl<'a> EnrolledStageFrame<'a> {
     pub(super) fn as_ref(&self) -> &NativeAcquisition {
         match &self.source {
             StageSource::Request(access) => &access.frame().original,
+            StageSource::ScheduledBackup { frame, .. } => frame.original(),
             StageSource::App { original, .. } => original,
         }
     }
@@ -304,6 +352,7 @@ impl<'a> EnrolledStageFrame<'a> {
     pub(super) fn as_mut(&mut self) -> &mut NativeAcquisition {
         match &mut self.source {
             StageSource::Request(access) => &mut access.frame_mut().original,
+            StageSource::ScheduledBackup { frame, .. } => frame.original_mut(),
             StageSource::App { original, .. } => original,
         }
     }
@@ -314,6 +363,7 @@ impl<'a> EnrolledStageFrame<'a> {
     ) -> std::result::Result<(), ProtectedRestoreActionGuard> {
         match &mut self.source {
             StageSource::Request(access) => access.frame_mut().attach(guard),
+            StageSource::ScheduledBackup { .. } => Err(guard),
             StageSource::App { .. } => Err(guard),
         }
     }
@@ -340,6 +390,9 @@ impl<'a> EnrolledStageFrame<'a> {
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("protected_restore_request_guard_missing"))?
                 .require_binding(root, origin, connection, sequence),
+            StageSource::ScheduledBackup { .. } => {
+                anyhow::bail!("protected_restore_request_guard_missing")
+            }
             StageSource::App { .. } => anyhow::bail!("protected_restore_request_guard_missing"),
         }
     }
@@ -357,6 +410,16 @@ impl<'a> EnrolledStageFrame<'a> {
                     None => Ok(()),
                 }
             }
+            StageSource::ScheduledBackup { frame, finished } => (|| {
+                ensure!(
+                    !**finished
+                        && frame.inner.guard.is_none()
+                        && owner.role == NativeRole::EpochController
+                        && purpose == StagePurpose::CurrentRole,
+                    "backup_saved_request_stage_changed"
+                );
+                Ok(())
+            })(),
             StageSource::App {
                 owner: actual,
                 incarnation,
@@ -385,6 +448,7 @@ impl<'a> EnrolledStageFrame<'a> {
     pub(super) fn refuse(&mut self) {
         match &mut self.source {
             StageSource::Request(access) => refuse_frame(access.frame_mut()),
+            StageSource::ScheduledBackup { frame, .. } => frame.refuse(),
             StageSource::App { original, .. } => original.refuse(),
         }
     }
@@ -398,11 +462,61 @@ impl<'a> EnrolledStageFrame<'a> {
                     anyhow::bail!("epoch_native_borrowed_original_cannot_detach")
                 }
             },
+            StageSource::ScheduledBackup { frame, .. } => {
+                frame.refuse();
+                anyhow::bail!("epoch_native_borrowed_original_cannot_detach")
+            }
             StageSource::App { original, .. } => {
                 original.refuse();
                 anyhow::bail!("epoch_native_borrowed_original_cannot_detach")
             }
         }
+    }
+
+    /// Same actual saved mode and narrower original, without retiring either.
+    /// Existing native/requester/transport freshness boundaries remain required.
+    pub(super) fn require_saved_backup_original(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = match &mut self.source {
+            StageSource::ScheduledBackup { frame, finished } if !**finished => {
+                frame.require_backup_original(original)
+            }
+            _ => Err(anyhow::anyhow!("backup_saved_request_binding_required")),
+        };
+        if requested.is_err() {
+            self.refuse();
+            original.refuse();
+        }
+        requested
+    }
+
+    /// Fixed saved-backup retirement only. Ordinary borrowed and App frames
+    /// cannot adopt this mode or detach. The real request's completion bit is
+    /// selected from the same whole constructor and changes only after the
+    /// existing SAME-original, narrower-five-second final clock validator.
+    pub(super) fn retire_saved_backup(
+        &mut self,
+        clock: &mut NativeConnectionClock,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = match &mut self.source {
+            StageSource::ScheduledBackup { frame, finished } if !**finished => {
+                let retired = frame.retire_scheduled_backup(clock, original);
+                if retired.is_ok() {
+                    **finished = true;
+                }
+                retired
+            }
+            _ => Err(anyhow::anyhow!("backup_saved_request_retirement_required")),
+        };
+        if requested.is_err() {
+            self.refuse();
+            original.refuse();
+            clock.refuse();
+        }
+        requested
     }
 
     pub(super) fn retire_owned(
@@ -757,6 +871,76 @@ mod tests {
                 clock.bind_captured_current(original()).is_err(),
                 "cut {cut}"
             );
+        }
+    }
+
+    #[test]
+    fn nonretiring_backup_binding_leaves_clocks_live_but_cannot_replace_the_final_expiry_check() {
+        // Actual clock/frame primitives, not a fabricated enrolled owner.
+        let (mut clock, mut actual) = clock_pair();
+        let mut narrower = actual.narrow(1, Duration::from_secs(105)).unwrap();
+        let mut frame = EnrolledRequestFrame::new(actual);
+        let saved = frame.original_mut().interval_data().unwrap();
+        let backup = narrower.interval_data().unwrap();
+        frame.require_backup_original(&mut narrower).unwrap();
+        assert_eq!(frame.original_mut().interval_data().unwrap(), saved);
+        assert_eq!(narrower.interval_data().unwrap(), backup);
+        assert!(frame.original_mut().remaining().is_ok());
+        assert!(narrower.remaining().is_ok());
+        fixture_observe_at(&mut narrower, backup.1);
+        // Binding is historical comparison, never a fresh grant. The final
+        // actual clock must still reject equality, even after entry passed.
+        frame.require_backup_original(&mut narrower).unwrap();
+        assert!(
+            frame
+                .retire_scheduled_backup(&mut clock, &mut narrower)
+                .is_err()
+        );
+        assert!(frame.original_mut().remaining().is_err());
+        fixture_observe_at(&mut narrower, backup.0);
+        assert!(narrower.remaining().is_err());
+        assert!(clock.bind_captured_current(original()).is_err());
+    }
+
+    #[test]
+    fn ordinary_owned_and_borrowed_modes_cannot_validate_as_the_saved_backup() {
+        for owned in [false, true] {
+            let (mut clock, mut actual) = clock_pair();
+            let mut narrower = actual.narrow(1, Duration::from_secs(105)).unwrap();
+            let mut frame = EnrolledRequestFrame::new(actual);
+            let mut stage = if owned {
+                EnrolledStageFrame::owned(frame)
+            } else {
+                EnrolledStageFrame::borrowed(&mut frame)
+            };
+            assert!(stage.require_saved_backup_original(&mut narrower).is_err());
+            assert!(stage.as_mut().remaining().is_err());
+            assert!(narrower.remaining().is_err());
+            assert!(clock.bind_captured_current(original()).is_err());
+        }
+    }
+
+    #[test]
+    fn ordinary_owned_and_borrowed_frames_cannot_select_saved_backup_retirement() {
+        // Clock/frame mechanics only. No enrolled role, native owner, checked
+        // saved request, recipient or Source supplier is fabricated here.
+        for owned in [false, true] {
+            let (mut clock, mut actual) = clock_pair();
+            let mut narrower = actual.narrow(1, Duration::from_secs(105)).unwrap();
+            let mut frame = EnrolledRequestFrame::new(actual);
+            let mut stage = if owned {
+                EnrolledStageFrame::owned(frame)
+            } else {
+                EnrolledStageFrame::borrowed(&mut frame)
+            };
+            assert!(
+                stage
+                    .retire_saved_backup(&mut clock, &mut narrower)
+                    .is_err()
+            );
+            assert!(stage.as_mut().remaining().is_err());
+            assert!(narrower.remaining().is_err());
+            assert!(clock.bind_captured_current(original()).is_err());
         }
     }
 
@@ -1121,12 +1305,16 @@ mod tests {
             return false;
         }
         let actual = found[0];
+        let signature: syn::Signature = syn::parse_quote!(fn retire_backup_app_native<'retired>(
+            &'retired mut self,
+        ) -> Result<RetiredBackupAppNative<'retired, 'role>>);
         let expected: syn::Block = syn::parse_quote!({
-            let mut retired = RetiredBackupAppNative {
+            let retired = RetiredBackupAppNative {
                 stage: self,
                 original: None,
+                completed: false,
             };
-            let stage = &mut retired.stage;
+            let stage = &mut *retired.stage;
             stage.require_current_role()?;
             ensure!(
                 stage.owner.role == NativeRole::AppHost,
@@ -1140,11 +1328,13 @@ mod tests {
             {
                 stage.acquisition.check_guard(stage.owner, stage.purpose)?;
                 let original = stage.acquisition.retire_owned(&mut stage.owner.clock)?;
+                let mut retired = retired;
                 retired.original = Some(original);
                 Ok(retired)
             }
         });
-        retirement_layout(&actual.block) == retirement_layout(&expected)
+        retirement_layout(&actual.sig) == retirement_layout(&signature)
+            && retirement_layout(&actual.block) == retirement_layout(&expected)
     }
 
     #[test]
@@ -1207,6 +1397,9 @@ mod tests {
             _=>None,
         }).unwrap();
         let expected: syn::Block = syn::parse_quote!({
+            if self.completed {
+                return;
+            }
             self.stage.owner.refused = true;
             self.stage.acquisition.refuse();
             if let Some(original) = &self.original {

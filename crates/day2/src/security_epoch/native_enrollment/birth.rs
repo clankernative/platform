@@ -22,6 +22,8 @@ use std::{
 const POLICY: &str = "/etc/day2/native-enrollment.json";
 const ISSUER: &str = "/usr/local/bin/day2-native-enrollment";
 
+use super::channel::IssuerCourierListener;
+
 pub(super) fn load_policy(acquisition: &mut NativeAcquisition) -> Result<EnrollmentPolicy> {
     let (policy, _file) = admit_policy(acquisition)?;
     Ok(policy)
@@ -74,6 +76,45 @@ const _: () = {
     assert_not_impl!(Sync);
     assert_not_impl!(serde::Serialize);
     assert_not_impl!(serde::Deserialize<'static>);
+    // Same owning-source family; the original policy assertions above remain
+    // intact. The raw courier resource cannot escape through sharing/getters.
+    macro_rules! assert_courier_not_impl {
+        ($bound:path) => {{
+            trait Ambiguous<T> {
+                fn check() {}
+            }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <IssuerCourierListener as Ambiguous<_>>::check;
+        }};
+    }
+    assert_courier_not_impl!(Clone);
+    assert_courier_not_impl!(Copy);
+    assert_courier_not_impl!(Default);
+    assert_courier_not_impl!(Send);
+    assert_courier_not_impl!(Sync);
+    assert_courier_not_impl!(std::fmt::Debug);
+    assert_courier_not_impl!(serde::Serialize);
+    assert_courier_not_impl!(serde::Deserialize<'static>);
+    assert_courier_not_impl!(std::ops::Deref);
+    assert_courier_not_impl!(rustix::fd::AsFd);
+    assert_courier_not_impl!(std::os::fd::AsRawFd);
+    macro_rules! assert_born_not_impl {
+        ($bound:path) => {{
+            trait Ambiguous<T> {
+                fn check() {}
+            }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <BornIssuer as Ambiguous<_>>::check;
+        }};
+    }
+    assert_born_not_impl!(Clone);
+    assert_born_not_impl!(Copy);
+    assert_born_not_impl!(Default);
+    assert_born_not_impl!(std::fmt::Debug);
+    assert_born_not_impl!(serde::Serialize);
+    assert_born_not_impl!(serde::Deserialize<'static>);
 };
 
 fn open_policy_file(path: &'static str, acquisition: &mut NativeAcquisition) -> Result<File> {
@@ -429,12 +470,30 @@ pub(super) struct IssuerOwner {
     pub certificate: IssuerCertificate,
     pub parent: MessageProcess,
     pub listener: Listener,
+    // Opaque physical ingress only. Its raw fields stay private in the channel
+    // owning child; exposing this holder supplies no descriptor or authority.
+    pub(super) courier: Option<IssuerCourierListener>,
+    // Construction privacy only, never an authentication/readiness witness.
+    // The private constructor appears only at the final authenticated birth.
+    _born: BornIssuer,
 }
+
+struct BornIssuer;
 
 impl IssuerOwner {
     pub(super) fn born() -> Result<Self> {
         let mut acquisition = NativeAcquisition::begin(5)?;
         let policy = load_policy(&mut acquisition)?;
+        // Install the whole pending destination BEFORE any setup or admitted
+        // self/parent observation. Every partial descriptor survives until this
+        // birth attempt closes, including a later native Err or unwind.
+        let mut courier = policy
+            .scheduled_backup
+            .as_ref()
+            .map(|_| IssuerCourierListener::empty());
+        if let Some(listener) = &mut courier {
+            listener.prepare(&mut acquisition)?;
+        }
         let mut current = SelfSnapshot::acquire(
             &policy.issuer_code,
             &mut acquisition,
@@ -490,6 +549,9 @@ impl IssuerOwner {
                 && parent.data() == grant_parent.data(),
             "native_enrollment_birth_binding"
         );
+        if let Some(listener) = &mut courier {
+            listener.check(&mut acquisition)?;
+        }
         current.check(&mut acquisition)?;
         parent.check_identity(&mut acquisition, &HashCosts::disabled())?;
         grant_parent.check_identity(&mut acquisition, &HashCosts::disabled())?;
@@ -499,6 +561,8 @@ impl IssuerOwner {
             certificate,
             parent,
             listener,
+            courier,
+            _born: BornIssuer,
         })
     }
 }

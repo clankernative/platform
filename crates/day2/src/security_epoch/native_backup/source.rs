@@ -170,6 +170,8 @@ pub(in crate::security_epoch) struct PendingArchiveTransferState {
     page_sending_attempted: bool,
     capture_posts_complete: bool,
     capture_sending_attempted: bool,
+    response_signing_attempted: bool,
+    publication_preparation_attempted: bool,
     refused: bool,
     pending: Option<crate::security_epoch::native_enrollment::ScheduledBackupPendingData>,
     envelope: Option<[u8; day2_completion_page::FRAME_BYTES]>,
@@ -177,6 +179,10 @@ pub(in crate::security_epoch) struct PendingArchiveTransferState {
     local: std::marker::PhantomData<std::rc::Rc<()>>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
     sending: Option<day2_completion_page::PendingPublication>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
+    prepared: Option<
+        Result<day2_completion_page::ReadyPublication, day2_completion_page::FailedPublication>,
+    >,
 }
 
 /// Resource-only storage owned by the actual outer saved action. It supplies
@@ -293,6 +299,214 @@ impl PendingPageBorrow<'_> {
 }
 
 impl PendingArchiveTransferState {
+    pub(in crate::security_epoch) fn send_controller_response_fixed(
+        &mut self,
+        requester: &mut crate::security_epoch::native_enrollment::ScheduledBackupRequesterLoan<'_>,
+        stage: &mut crate::security_epoch::native_enrollment::EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let requested = catch_unwind(AssertUnwindSafe(|| {
+            ensure!(
+                !self.refused
+                    && self.response_signing_attempted
+                    && self.capture_posts_complete
+                    && self.page_sending_attempted,
+                "backup_response_before_source_posts"
+            );
+            requester.send_controller_response_fixed(stage)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) {
+            self.refuse_data();
+            requester.refuse();
+            stage.refuse_serving();
+        }
+        match requested {
+            Err(panic) => resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(in crate::security_epoch) fn response_pending_data(
+        &mut self,
+    ) -> Result<(
+        Vec<u8>,
+        crate::security_epoch::native_enrollment::ScheduledBackupPendingData,
+        [u8; day2_completion_page::FRAME_BYTES],
+    )> {
+        let requested = (|| {
+            ensure!(
+                !std::mem::replace(&mut self.response_signing_attempted, true)
+                    && !self.refused
+                    && self.capture_posts_complete
+                    && self.page_sending_attempted,
+                "backup_response_signing_spent"
+            );
+            let raw = self.image_attempt.captured_pending_wire_data()?.to_vec();
+            let value: serde_json::Value = crate::json::decode(&raw)?;
+            let actual: crate::security_epoch::native_enrollment::ScheduledBackupPendingData =
+                serde_json::from_value(value)?;
+            let pending = self
+                .pending
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_pending_missing"))?;
+            ensure!(&actual == pending, "backup_response_pending_changed");
+            Ok((
+                raw,
+                actual,
+                self.envelope
+                    .ok_or_else(|| anyhow::anyhow!("backup_pending_envelope_missing"))?,
+            ))
+        })();
+        if requested.is_err() {
+            self.refuse_data();
+        }
+        requested
+    }
+
+    pub(in crate::security_epoch) fn receive_issuer_challenge_fixed(
+        &mut self,
+        requester: &mut crate::security_epoch::native_enrollment::ScheduledBackupRequesterLoan<'_>,
+        stage: &mut crate::security_epoch::native_enrollment::EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let requested = catch_unwind(AssertUnwindSafe(|| {
+            ensure!(
+                !self.refused && self.page_sending_attempted && self.capture_posts_complete,
+                "backup_source_challenge_before_page"
+            );
+            requester.receive_issuer_challenge_fixed(
+                stage,
+                self.pending
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("backup_pending_missing"))?,
+                self.envelope
+                    .ok_or_else(|| anyhow::anyhow!("backup_pending_envelope_missing"))?,
+            )
+        }));
+        if !matches!(&requested, Ok(Ok(()))) {
+            self.refuse_data();
+            requester.refuse();
+            stage.refuse_serving();
+        }
+        match requested {
+            Err(panic) => resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    /// The actual fixed transfer selects its SAME retained requester. This is
+    /// untrusted ACK custody only and cannot return successful completion.
+    pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
+        &mut self,
+        requester: &mut crate::security_epoch::native_enrollment::ScheduledBackupRequesterLoan<'_>,
+        stage: &mut crate::security_epoch::native_enrollment::EnrolledRoleStage<'_>,
+    ) -> Result<std::convert::Infallible> {
+        let requested = catch_unwind(AssertUnwindSafe(|| {
+            ensure!(
+                !self.refused
+                    && self.capture_posts_complete
+                    && self.capture_sending_attempted
+                    && self.page_sending_attempted
+                    && self.signing_attempted
+                    && self.pending.is_some(),
+                "backup_ack_transfer_not_sent"
+            );
+            requester.capture_ack_attempt_fixed(stage)
+        }));
+        self.refuse_data();
+        requester.refuse();
+        stage.refuse_serving();
+        match requested {
+            Err(panic) => resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    /// Fixed mechanical preparation on the actual sent page. Ready/Failed is
+    /// retained whole in this same outer action BEFORE any enclosing post,
+    /// including when prepare returns Err or unwinds. This is not ACK evidence
+    /// and has no publication, native-owner or successful handoff API.
+    fn prepare_publication_fixed(&mut self) -> Result<()> {
+        let requested = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let spent = std::mem::replace(&mut self.publication_preparation_attempted, true);
+            ensure!(
+                !spent
+                    && !self.refused
+                    && self.capture_posts_complete
+                    && self.capture_sending_attempted
+                    && self.page_sending_attempted
+                    && self.signing_attempted
+                    && self.pending.is_some(),
+                "backup_publication_preparation_spent"
+            );
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8")))]
+            {
+                anyhow::bail!("backup_completion_platform_unsupported");
+            }
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
+            {
+                ensure!(
+                    self.prepared.is_none(),
+                    "backup_publication_outcome_occupied"
+                );
+                self.sending
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("backup_pending_page_missing"))?
+                    .prepare()?;
+                Ok(())
+            }
+        }));
+        self.retain_publication_preparation(requested)
+    }
+
+    /// Only the fixed producer above supplies this actual caught result. This
+    /// private result join returns no page, owner or publication permission.
+    fn retain_publication_preparation(
+        &mut self,
+        requested: std::thread::Result<Result<()>>,
+    ) -> Result<()> {
+        // prepare borrows the page. Its failed or panicked attempt still owns
+        // the same backing; move the ENTIRE into_ready result, never only its
+        // error. No source/descriptor post or rethrow precedes installation.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
+        if self.publication_preparation_attempted
+            && self.prepared.is_none()
+            && let Some(page) = self.sending.take()
+        {
+            self.prepared = Some(page.into_ready());
+        }
+        if !matches!(&requested, Ok(Ok(()))) {
+            self.refuse_data();
+        }
+        match requested {
+            Err(panic) => resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(())) => {
+                #[cfg(not(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_has_atomic = "8"
+                )))]
+                {
+                    unreachable!("unsupported platform refused above")
+                }
+                #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
+                {
+                    match self.prepared.as_ref() {
+                        Some(Ok(_)) => Ok(()),
+                        Some(Err(failed)) => {
+                            let error = failed.error_data();
+                            self.refuse_data();
+                            Err(error.into())
+                        }
+                        None => {
+                            self.refuse_data();
+                            anyhow::bail!("backup_publication_outcome_missing")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Infallible field moves only. Caller installs this whole result before
     // any independent post; the actual Source remains a separate fixed loan.
     fn capture_data(image: super::archive::ImmutableArchiveImage) -> Self {
@@ -304,6 +518,8 @@ impl PendingArchiveTransferState {
             page_sending_attempted: false,
             capture_posts_complete: false,
             capture_sending_attempted: false,
+            response_signing_attempted: false,
+            publication_preparation_attempted: false,
             refused: false,
             pending: None,
             envelope: None,
@@ -311,6 +527,8 @@ impl PendingArchiveTransferState {
             local: std::marker::PhantomData,
             #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
             sending: None,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
+            prepared: None,
         }
     }
 
@@ -496,7 +714,18 @@ impl CapturedNativeBackupArchive<'_, '_, '_, '_, '_, '_, '_> {
             let source = &mut *self.source;
             source.loan.send_page_fixed(self.transfer)?;
             self.check_source()?;
-            anyhow::bail!("native_backup_recipient_supplier_unavailable")
+            let source = &mut *self.source;
+            source.loan.receive_issuer_challenge_fixed(self.transfer)?;
+            self.check_source()?;
+            let source = &mut *self.source;
+            source.loan.sign_controller_source_fixed(self.transfer)?;
+            self.check_source()?;
+            let source = &mut *self.source;
+            source.loan.send_controller_response_fixed(self.transfer)?;
+            self.check_source()?;
+            self.transfer.prepare_publication_fixed()?;
+            self.check_source()?;
+            self.source.loan.capture_ack_attempt_fixed(self.transfer)
         }));
         // These posts run even when preparation/signing/requester checks fail
         // before either send. The separately reopened readonly File stays in
@@ -1142,6 +1371,8 @@ mod tests {
                 page_sending_attempted: false,
                 capture_posts_complete: false,
                 capture_sending_attempted: false,
+                response_signing_attempted: false,
+                publication_preparation_attempted: false,
                 refused: false,
                 pending: None,
                 envelope: None,
@@ -1149,6 +1380,8 @@ mod tests {
                 local: std::marker::PhantomData,
                 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
                 sending: None,
+                #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
+                prepared: None,
             }
         });
         let expected_attempt: syn::Block = syn::parse_quote!({
@@ -1157,6 +1390,7 @@ mod tests {
                 identity: None,
                 commitment: None,
                 frame: None,
+                capture_packet: None,
                 attempted: false,
                 send_attempted: false,
                 refused: false,
@@ -1173,6 +1407,284 @@ mod tests {
                 .to_token_stream()
                 .to_string()
                 == expected_attempt.to_token_stream().to_string()
+    }
+
+    fn publication_preparation_guard(source: &str) -> bool {
+        let prepare = owned_method(
+            source,
+            "PendingArchiveTransferState",
+            "prepare_publication_fixed",
+        );
+        let retain = owned_method(
+            source,
+            "PendingArchiveTransferState",
+            "retain_publication_preparation",
+        );
+        let handoff = owned_method(source, "CapturedNativeBackupArchive", "handoff_fixed");
+        let p = prepare.block.to_token_stream().to_string();
+        let r = retain.block.to_token_stream().to_string();
+        let h = handoff.block.to_token_stream().to_string();
+        let field: syn::Type = syn::parse_quote!(
+            Option<
+                Result<
+                    day2_completion_page::ReadyPublication,
+                    day2_completion_page::FailedPublication,
+                >,
+            >
+        );
+        // A trailing generic comma is layout only. Keep every type/path and
+        // generic argument exact while accepting native formatter layout.
+        let type_tokens = |value: &syn::Type| {
+            value
+                .to_token_stream()
+                .to_string()
+                .replace(", >", " >")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let parsed = syn::parse_file(source).unwrap();
+        let whole_outcome = parsed.items.iter().any(|item| match item {
+            syn::Item::Struct(item) if item.ident == "PendingArchiveTransferState" => {
+                item.fields.iter().any(|f| {
+                    f.ident.as_ref().is_some_and(|n| n == "prepared")
+                        && type_tokens(&f.ty) == type_tokens(&field)
+                })
+            }
+            _ => false,
+        });
+        whole_outcome
+            && matches!(prepare.vis, syn::Visibility::Inherited)
+            && matches!(retain.vis, syn::Visibility::Inherited)
+            && ordered(
+                &p,
+                &[
+                    "let requested = catch_unwind",
+                    "std :: mem :: replace (& mut self . publication_preparation_attempted , true)",
+                    "! spent && ! self . refused",
+                    "self . capture_posts_complete",
+                    "self . page_sending_attempted",
+                    "self . prepared . is_none",
+                    "self . sending . as_mut",
+                    ". prepare () ?",
+                    "self . retain_publication_preparation (requested)",
+                ],
+            )
+            && p.matches(". prepare ()").count() == 1
+            && p.matches("self . retain_publication_preparation (requested)")
+                .count()
+                == 1
+            && ordered(
+                &r,
+                &[
+                    "self . publication_preparation_attempted && self . prepared . is_none",
+                    "let Some (page) = self . sending . take ()",
+                    "self . prepared = Some (page . into_ready ())",
+                    "if ! matches ! (& requested",
+                    "self . refuse_data ()",
+                    "match requested",
+                    "Err (panic) => resume_unwind (panic)",
+                    "Ok (Err (error)) => Err (error)",
+                    "match self . prepared . as_ref ()",
+                    "Some (Ok (_)) => Ok (())",
+                    "failed . error_data ()",
+                ],
+            )
+            && r.matches("self . prepared =").count() == 1
+            && r.matches("self . sending . take ()").count() == 1
+            && !r.contains(" ?")
+            && ![
+                "prepared = None",
+                "publication_preparation_attempted = false",
+                ". publish (",
+                "drop (",
+                "dispose (",
+                "unwrap_err (",
+            ]
+            .iter()
+            .any(|bad| p.contains(bad) || r.contains(bad))
+            && ordered(
+                &h,
+                &[
+                    "source . loan . send_page_fixed (self . transfer) ?",
+                    "self . check_source () ?",
+                    "self . transfer . prepare_publication_fixed () ?",
+                    "self . check_source () ?",
+                    "self . source . loan . capture_ack_attempt_fixed (self . transfer)",
+                    "let source = catch_unwind",
+                    "let descriptor = catch_unwind",
+                ],
+            )
+            && h.matches("self . transfer . prepare_publication_fixed ()")
+                .count()
+                == 1
+    }
+
+    #[test]
+    fn actual_publication_preparation_retains_whole_outcome_before_every_post_and_primary_return() {
+        let source = include_str!("source.rs")
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap();
+        assert!(publication_preparation_guard(source));
+        for (from, to) in [
+            (".prepare()?;", ";"),
+            ("self.retain_publication_preparation(requested)", "Ok(())"),
+            (
+                "self.prepared = Some(page.into_ready());",
+                "self.prepared = Some(page.into_ready()); self.prepared = None;",
+            ),
+            (
+                "self.prepared = Some(page.into_ready());",
+                "self.prepared = Some(Ok(page.into_ready().map_err(|failure| failure.error_data())?));",
+            ),
+            (
+                "self.prepared = Some(page.into_ready());",
+                "drop(page.into_ready());",
+            ),
+            (
+                "self.prepared = Some(page.into_ready());",
+                "self.prepared = Some(page.into_ready()); self.publication_preparation_attempted = false;",
+            ),
+            ("self.transfer.prepare_publication_fixed()?;", ""),
+            (
+                "self.transfer.prepare_publication_fixed()?;",
+                "self.transfer.prepare_publication_fixed()?; self.transfer.prepare_publication_fixed()?;",
+            ),
+        ] {
+            assert_eq!(source.matches(from).count(), 1, "mutation target changed");
+            assert!(
+                !publication_preparation_guard(&source.replacen(from, to, 1)),
+                "preparation mutation admitted"
+            );
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
+    fn real_mechanical_preparation_fixture() -> Result<(
+        PendingArchiveTransferState,
+        day2_completion_page::ReceivedData,
+    )> {
+        use base64::Engine;
+        use rustix::fd::AsFd;
+        let (image, _unused_peer) = super::super::archive::resource_lifetime_fixture_data()?;
+        // Deliberately invalid historical image/signature DATA: no Source,
+        // enrolled role, CREATE owner or recipient authority is constructed.
+        let binding = day2_completion_page::Binding {
+            controller: [1; 32],
+            requester: [2; 32],
+            connection: [3; 32],
+            requester_nonce: [4; 32],
+            controller_nonce: [5; 32],
+            original: [6; 32],
+            operation: [7; 32],
+            intent: [8; 32],
+            image: [9; 32],
+            destination: [10; 32],
+        };
+        let fresh = day2_completion_page::FreshPage::create(binding)?;
+        let frame = fresh.pending_envelope_data();
+        let (left, right) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::SEQPACKET,
+            rustix::net::SocketFlags::CLOEXEC,
+            None,
+        )?;
+        rustix::net::sockopt::set_socket_passcred(&right, true)?;
+        rustix::net::sockopt::set_socket_passpidfd(&right, true)?;
+        let mut page = fresh.into_pending_attempt();
+        page.send_pending(left.as_fd())?;
+        let mut actual_frame = [0; day2_completion_page::FRAME_BYTES];
+        let packet = rustix::net::recv_pidfd_rights_packet(
+            &right,
+            &mut [std::io::IoSliceMut::new(&mut actual_frame)],
+            rustix::net::PidfdRightsCount::One,
+        )?;
+        assert_eq!(packet.packet.bytes, actual_frame.len());
+        let rustix::net::ReceivedPidfdRights::One(descriptor) = packet.rights else {
+            anyhow::bail!("wrong mechanical page fixture rights")
+        };
+        let mut observed = day2_completion_page::ReceivedData::capture_data(descriptor);
+        observed.validate_data(actual_frame, binding)?;
+        let mut state = PendingArchiveTransferState::capture_data(image);
+        state.sending = Some(page);
+        state.capture_posts_complete = true;
+        state.capture_sending_attempted = true;
+        state.page_sending_attempted = true;
+        state.signing_attempted = true;
+        state.pending = Some(serde_json::from_value(
+            serde_json::json!({"data":{"issuer":day2_capabilities::Digest::new(b"synthetic issuer comparison"),"policy":day2_capabilities::Digest::new(b"synthetic policy comparison"),"controller_key":"not an admitted key","envelope":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(frame)},"signature":"not an admitted signature"}),
+        )?);
+        Ok((state, observed))
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
+    #[test]
+    fn real_prepared_page_stays_pending_without_known_and_spends_once() -> Result<()> {
+        let (mut state, observed) = real_mechanical_preparation_fixture()?;
+        state.prepare_publication_fixed()?;
+        assert!(
+            state.publication_preparation_attempted
+                && state.sending.is_none()
+                && matches!(state.prepared, Some(Ok(_)))
+        );
+        assert_eq!(
+            observed.state_data()?,
+            day2_completion_page::StateData::Pending
+        );
+        assert!(state.prepare_publication_fixed().is_err());
+        assert!(state.refused && matches!(state.prepared, Some(Ok(_))));
+        assert_eq!(
+            observed.state_data()?,
+            day2_completion_page::StateData::Pending
+        );
+        drop(state);
+        assert_eq!(
+            observed.state_data()?,
+            day2_completion_page::StateData::Refused
+        );
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_has_atomic = "8"))]
+    #[test]
+    fn real_failed_or_panicked_preparation_keeps_both_outcomes_and_original_failure() -> Result<()>
+    {
+        for panic in [false, true] {
+            let (mut state, observed) = real_mechanical_preparation_fixture()?;
+            state.sending.as_mut().unwrap().prepare()?;
+            if panic {
+                state.publication_preparation_attempted = true;
+                let requested = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+                    std::panic::panic_any(73_u8)
+                }));
+                let actual = catch_unwind(AssertUnwindSafe(|| {
+                    state.retain_publication_preparation(requested)
+                }));
+                assert_eq!(*actual.unwrap_err().downcast::<u8>().unwrap(), 73);
+                assert!(matches!(state.prepared, Some(Ok(_))));
+            } else {
+                // Actual duplicate prepare fails in the ABI, before result
+                // conversion. That same backing survives as FailedPublication.
+                let error = state.prepare_publication_fixed().unwrap_err();
+                let Some(Err(failed)) = &state.prepared else {
+                    anyhow::bail!("lost failed mechanical owner")
+                };
+                assert_eq!(
+                    error.downcast_ref::<day2_completion_page::Error>(),
+                    Some(&failed.error_data())
+                );
+            }
+            assert!(state.refused && state.sending.is_none() && state.prepared.is_some());
+            state.refuse_data();
+            assert!(state.prepared.is_some());
+            drop(state);
+            assert_eq!(
+                observed.state_data()?,
+                day2_completion_page::StateData::Refused
+            );
+        }
+        Ok(())
     }
 
     fn native_capture_send_guard(source: &str) -> bool {
@@ -1299,12 +1811,14 @@ mod tests {
                     "self . check_descriptor_data () ?",
                     "let descriptor = self . readonly . as_ref ()",
                     "let frame = self . frame . as_ref ()",
+                    "self . capture_packet = Some",
                     "encode_scheduled_backup_capture_data (pending , frame",
+                    "let packet = self . capture_packet . as_ref ()",
                     "let descriptors = [descriptor . as_fd () , exclusion . as_fd ()]",
                     "cmsg_space ! (ScmRights (2))",
                     "ScmRights (& descriptors)",
                     "let bytes = rustix :: net :: sendmsg",
-                    "socket , & [IoSlice :: new (& packet)]",
+                    "socket , & [IoSlice :: new (packet)]",
                     "SendFlags :: DONTWAIT | SendFlags :: NOSIGNAL",
                     "bytes == packet . len ()",
                     "let checked =",
@@ -1557,6 +2071,13 @@ mod tests {
                 "[descriptor . as_fd () , exclusion . as_fd ()]",
                 "[exclusion . as_fd () , descriptor . as_fd ()]",
             ),
+            (true, "self . capture_packet = Some", "let unrelated = Some"),
+            (
+                true,
+                "self . capture_packet . as_ref ()",
+                "other_packet . as_ref ()",
+            ),
+            (true, "IoSlice :: new (packet)", "IoSlice :: new (frame)"),
             (true, "ScmRights (2)", "ScmRights (1)"),
             (true, "bytes == packet . len ()", "bytes > 0"),
             (true, "let checked =", "let unrelated ="),
@@ -1866,18 +2387,14 @@ mod tests {
         ) {
             return false;
         }
-        let capture_method = owned_method(
-            action,
-            "RetainedScheduledBackupAction",
-            "capture_and_handoff",
-        );
+        let capture_method = owned_method(action, "ScheduledBackupCaptureAttempt", "capture_fixed");
         let Some(linux) =
             crate::security_epoch::native_enrollment::linux_source_body(&capture_method)
         else {
             return false;
         };
         let expected_post: syn::Stmt = syn::parse_quote!(
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.action.check()));
         );
         if linux
             .stmts
@@ -1895,14 +2412,14 @@ mod tests {
         ordered(
             &capture,
             &[
-                "transfer_resources : std :: ptr :: from_ref (& self . parent . transfer_resources)",
-                "& mut self . parent . transfer_resources",
-                "pending . capture_and_handoff (metadata)",
+                "transfer_resources : std :: ptr :: from_ref (& self . action . parent . transfer_resources)",
+                "& mut self . action . parent . transfer_resources",
+                "pending . capture_and_handoff (self . metadata)",
                 "let checked",
-                "self . check ()",
+                "self . action . check ()",
                 "settle (requested , checked)",
             ],
-        ) && !capture.contains("self . parent . transfer_resources =")
+        ) && !capture.contains("self . action . parent . transfer_resources =")
             && !archive.contains(". state . take (")
     }
 
@@ -1936,6 +2453,22 @@ mod tests {
                 });
             }
         }
+        let parsed = syn::parse_file(immutable)
+            .unwrap()
+            .to_token_stream()
+            .to_string();
+        let constructor = owned_method(&parsed, "ImageDescriptorAttempt", "capture_data");
+        let actual = constructor.to_token_stream().to_string();
+        assert_eq!(actual.matches("capture_packet : None").count(), 1);
+        let occupied = actual.replacen(
+            "capture_packet : None",
+            "capture_packet : Some (foreign_packet ())",
+            1,
+        );
+        assert!(!inert_transfer_capture_guard(
+            source,
+            &parsed.replacen(&actual, &occupied, 1)
+        ));
     }
 
     #[test]
@@ -1997,30 +2530,26 @@ mod tests {
                 &bootstrap
             ));
         }
-        let actual = owned_method(
-            &action,
-            "RetainedScheduledBackupAction",
-            "capture_and_handoff",
-        )
-        .to_token_stream()
-        .to_string();
+        let actual = owned_method(&action, "ScheduledBackupCaptureAttempt", "capture_fixed")
+            .to_token_stream()
+            .to_string();
         assert_eq!(action.matches(&actual).count(), 1);
         let before = "let checked";
         assert_eq!(actual.matches(before).count(), 1);
-        let changed=actual.replacen(before,"self.parent.transfer_resources=crate::security_epoch::native_backup::PendingTransferResources::capture_data(); let checked",1);
+        let changed=actual.replacen(before,"self.action.parent.transfer_resources=crate::security_epoch::native_backup::PendingTransferResources::capture_data(); let checked",1);
         assert!(!outer_resource_owner_guard(
             &source,
             &action.replacen(&actual, &changed, 1),
             &bootstrap
         ));
         let post: syn::Stmt = syn::parse_quote!(
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.action.check()));
         );
         let post = post.to_token_stream().to_string();
         assert_eq!(actual.matches(&post).count(), 1);
         for mutated in [
             "let checked = Ok(Ok(()));",
-            "let checked = if requested.is_ok() { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check())) } else { Ok(Ok(())) };",
+            "let checked = if requested.is_ok() { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.action.check())) } else { Ok(Ok(())) };",
         ] {
             let mutated: syn::Stmt = syn::parse_str(mutated).unwrap();
             assert!(!outer_resource_owner_guard(
@@ -4028,7 +4557,13 @@ mod source_close_controls {
             .unwrap();
         let expected: syn::Block = syn::parse_quote!({
             ensure!(
-                !matches!(body, Body::Restore { .. } | Body::BackupSourceClosed { .. }),
+                !matches!(
+                    body,
+                    Body::Restore { .. }
+                        | Body::BackupSourceClosed { .. }
+                        | Body::BackupSourceStopped { .. }
+                        | Body::BackupAppDisposed { .. }
+                ),
                 "restore_peer_requires_owning_supplier"
             );
             Ok(())

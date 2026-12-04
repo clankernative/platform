@@ -363,7 +363,7 @@ fn enrolled_self_guard_requires_unconditional_fallible_checks_of_the_actual_requ
     }
 }
 
-fn owned_request_borrow_shape(source: &str) -> bool {
+pub(super) fn owned_request_borrow_shape(source: &str) -> bool {
     fn field(expression: &syn::Expr, member: &str) -> bool {
         matches!(expression, syn::Expr::Field(value)
             if matches!(&value.member, syn::Member::Named(name) if name == member)
@@ -402,6 +402,26 @@ fn owned_request_borrow_shape(source: &str) -> bool {
     let [function] = functions.as_slice() else {
         return false;
     };
+    let bindings = source.items.iter().filter_map(|item| {
+        let syn::Item::Impl(owner) = item else { return None; };
+        if !matches!(&*owner.self_ty, syn::Type::Path(path) if path.path.is_ident("EnrolledProcessRoleOwner")) {
+            return None;
+        }
+        owner.items.iter().find_map(|item| match item {
+            syn::ImplItem::Fn(function) if function.sig.ident == "check_saved_request" => Some(function),
+            _ => None,
+        })
+    }).collect::<Vec<_>>();
+    let [binding] = bindings.as_slice() else {
+        return false;
+    };
+    let actual_validation = function.block.stmts.len() == 4
+        && matches!(function.block.stmts.first(), Some(syn::Stmt::Local(local))
+        if matches!(&local.pat, syn::Pat::Ident(name) if name.ident == "deadline")
+        && local.init.as_ref().is_some_and(|init| matches!(&*init.expr, syn::Expr::Try(attempt)
+            if matches!(&*attempt.expr, syn::Expr::MethodCall(call)
+                if path(&call.receiver, "self") && call.method == "check_saved_request"
+                && call.args.len() == 1 && path(&call.args[0], "request")))));
     let inputs = function.sig.inputs.iter().collect::<Vec<_>>();
     let [syn::FnArg::Receiver(owner), syn::FnArg::Typed(request)] = inputs.as_slice() else {
         return false;
@@ -440,7 +460,7 @@ fn owned_request_borrow_shape(source: &str) -> bool {
     {
         return false;
     }
-    let Some(result_body) = function.block.stmts.iter().find_map(|statement| {
+    let Some(result_body) = binding.block.stmts.iter().find_map(|statement| {
         let syn::Stmt::Local(local) = statement else {
             return None;
         };
@@ -463,6 +483,14 @@ fn owned_request_borrow_shape(source: &str) -> bool {
     }) else {
         return false;
     };
+    let native_local = matches!(result_body.stmts.first(), Some(syn::Stmt::Expr(syn::Expr::Try(attempt), Some(_)))
+        if matches!(&*attempt.expr, syn::Expr::MethodCall(call)
+            if call.method == "check_local" && path(&call.receiver, "self") && call.args.is_empty()));
+    let unfinished = result_body.stmts.iter().any(|statement| {
+        matches!(statement,
+        syn::Stmt::Macro(statement) if statement.mac.path.is_ident("ensure")
+            && statement.mac.tokens.to_string().replace(' ', "").starts_with("!request.finished,"))
+    });
     let original_interval = result_body.stmts.iter().filter(|statement| {
         let syn::Stmt::Local(local) = statement else { return false; };
         let syn::Pat::Tuple(tuple) = &local.pat else { return false; };
@@ -541,6 +569,7 @@ fn owned_request_borrow_shape(source: &str) -> bool {
     }
     let mut copied = CopiedOriginal::default();
     syn::visit::Visit::visit_block(&mut copied, &function.block);
+    syn::visit::Visit::visit_block(&mut copied, &binding.block);
     let stage_check = function
         .block
         .stmts
@@ -551,7 +580,10 @@ fn owned_request_borrow_shape(source: &str) -> bool {
                 if call.method == "check" && path(&call.receiver, "stage") && call.args.is_empty()))
         })
         .count();
-    original_interval == 1
+    actual_validation
+        && native_local
+        && unfinished
+        && original_interval == 1
         && actual_owner
         && bound_owner
         && actual_borrow
@@ -1843,39 +1875,40 @@ fn frozen_publication_source(source: &str) -> anyhow::Result<bool> {
         }))
 }
 
-fn issuer_loop_keeps_the_same_closure(source: &str) -> anyhow::Result<bool> {
+fn issuer_loop_keeps_the_same_closure(service: &str, root: &str) -> anyhow::Result<bool> {
     use quote::ToTokens as _;
     use syn::visit::Visit as _;
-    let file = syn::parse_file(source)?;
-    let runs: Vec<_> = file
+    let file = syn::parse_file(service)?;
+    let roots = syn::parse_file(root)?;
+    let runs = file
         .items
         .iter()
         .filter_map(|item| match item {
             syn::Item::Fn(item) if item.sig.ident == "run" => Some(item),
             _ => None,
         })
-        .collect();
-    if runs.len() != 1 {
+        .collect::<Vec<_>>();
+    let [run] = runs.as_slice() else {
         return Ok(false);
-    }
-    let expected: syn::Stmt = syn::parse_str("let mut issuance = Issuance::Open;")?;
-    let declarations: Vec<_> = runs[0]
+    };
+    let expected: syn::Stmt = syn::parse_quote!(let mut state = IssuerState::capture(&issuer););
+    let declarations = run
         .block
         .stmts
         .iter()
         .enumerate()
-        .filter(|(_, stmt)| {
-            stmt.to_token_stream().to_string() == expected.to_token_stream().to_string()
+        .filter_map(|(i, s)| {
+            (s.to_token_stream().to_string() == expected.to_token_stream().to_string()).then_some(i)
         })
-        .map(|(i, _)| i)
-        .collect();
-    if declarations.len() != 1 {
-        return Ok(false);
-    }
-    let Some(syn::Stmt::Expr(syn::Expr::Loop(_), _)) = runs[0].block.stmts.last() else {
+        .collect::<Vec<_>>();
+    let [declaration] = declarations.as_slice() else {
         return Ok(false);
     };
-    if declarations[0] >= runs[0].block.stmts.len() - 1 {
+    if !matches!(
+        run.block.stmts.last(),
+        Some(syn::Stmt::Expr(syn::Expr::Loop(_), _))
+    ) || *declaration >= run.block.stmts.len() - 1
+    {
         return Ok(false);
     }
     #[derive(Default)]
@@ -1883,38 +1916,208 @@ fn issuer_loop_keeps_the_same_closure(source: &str) -> anyhow::Result<bool> {
         bindings: usize,
         references: usize,
         forwarded: usize,
+        resets: usize,
     }
     impl<'a> syn::visit::Visit<'a> for Uses {
         fn visit_pat_ident(&mut self, p: &'a syn::PatIdent) {
-            self.bindings += usize::from(p.ident == "issuance");
+            self.bindings += usize::from(p.ident == "state");
+            self.resets += usize::from(p.ident == "issuance");
             syn::visit::visit_pat_ident(self, p);
         }
         fn visit_expr_path(&mut self, p: &'a syn::ExprPath) {
-            self.references += usize::from(p.path.is_ident("issuance"));
+            self.references += usize::from(p.path.is_ident("state"));
+            self.resets += usize::from(p.path.to_token_stream().to_string() == "Issuance :: Open");
+            syn::visit::visit_expr_path(self, p);
+        }
+        fn visit_expr_method_call(&mut self, call: &'a syn::ExprMethodCall) {
+            let expected: syn::ExprMethodCall = syn::parse_quote!(
+                super::channel::IssuerRequestRoot::capture(&mut issuer)
+                    .run_once(&mut state, &mut recorder)
+            );
+            self.forwarded += usize::from(
+                call.to_token_stream().to_string() == expected.to_token_stream().to_string(),
+            );
+            syn::visit::visit_expr_method_call(self, call);
+        }
+    }
+    let mut uses = Uses::default();
+    uses.visit_block(&run.block);
+    if (uses.bindings, uses.references, uses.forwarded, uses.resets) != (1, 1, 1, 0) {
+        return Ok(false);
+    }
+    let methods = |name: &str, owner: &str| {
+        file.items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Impl(item)
+                    if item.trait_.is_none()
+                        && item.self_ty.to_token_stream().to_string() == owner =>
+                {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .flat_map(|item| &item.items)
+            .filter_map(move |item| match item {
+                syn::ImplItem::Fn(item) if item.sig.ident == name => Some(item),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let captures = methods("capture", "IssuerState");
+    let [capture] = captures.as_slice() else {
+        return Ok(false);
+    };
+    let Some(syn::Stmt::Expr(syn::Expr::Struct(initial), None)) = capture.block.stmts.first()
+    else {
+        return Ok(false);
+    };
+    if capture.block.stmts.len() != 1
+        || initial.path.to_token_stream().to_string() != "Self"
+        || initial
+            .fields
+            .iter()
+            .filter(|f| {
+                f.member.to_token_stream().to_string() == "issuance"
+                    && f.expr.to_token_stream().to_string() == "Issuance :: Open"
+            })
+            .count()
+            != 1
+    {
+        return Ok(false);
+    }
+    let serves = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Fn(item) if item.sig.ident == "serve" => Some(item),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [serve] = serves.as_slice() else {
+        return Ok(false);
+    };
+    let guard: syn::Stmt = syn::parse_quote!(state.require_issuer(issuer)?;);
+    let fields: syn::Stmt = syn::parse_quote!(let IssuerState{enrolled,issuance,..}=state;);
+    if serve.block.stmts.len() < 2
+        || serve.block.stmts[0].to_token_stream().to_string() != guard.to_token_stream().to_string()
+        || serve.block.stmts[1].to_token_stream().to_string()
+            != fields.to_token_stream().to_string()
+    {
+        return Ok(false);
+    }
+    let root_methods = |name: &str| {
+        roots
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Impl(item)
+                    if item.trait_.is_none()
+                        && item.self_ty.to_token_stream().to_string()
+                            == "IssuerRequestRoot < 'issuer >" =>
+                {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .flat_map(|item| &item.items)
+            .filter_map(move |item| match item {
+                syn::ImplItem::Fn(item) if item.sig.ident == name => Some(item),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let once = root_methods("run_once");
+    let selected = root_methods("serve_selected");
+    let ([once], [selected]) = (once.as_slice(), selected.as_slice()) else {
+        return Ok(false);
+    };
+    // Require the actual top-level served result, not an occurrence in a
+    // dead block, another method, or a test-only decoy.
+    let expected: syn::Stmt = syn::parse_quote!(let served=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{costs.measure(Operation::Serve,||self.serve_selected(state,&costs))})););
+    let served=once.block.stmts.iter().filter(|s|matches!(s,syn::Stmt::Local(local)if matches!(&local.pat,syn::Pat::Ident(p)if p.ident=="served"))).collect::<Vec<_>>();
+    let [served] = served.as_slice() else {
+        return Ok(false);
+    };
+    if served.to_token_stream().to_string() != expected.to_token_stream().to_string() {
+        return Ok(false);
+    }
+    let guard: syn::Stmt = syn::parse_quote!(state.require_issuer(self.issuer)?;);
+    if selected
+        .block
+        .stmts
+        .first()
+        .is_none_or(|s| s.to_token_stream().to_string() != guard.to_token_stream().to_string())
+    {
+        return Ok(false);
+    }
+    let Some(syn::Stmt::Expr(syn::Expr::Match(branches), None)) = selected.block.stmts.last()
+    else {
+        return Ok(false);
+    };
+    let selector: syn::Expr =
+        syn::parse_quote!(self.purpose.context("native_issuer_purpose_missing")?);
+    if branches.expr.to_token_stream().to_string() != selector.to_token_stream().to_string() {
+        return Ok(false);
+    }
+    let arms = branches
+        .arms
+        .iter()
+        .filter(|arm| arm.pat.to_token_stream().to_string() == "Purpose :: Enrollment")
+        .collect::<Vec<_>>();
+    let [arm] = arms.as_slice() else {
+        return Ok(false);
+    };
+    let expected: syn::Expr = syn::parse_quote!(service::serve(
+        self.issuer,
+        state,
+        self.channel
+            .as_mut()
+            .context("native_issuer_channel_missing")?,
+        self.original.as_mut().expect("same request original"),
+        costs,
+        &mut self.native,
+    ));
+    if arm.guard.is_some()
+        || arm.body.to_token_stream().to_string() != expected.to_token_stream().to_string()
+    {
+        return Ok(false);
+    }
+    #[derive(Default)]
+    struct Shadows(usize);
+    impl<'a> syn::visit::Visit<'a> for Shadows {
+        fn visit_pat_ident(&mut self, p: &'a syn::PatIdent) {
+            self.0 += usize::from(p.ident == "state" || p.ident == "issuance");
+            syn::visit::visit_pat_ident(self, p);
+        }
+        fn visit_expr_path(&mut self, p: &'a syn::ExprPath) {
+            self.0 += usize::from(p.path.to_token_stream().to_string() == "Issuance :: Open");
             syn::visit::visit_expr_path(self, p);
         }
         fn visit_expr_call(&mut self, call: &'a syn::ExprCall) {
-            if matches!(&*call.func,syn::Expr::Path(path) if path.path.is_ident("serve"))
-                && call.args.len() == 7
-                && matches!(&call.args[2],syn::Expr::Reference(r) if r.mutability.is_some() && matches!(&*r.expr,syn::Expr::Path(p) if p.path.is_ident("issuance")))
-                && matches!(&call.args[6],syn::Expr::Reference(r) if r.mutability.is_some() && matches!(&*r.expr,syn::Expr::Path(p) if p.path.is_ident("attempt")))
-            {
-                self.forwarded += 1;
+            if let syn::Expr::Path(p) = &*call.func {
+                self.0 +=
+                    usize::from(p.path.to_token_stream().to_string() == "IssuerState :: capture");
             }
             syn::visit::visit_expr_call(self, call);
         }
     }
-    let mut uses = Uses::default();
-    uses.visit_block(&runs[0].block);
-    Ok(uses.bindings == 1 && uses.references == 1 && uses.forwarded == 1)
+    let mut shadows = Shadows::default();
+    shadows.visit_block(&once.block);
+    shadows.visit_block(&selected.block);
+    Ok(shadows.0 == 0)
 }
 
 #[test]
 fn actual_issuer_loop_does_not_reconstruct_closure_on_each_request() -> anyhow::Result<()> {
     use quote::ToTokens as _;
     let source = include_str!("service.rs");
-    assert!(issuer_loop_keeps_the_same_closure(source)?);
-    for mutation in 0..2 {
+    let root = include_str!("channel/issuer_request.rs");
+    assert!(issuer_loop_keeps_the_same_closure(source, root)?);
+    for stmt in [
+        "let mut state = IssuerState::capture(&issuer);",
+        "state.issuance = Issuance::Open;",
+    ] {
         let mut file = syn::parse_file(source)?;
         let run = file
             .items
@@ -1927,31 +2130,39 @@ fn actual_issuer_loop_does_not_reconstruct_closure_on_each_request() -> anyhow::
         let syn::Stmt::Expr(syn::Expr::Loop(body), _) = run.block.stmts.last_mut().unwrap() else {
             unreachable!()
         };
-        body.body.stmts.insert(
-            0,
-            if mutation == 0 {
-                syn::parse_str("let mut issuance = Issuance::Open;")?
-            } else {
-                syn::parse_str("issuance = Issuance::Open;")?
-            },
-        );
+        body.body.stmts.insert(0, syn::parse_str(stmt)?);
         assert!(!issuer_loop_keeps_the_same_closure(
-            &file.to_token_stream().to_string()
+            &file.to_token_stream().to_string(),
+            root
         )?);
     }
-    // The seventh argument is the actual enclosing resource root. Neither
-    // dropping it nor reconstructing a temporary can satisfy this same call.
+    let file = syn::parse_file(source)?;
+    let actual = file.to_token_stream().to_string();
+    let from: syn::ExprMethodCall = syn::parse_quote!(
+        super::channel::IssuerRequestRoot::capture(&mut issuer).run_once(&mut state, &mut recorder)
+    );
+    let from = from.to_token_stream().to_string();
+    assert_eq!(actual.matches(&from).count(), 1);
+    let foreign: syn::ExprMethodCall = syn::parse_quote!(
+        super::channel::IssuerRequestRoot::capture(&mut issuer)
+            .run_once(&mut foreign, &mut recorder)
+    );
+    assert!(!issuer_loop_keeps_the_same_closure(
+        &actual.replacen(&from, &foreign.to_token_stream().to_string(), 1),
+        root
+    )?);
     #[derive(Default)]
     struct Find(Vec<syn::ExprCall>);
-    impl<'ast> syn::visit::Visit<'ast> for Find {
-        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-            if matches!(&*call.func, syn::Expr::Path(path) if path.path.is_ident("serve")) {
+    impl<'a> syn::visit::Visit<'a> for Find {
+        fn visit_expr_call(&mut self, call: &'a syn::ExprCall) {
+            if matches!(&*call.func,syn::Expr::Path(p)if p.path.to_token_stream().to_string()=="service :: serve")
+            {
                 self.0.push(call.clone());
             }
             syn::visit::visit_expr_call(self, call);
         }
     }
-    let file = syn::parse_file(source)?;
+    let file = syn::parse_file(root)?;
     let actual = file.to_token_stream().to_string();
     let mut found = Find::default();
     syn::visit::Visit::visit_file(&mut found, &file);
@@ -1959,16 +2170,85 @@ fn actual_issuer_loop_does_not_reconstruct_closure_on_each_request() -> anyhow::
     let call = &found.0[0];
     let target = call.to_token_stream().to_string();
     assert_eq!(actual.matches(&target).count(), 1);
-    for remove in [true, false] {
+    for mutation in 0..3 {
         let mut changed = call.clone();
-        if remove {
-            changed.args.pop();
-        } else {
-            changed.args[6] = syn::parse_quote!(&mut IssuerConnectionAttempt::empty());
-        }
+        match mutation {
+            0 => {
+                changed.args.pop();
+            }
+            1 => changed.args[5] = syn::parse_quote!(&mut IssuerConnectionAttempt::empty()),
+            2 => changed.args[1] = syn::parse_quote!(&mut foreign),
+            _ => unreachable!(),
+        };
         let changed = actual.replacen(&target, &changed.to_token_stream().to_string(), 1);
-        assert!(!issuer_loop_keeps_the_same_closure(&changed)?);
+        assert!(!issuer_loop_keeps_the_same_closure(source, &changed)?);
     }
+    // A matching call in another/dead method cannot repair a wrong live
+    // entry. This would fool a whole-file occurrence counter.
+    let forward: syn::ExprMethodCall = syn::parse_quote!(self.serve_selected(state, &costs));
+    let target = forward.to_token_stream().to_string();
+    assert_eq!(actual.matches(&target).count(), 1);
+    let foreign: syn::ExprMethodCall = syn::parse_quote!(self.serve_selected(foreign, &costs));
+    let mut changed =
+        syn::parse_file(&actual.replacen(&target, &foreign.to_token_stream().to_string(), 1))?;
+    let decoy: syn::Item = syn::parse_quote!(
+        impl<'issuer> IssuerRequestRoot<'issuer> {
+            fn decoy(&mut self, state: &mut IssuerState, costs: &Costs) -> Result<()> {
+                if false {
+                    let _ = self.serve_selected(state, &costs);
+                }
+                Ok(())
+            }
+        }
+    );
+    changed.items.push(decoy);
+    assert!(!issuer_loop_keeps_the_same_closure(
+        source,
+        &changed.to_token_stream().to_string()
+    )?);
+    let mut changed = call.clone();
+    changed.args[1] = syn::parse_quote!(&mut foreign);
+    let mut changed = syn::parse_file(&actual.replacen(
+        &call.to_token_stream().to_string(),
+        &changed.to_token_stream().to_string(),
+        1,
+    ))?;
+    let decoy: syn::Item = syn::parse_quote!(impl<'issuer> IssuerRequestRoot<'issuer>{fn decoy(&mut self,state:&mut IssuerState,costs:&Costs)->Result<()>{if false{let _=#call;}Ok(())}});
+    changed.items.push(decoy);
+    assert!(!issuer_loop_keeps_the_same_closure(
+        source,
+        &changed.to_token_stream().to_string()
+    )?);
+    let mut changed = syn::parse_file(root)?;
+    let implementation = changed
+        .items
+        .iter_mut()
+        .find_map(|item| match item {
+            syn::Item::Impl(item)
+                if item.self_ty.to_token_stream().to_string()
+                    == "IssuerRequestRoot < 'issuer >" =>
+            {
+                Some(item)
+            }
+            _ => None,
+        })
+        .unwrap();
+    for item in &mut implementation.items {
+        if let syn::ImplItem::Fn(method) = item
+            && method.sig.ident == "serve_selected"
+        {
+            method.sig.ident = syn::Ident::new("inactive_selected", method.sig.ident.span());
+        }
+    }
+    implementation.items.push(syn::parse_quote!(
+        fn serve_selected(&mut self, state: &mut IssuerState, costs: &Costs) -> Result<()> {
+            anyhow::bail!("closed wrong-method fixture")
+        }
+    ));
+    assert!(!issuer_loop_keeps_the_same_closure(
+        source,
+        &changed.to_token_stream().to_string()
+    )?);
     Ok(())
 }
 

@@ -36,11 +36,11 @@ use syn::{
 const POLICY: &str = "architecture-proofs.json";
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 // Aggregate Source/retention owners stay individually reviewed; candidate requests remain bounded.
-const MAX_POLICY_PROOFS: usize = 435;
+const MAX_POLICY_PROOFS: usize = 450;
 // The retained stage Source operations remain individually pinned within this finite ceiling.
 const MAX_REVIEWED_METHODS: usize = 39;
 const MAX_CANDIDATE_PROOFS: usize = 128;
-const MAX_TRAIT_SOURCES: usize = 67;
+const MAX_TRAIT_SOURCES: usize = 68;
 const MAX_BUFFER_DESTRUCTORS: usize = 128;
 // Global capacity only; every family still needs its exact reviewed graph.
 const MAX_OWNING_CHILDREN: usize = 14;
@@ -2743,22 +2743,25 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_proof_catalog_has_a_finite_435_entry_budget() -> Result<()> {
+    fn reviewed_proof_catalog_has_a_finite_450_entry_budget() -> Result<()> {
         for count in [
             130, 256, 263, 320, 321, 326, 339, 348, 349, 354, 355, 356, 360, 361, 362, 364, 366,
             367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 382, 384, 385,
             387, 389, 390, 392, 395, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433,
-            434,
+            434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450,
         ] {
             validate_policy(&serde_json::from_value(proof_catalog(count))?)?;
         }
-        for count in [0, 436] {
+        for count in [0, 451] {
             let error = validate_policy(&serde_json::from_value(proof_catalog(count))?)
                 .err()
                 .context("out-of-budget proof catalog admitted")?;
             ensure!(error.to_string() == "proof policy entry budget");
         }
-        for count in [430, 431, 432, 433, 434, 435] {
+        for count in [
+            430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446,
+            447, 448, 449, 450,
+        ] {
             let mut duplicate = proof_catalog(count);
             duplicate["proofs"][count - 1] = duplicate["proofs"][0].clone();
             ensure!(
@@ -2786,7 +2789,10 @@ mod tests {
 
     #[test]
     fn expanded_catalog_enforces_actual_source_after_the_former_limit() -> Result<()> {
-        for count in [430, 431, 432, 433, 434, 435] {
+        for count in [
+            430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446,
+            447, 448, 449, 450,
+        ] {
             let fixture = tempfile::tempdir()?;
             let root = fixture.path().canonicalize()?;
             let policy = proof_catalog(count);
@@ -2820,7 +2826,7 @@ mod tests {
         let policy: Policy = day2::json::decode_evidence(bytes)?;
         validate_policy(&policy)?;
         ensure!(
-            policy.proofs.len() == 435,
+            policy.proofs.len() == MAX_POLICY_PROOFS,
             "reviewed repository proof count"
         );
         let mut changed: serde_json::Value = day2::json::decode_evidence(bytes)?;
@@ -5174,11 +5180,11 @@ mod tests {
     }
 
     #[test]
-    fn candidate_descriptors_keep_67_source_and_128_destructor_bounds() -> Result<()> {
+    fn candidate_descriptors_keep_68_source_and_128_destructor_bounds() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let root = fixture.path().canonicalize()?;
         let path = root.join("candidate.json");
-        let traits = (0..67).map(|index| serde_json::json!({
+        let traits = (0..68).map(|index| serde_json::json!({
             "source": format!("crates/example/src/assertions_{index}.rs"), "scope": "const", "registration": null
         })).collect::<Vec<_>>();
         let destructors = (0..128)
@@ -5191,15 +5197,21 @@ mod tests {
         let at_limit =
             serde_json::json!({ "version": 1, "trait_checks": traits, "destructors": destructors });
         validate_candidate(&serde_json::from_value(at_limit.clone())?)?;
+        let mut previous = at_limit.clone();
+        previous["trait_checks"]
+            .as_array_mut()
+            .context("previous trait descriptors")?
+            .pop();
+        validate_candidate(&serde_json::from_value(previous)?)?;
         let mut overflow = at_limit.clone();
         overflow["trait_checks"].as_array_mut().context("fixture trait descriptors")?.push(serde_json::json!({
-            "source": "crates/example/src/assertions_67.rs", "scope": "const", "registration": null
+            "source": "crates/example/src/assertions_68.rs", "scope": "const", "registration": null
         }));
         fs::write(&path, serde_json::to_vec(&overflow)?)?;
         ensure!(
             candidate_inventory(&root, &path)
                 .err()
-                .context("68 candidate trait sources accepted")?
+                .context("69 candidate trait sources accepted")?
                 .to_string()
                 == "trait check catalog budget",
             "candidate source bound changed"
@@ -5368,8 +5380,8 @@ mod tests {
     }
 
     #[test]
-    fn production_trait_catalog_admits_exactly_67_reviewed_sources() -> Result<()> {
-        for count in [64, 65, 66, 67] {
+    fn production_trait_catalog_admits_exactly_68_reviewed_sources() -> Result<()> {
+        for count in [64, 65, 66, 67, 68] {
             let fixture = tempfile::tempdir()?;
             let root = fixture.path().canonicalize()?;
             let policy = trait_catalog_policy(&root, count)?;
@@ -5393,14 +5405,14 @@ mod tests {
     }
 
     #[test]
-    fn production_trait_catalog_rejects_68_reviewed_sources() -> Result<()> {
+    fn production_trait_catalog_rejects_69_reviewed_sources() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let root = fixture.path().canonicalize()?;
-        let policy = trait_catalog_policy(&root, 68)?;
+        let policy = trait_catalog_policy(&root, 69)?;
         fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
         ensure!(
             check(&root).unwrap_err().to_string() == "trait check catalog budget",
-            "the 68th otherwise valid assertion source must exceed admission capacity"
+            "the 69th otherwise valid assertion source must exceed admission capacity"
         );
         ensure!(
             trait_check_inventory(&root)
@@ -5416,34 +5428,37 @@ mod tests {
     #[test]
     fn trait_sources_above_32_keep_exact_missing_drift_conditional_and_duplicate_refusals()
     -> Result<()> {
-        for case in ["missing", "drift", "conditional", "duplicate"] {
-            let fixture = tempfile::tempdir()?;
-            let root = fixture.path().canonicalize()?;
-            let mut policy = trait_catalog_policy(&root, 67)?;
-            let sources = policy["trait_checks"]
-                .as_array_mut()
-                .context("fixture sources")?;
-            let selected = sources
-                .iter()
-                .position(|source| source["source"] == "crates/example/src/assertions_66.rs")
-                .context("late source")?;
-            ensure!(selected > 32);
-            let path = root.join("crates/example/src/assertions_66.rs");
-            match case {
-                "missing" => fs::remove_file(&path)?,
-                "drift" => fs::write(
-                    &path,
-                    fs::read_to_string(&path)?
-                        .replace("assert_not_impl!();", "assert_not_impl!(changed);"),
-                )?,
-                "conditional" => fs::write(
-                    &path,
-                    format!("#[cfg(unix)] {}", fs::read_to_string(&path)?),
-                )?,
-                _ => sources[selected] = sources[0].clone(),
+        for count in [67, 68] {
+            for case in ["missing", "drift", "conditional", "duplicate"] {
+                let fixture = tempfile::tempdir()?;
+                let root = fixture.path().canonicalize()?;
+                let mut policy = trait_catalog_policy(&root, count)?;
+                let sources = policy["trait_checks"]
+                    .as_array_mut()
+                    .context("fixture sources")?;
+                let selected_name = format!("crates/example/src/assertions_{}.rs", count - 1);
+                let selected = sources
+                    .iter()
+                    .position(|source| source["source"].as_str() == Some(selected_name.as_str()))
+                    .context("late source")?;
+                ensure!(selected > 32);
+                let path = root.join(&selected_name);
+                match case {
+                    "missing" => fs::remove_file(&path)?,
+                    "drift" => fs::write(
+                        &path,
+                        fs::read_to_string(&path)?
+                            .replace("assert_not_impl!();", "assert_not_impl!(changed);"),
+                    )?,
+                    "conditional" => fs::write(
+                        &path,
+                        format!("#[cfg(unix)] {}", fs::read_to_string(&path)?),
+                    )?,
+                    _ => sources[selected] = sources[0].clone(),
+                }
+                fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
+                ensure!(check(&root).is_err(), "late source {case} admitted");
             }
-            fs::write(root.join(POLICY), serde_json::to_vec(&policy)?)?;
-            ensure!(check(&root).is_err(), "late source {case} admitted");
         }
         Ok(())
     }

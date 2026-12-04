@@ -22,6 +22,8 @@ use rustix::{
 };
 use std::{fs::File, io::IoSliceMut, marker::PhantomData, rc::Rc};
 
+mod issuer_request;
+pub(super) use issuer_request::{IssuerCourierListener, IssuerRequestRoot};
 mod protected_restore;
 mod scheduled_backup;
 pub(super) use scheduled_backup::{
@@ -46,6 +48,36 @@ pub(super) struct Channel {
     unprivileged_sender: Option<Box<MessageProcess>>,
     local: PhantomData<Rc<()>>,
 }
+
+/// Opaque same-socket terminal DATA, prepared entirely while the original is
+/// live. No raw byte/FD getter, caller constructor or send operation exists.
+pub(in crate::security_epoch::native_enrollment) struct FrozenBackupAppDisposedPacket {
+    socket: Rc<File>,
+    refused: Rc<std::cell::Cell<bool>>,
+    bytes: Vec<u8>,
+    delivered: Transcript,
+    failure: Option<anyhow::Error>,
+}
+
+/// Prepared before terminal removal. Updating the exact actual send cause is
+/// allocation-free; the fixed diagnostic never formats foreign error text.
+#[derive(Debug)]
+struct BackupAppDisposedSendFailure {
+    errno: Option<Errno>,
+    short: Option<usize>,
+}
+impl std::fmt::Display for BackupAppDisposedSendFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.errno.is_some() {
+            "native_backup_app_disposal_send_io"
+        } else if self.short.is_some() {
+            "native_backup_app_disposal_send_short"
+        } else {
+            "native_backup_app_disposal_send_not_completed"
+        })
+    }
+}
+impl std::error::Error for BackupAppDisposedSendFailure {}
 
 impl Channel {
     /// Only queued-DATA observation on this retained socket. No packet is
@@ -782,37 +814,6 @@ impl Listener {
             socket: File::from(socket),
         })
     }
-
-    /// Waiting for a new request grants no authority. Its original acquisition
-    /// starts before accept, nonce creation and all request observations.
-    pub(super) fn next(&self) -> Result<(Channel, NativeAcquisition)> {
-        loop {
-            let mut fds = [PollFd::new(&self.socket, PollFlags::IN)];
-            match rustix::event::poll(&mut fds, None) {
-                Ok(_) => ensure!(
-                    fds[0].revents() == PollFlags::IN,
-                    "native_enrollment_listener_closed"
-                ),
-                Err(Errno::INTR) => continue,
-                Err(error) => return Err(error.into()),
-            }
-            let mut acquisition = NativeAcquisition::begin(5)?;
-            let socket =
-                net::accept_with(&self.socket, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK)?;
-            configure(&socket)?;
-            acquisition.remaining()?;
-            return Ok((
-                Channel {
-                    socket: Rc::new(File::from(socket)),
-                    refused: Rc::new(std::cell::Cell::new(false)),
-                    unprivileged_sender: None,
-                    transcript: Some(Transcript::new(Protocol::Enrollment, Actor::Issuer)),
-                    local: PhantomData,
-                },
-                acquisition,
-            ));
-        }
-    }
 }
 
 use std::os::fd::AsFd;
@@ -853,6 +854,32 @@ pub(super) fn wait(
     Ok(())
 }
 
+const _: () = {
+    macro_rules! assert_not_impl {
+        ($owner:ty, $bound:path) => {{
+            trait Ambiguous<T> {
+                fn check() {}
+            }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <$owner as Ambiguous<_>>::check;
+        }};
+    }
+    assert_not_impl!(FrozenBackupAppDisposedPacket, Clone);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, Copy);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, Default);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, std::fmt::Debug);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, Send);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, Sync);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, std::ops::Deref);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, std::os::fd::AsFd);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, std::os::fd::AsRawFd);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, std::os::fd::IntoRawFd);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, AsRef<std::fs::File>);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, serde::Serialize);
+    assert_not_impl!(FrozenBackupAppDisposedPacket, serde::Deserialize<'static>);
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -877,6 +904,96 @@ mod tests {
             },
             right,
         ))
+    }
+
+    fn terminal_data_packet(channel: &Channel, bytes: &[u8]) -> FrozenBackupAppDisposedPacket {
+        // Transport DATA fixture only: NOT an authenticated Source, native
+        // original, role, first holder, retirement or disposal permission.
+        FrozenBackupAppDisposedPacket {
+            socket: Rc::clone(&channel.socket),
+            refused: Rc::clone(&channel.refused),
+            bytes: bytes.to_vec(),
+            delivered: Transcript::new(Protocol::InitialStorage, Actor::App),
+            failure: Some(anyhow::Error::new(BackupAppDisposedSendFailure {
+                errno: None,
+                short: None,
+            })),
+        }
+    }
+
+    #[test]
+    fn actual_terminal_single_send_publishes_cursor_only_after_the_whole_kernel_packet()
+    -> Result<()> {
+        let (mut channel, peer) = data_channel(SocketType::SEQPACKET)?;
+        let payload = b"terminal packet component DATA";
+        let packet = terminal_data_packet(&channel, payload);
+        channel.send_frozen_backup_app_disposed(packet)?;
+        assert!(!channel.refused.get());
+        assert!(
+            channel
+                .transcript
+                .as_ref()
+                .and_then(Transcript::next)
+                .is_some_and(|(_, frame)| frame.protocol == Protocol::InitialStorage)
+        );
+        let mut peer = File::from(peer);
+        let mut bytes = [0_u8; 128];
+        let count = std::io::Read::read(&mut peer, &mut bytes)?;
+        assert_eq!(&bytes[..count], payload);
+        assert_eq!(
+            std::io::Read::read(&mut peer, &mut bytes)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn actual_terminal_closed_peer_preserves_the_actual_errno_and_never_publishes_cursor()
+    -> Result<()> {
+        let (mut channel, peer) = data_channel(SocketType::SEQPACKET)?;
+        let packet = terminal_data_packet(&channel, b"closed peer component DATA");
+        drop(peer);
+        let error = channel.send_frozen_backup_app_disposed(packet).unwrap_err();
+        let actual = error
+            .downcast_ref::<BackupAppDisposedSendFailure>()
+            .unwrap();
+        assert!(actual.errno.is_some() && actual.short.is_none());
+        assert!(channel.refused.get() && channel.transcript.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn actual_terminal_full_queue_does_not_wait_retry_or_publish_a_cursor() -> Result<()> {
+        let (mut channel, _peer) = data_channel(SocketType::SEQPACKET)?;
+        let payload = [0x5a_u8; MAX_PACKET];
+        let mut full = false;
+        // Bounded setup fills this real local socket only. The actual method
+        // below receives the same whole packet size and gets ONE attempt.
+        for _ in 0..4096 {
+            match net::send(
+                &channel.socket,
+                &payload,
+                SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+            ) {
+                Ok(count) => assert_eq!(count, payload.len()),
+                Err(Errno::WOULDBLOCK) => {
+                    full = true;
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        ensure!(full, "terminal fixture queue did not fill");
+        let packet = terminal_data_packet(&channel, &payload);
+        let error = channel.send_frozen_backup_app_disposed(packet).unwrap_err();
+        let actual = error
+            .downcast_ref::<BackupAppDisposedSendFailure>()
+            .unwrap();
+        assert!(actual.errno == Some(Errno::WOULDBLOCK) && actual.short.is_none());
+        assert!(channel.refused.get() && channel.transcript.is_none());
+        Ok(())
     }
 
     #[test]

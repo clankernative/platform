@@ -62,6 +62,30 @@ pub(in crate::security_epoch) struct ScheduledBackupSourceGuards<
 }
 
 impl ScheduledBackupSourceGuards<'_, '_, '_, '_> {
+    pub(in crate::security_epoch) fn sign_controller_source_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        self.requester.sign_controller_source_fixed(stage, transfer)
+    }
+
+    pub(in crate::security_epoch) fn send_controller_response_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        transfer.send_controller_response_fixed(self.requester, stage)
+    }
+
+    pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<std::convert::Infallible> {
+        transfer.capture_ack_attempt_fixed(self.requester, stage)
+    }
+
     pub(in crate::security_epoch) fn check_archive_graph(
         &mut self,
         file: &mut CurrentPhysicalFilePhase<'_, '_>,
@@ -95,6 +119,14 @@ impl ScheduledBackupSourceGuards<'_, '_, '_, '_> {
         transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
     ) -> Result<()> {
         transfer.send_page_fixed(self.requester, stage)
+    }
+
+    pub(in crate::security_epoch) fn receive_issuer_challenge_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        transfer.receive_issuer_challenge_fixed(self.requester, stage)
     }
 
     pub(in crate::security_epoch) fn sign_pending(
@@ -310,6 +342,58 @@ impl PendingScheduledBackupCapture<'_, '_, '_, '_, '_, '_> {
 }
 
 impl ControllerBackupSourceLoan<'_, '_, '_, '_, '_> {
+    pub(in crate::security_epoch) fn sign_controller_source_fixed(
+        &mut self,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_closed_source()?;
+            self.physical
+                .sign_controller_source_fixed(&mut self.guards, transfer)
+        }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            transfer.refuse_data();
+        }
+        settle_source_result(requested, post)
+    }
+
+    pub(in crate::security_epoch) fn send_controller_response_fixed(
+        &mut self,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_closed_source()?;
+            self.physical
+                .send_controller_response_fixed(&mut self.guards, transfer)
+        }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            transfer.refuse_data();
+        }
+        settle_source_result(requested, post)
+    }
+
+    pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
+        &mut self,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<std::convert::Infallible> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_closed_source()?;
+            self.physical
+                .capture_ack_attempt_fixed(&mut self.guards, transfer)
+        }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        self.refuse();
+        transfer.refuse_data();
+        settle_source_result(requested, post)
+    }
+
     /// The sole fixed caller is the captured source returned AFTER actual
     /// Connection close and all close/native/read/metadata posts succeeded.
     /// This packet cannot supply final source retirement or App disposal.
@@ -372,6 +456,24 @@ impl ControllerBackupSourceLoan<'_, '_, '_, '_, '_> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check_closed_source()?;
             self.physical.send_page_fixed(&mut self.guards, transfer)
+        }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            transfer.refuse_data();
+        }
+        settle_source_result(requested, post)
+    }
+
+    pub(in crate::security_epoch) fn receive_issuer_challenge_fixed(
+        &mut self,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_closed_source()?;
+            self.physical
+                .receive_issuer_challenge_fixed(&mut self.guards, transfer)
         }));
         let post =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_closed_source()));
@@ -683,7 +785,7 @@ impl Drop for ControllerBackupSourceLoan<'_, '_, '_, '_, '_> {
 
 /// All checks have already run, including the independent post. The helper
 /// only selects the actual original result; it cannot perform guarded work.
-fn settle_source_result<T>(
+pub(in crate::security_epoch) fn settle_source_result<T>(
     requested: std::thread::Result<Result<T>>,
     post: std::thread::Result<Result<()>>,
 ) -> Result<T> {
@@ -940,6 +1042,31 @@ pub(in crate::security_epoch) struct AppBackupSourceObservation<'counter, 'paren
 }
 
 impl AppBackupSourceObservation<'_, '_> {
+    /// The fixed terminal root calls this only after every final OLD/physical
+    /// post and frozen-packet preparation. A completed counter cannot be used
+    /// for an ordinary lineage post, so only the independent native parent is
+    /// sampled after finish, including its error and unwind paths.
+    pub(in crate::security_epoch) fn finish_counter(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let requested =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.reads.finish(stage)));
+        let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage.check_current_selection(self.policy, self.selection, NativeRole::AppHost)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&native, Ok(Ok(()))) {
+            self.refuse();
+            stage.refuse_serving();
+        }
+        settle_source_result(requested, native)
+    }
+
+    pub(in crate::security_epoch) fn refuse(&mut self) {
+        self.reads.refuse();
+        self.observed.refuse();
+    }
+
     pub(in crate::security_epoch) fn check(
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
@@ -979,6 +1106,7 @@ struct AppBackupSourcePhase<'storage, 'ledger, 'counter, 'parents, 'stage, 'role
     policy: &'parents day2_capabilities::security_epoch::bootstrap::InitialBootstrapPolicy,
     continuation: &'parents mut bool,
     stage: &'stage mut EnrolledRoleStage<'role>,
+    completed: bool,
 }
 
 impl ActiveAppStorageContinuity {
@@ -989,7 +1117,8 @@ impl ActiveAppStorageContinuity {
         &mut self,
         stage: &mut EnrolledRoleStage<'_>,
         hold: &mut crate::oauth::native_management::AppBackupExclusion<'_>,
-    ) -> Result<std::convert::Infallible> {
+        carrier: crate::security_epoch::native_enrollment::AppBackupCarrierTail<'_>,
+    ) -> Result<()> {
         ensure!(self.valid, "active_app_storage_refused");
         self.valid = false;
         hold.check_drained()?;
@@ -1039,7 +1168,7 @@ impl ActiveAppStorageContinuity {
         }));
         let result = match selected {
             Ok(Ok(())) => {
-                'birth: {
+                {
                     let failure = {
                         let policy = &self.policy;
                         let store = &self.store;
@@ -1068,65 +1197,25 @@ impl ActiveAppStorageContinuity {
                             }));
                         match born {
                             Ok(Ok(mut physical)) => {
-                                let requested =
-                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                        let observed = observed.as_mut().ok_or_else(|| {
-                                            anyhow::anyhow!("app_backup_observation_missing")
-                                        })?;
-                                        let mut source = AppBackupSourcePhase {
-                                            physical: &mut physical,
-                                            reads: &mut reads,
-                                            observed,
-                                            lineage: &self.lineage,
-                                            selection: &self.store,
-                                            policy: &self.policy,
-                                            continuation: &mut self.valid,
-                                            stage,
-                                        };
-                                        source.check()?;
-                                        source.await_source_closed()?;
-                                        let stopped =
-                                            Err::<std::convert::Infallible, _>(anyhow::anyhow!(
-                                                "native_backup_source_disposal_supplier_unavailable"
-                                            ));
-                                        let post = std::panic::catch_unwind(
-                                            std::panic::AssertUnwindSafe(|| source.check()),
-                                        );
-                                        settle_source_result(Ok(stopped), post)
-                                    }));
-                                // SAME successfully constructed physical peer is still
-                                // retained here after error/panic; no retained identity
-                                // check is substituted for this fresh exchange's post.
-                                let physical_post =
-                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                        physical.check(stage)
-                                    }));
-                                let old_post =
-                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                        match observed.as_mut() {
-                                            Some(observed) => self.lineage.check(
-                                                &self.store,
-                                                &mut reads,
-                                                stage,
-                                                observed,
-                                            ),
-                                            None => reads.check(stage),
-                                        }
-                                    }));
-                                let native_post =
-                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                        stage.check_current_selection(
-                                            &self.policy,
-                                            &self.store,
-                                            NativeRole::AppHost,
-                                        )
-                                    }));
-                                let posts = settle_scheduled_backup_posts([
-                                    physical_post,
-                                    old_post,
-                                    native_post,
-                                ]);
-                                break 'birth settle_source_result(requested, posts);
+                                // Every entered Source operation owns its own
+                                // independent posts. The terminal path finishes
+                                // counter/OLD BEFORE native retirement, so the
+                                // old unconditional outer live posts cannot run
+                                // after it. Its armed root owns all failure duty.
+                                let observed =
+                                    observed.as_mut().expect("selected initial OLD observation");
+                                let mut source = AppBackupSourcePhase {
+                                    physical: &mut physical,
+                                    reads: &mut reads,
+                                    observed,
+                                    lineage: &self.lineage,
+                                    selection: &self.store,
+                                    policy: &self.policy,
+                                    continuation: &mut self.valid,
+                                    stage,
+                                    completed: false,
+                                };
+                                return source.dispose(carrier);
                             }
                             Err(panic) => Err(panic),
                             Ok(Err(error)) => Ok(Err(error)),
@@ -1216,10 +1305,46 @@ impl ActiveAppStorageContinuity {
 }
 
 impl AppBackupSourcePhase<'_, '_, '_, '_, '_, '_> {
+    fn dispose(
+        &mut self,
+        carrier: crate::security_epoch::native_enrollment::AppBackupCarrierTail<'_>,
+    ) -> Result<()> {
+        self.check()?;
+        self.await_source_closed()?;
+        self.await_source_stopped()?;
+        self.check()?;
+        let observation = AppBackupSourceObservation {
+            reads: self.reads,
+            observed: self.observed,
+            lineage: self.lineage,
+            selection: self.selection,
+            policy: self.policy,
+        };
+        self.physical.finish_source(
+            observation,
+            self.stage,
+            carrier,
+            &mut self.completed,
+            self.continuation,
+        )
+    }
+
     fn await_source_closed(&mut self) -> Result<()> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check()?;
             self.physical.await_source_closed(self.stage)
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+        }
+        settle_source_result(requested, post)
+    }
+
+    fn await_source_stopped(&mut self) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check()?;
+            self.physical.await_source_stopped(self.stage)
         }));
         let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
         if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
@@ -1266,7 +1391,9 @@ impl AppBackupSourcePhase<'_, '_, '_, '_, '_, '_> {
 
 impl Drop for AppBackupSourcePhase<'_, '_, '_, '_, '_, '_> {
     fn drop(&mut self) {
-        self.refuse();
+        if !self.completed {
+            self.refuse();
+        }
     }
 }
 
@@ -1593,7 +1720,18 @@ mod source_parent_tests {
                 let source = &mut *self.source;
                 source.loan.send_page_fixed(self.transfer)?;
                 self.check_source()?;
-                anyhow::bail!("native_backup_recipient_supplier_unavailable")
+                let source = &mut *self.source;
+                source.loan.receive_issuer_challenge_fixed(self.transfer)?;
+                self.check_source()?;
+                let source = &mut *self.source;
+                source.loan.sign_controller_source_fixed(self.transfer)?;
+                self.check_source()?;
+                let source = &mut *self.source;
+                source.loan.send_controller_response_fixed(self.transfer)?;
+                self.check_source()?;
+                self.transfer.prepare_publication_fixed()?;
+                self.check_source()?;
+                self.source.loan.capture_ack_attempt_fixed(self.transfer)
             }));
             let source = catch_unwind(AssertUnwindSafe(|| self.check_source()));
             let descriptor = catch_unwind(AssertUnwindSafe(|| {
@@ -1613,6 +1751,10 @@ mod source_parent_tests {
             "source.loan.sign_pending(transfer)?;",
             "source.loan.send_capture_fixed(transfer)?;",
             "source.loan.send_page_fixed(self.transfer)?;",
+            "source.loan.sign_controller_source_fixed(self.transfer)?;",
+            "source.loan.send_controller_response_fixed(self.transfer)?;",
+            "self.transfer.prepare_publication_fixed()?;",
+            "source.loan.receive_issuer_challenge_fixed(self.transfer)?;",
         ] {
             let removed: syn::Stmt = syn::parse_str(removed).unwrap();
             let target = removed.layout_tokens();

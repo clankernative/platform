@@ -1,5 +1,8 @@
 //! Actual admitted-volume fixed purpose. No bootstrap/full-durability alias.
-use super::{CurrentVolumePhase, DirectoryIdentity, ProviderAuthentication, VolumeAdmission};
+use super::{
+    CurrentVolumeOwnerBinding, CurrentVolumePhase, DirectoryIdentity, NativeRole,
+    ProviderAuthentication, VolumeAdmission,
+};
 use crate::security_epoch::{
     native_enrollment::SameEnrolledOwner,
     scheduled_backup::journal::{PendingRootFiles, birth::BirthTurn},
@@ -7,6 +10,52 @@ use crate::security_epoch::{
 use anyhow::{Result, ensure};
 use day2_capabilities::{Digest, security_epoch::EpochStore};
 use std::fs::File;
+
+impl CurrentVolumePhase<'_, '_> {
+    /// Constructor provenance of this actual warm source, never a permission
+    /// witness or a substitute for the separate counter/Source-purpose gates.
+    /// Cold initial phases also use CurrentRole, so the purpose is insufficient.
+    pub(in crate::security_epoch::storage_authority) fn require_scheduled_backup_warm_source(
+        &mut self,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                matches!(
+                    self.reader.authentication,
+                    ProviderAuthentication::ConnectionRequest
+                ),
+                "backup_source_warm_connection_request_required"
+            );
+            let CurrentVolumeOwnerBinding::Retained(owner) = &mut self.owner.binding else {
+                anyhow::bail!("backup_source_actual_retained_volume_required");
+            };
+            owner.check(&mut self.reader.stage)?;
+            self.reader.stage.check_current_selection(
+                &self.reader.policy,
+                &self.reader.store,
+                NativeRole::EpochController,
+            )
+        }));
+        // The actual retained owner and native stage post independently even
+        // if provenance/selection checking failed or unwound before either.
+        let owner =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_retained_owner()));
+        let native =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.reader.stage.check()));
+        if !matches!(&requested, Ok(Ok(())))
+            || !matches!(&owner, Ok(Ok(())))
+            || !matches!(&native, Ok(Ok(())))
+        {
+            self.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            requested, owner, native,
+        ]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+}
 
 /// Pending actual resources only. No positive settlement, recovery, source grant
 /// or descriptor/stage getter exists. The outer counter/physical parent is held.

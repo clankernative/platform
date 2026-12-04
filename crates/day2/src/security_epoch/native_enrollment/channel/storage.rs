@@ -1,7 +1,10 @@
 //! The one fixed initial-holder endpoint and per-message sender handles. No
 //! caller path, descriptor adoption, weaker credentials or renewed clock.
 
-use super::{Actor, Channel, Direction, Protocol, Transcript, Transport, configure, wait};
+use super::{
+    Actor, Channel, Direction, FrozenBackupAppDisposedPacket, Protocol, Transcript, Transport,
+    configure, wait,
+};
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
     EnrolledRoleStage, NativeRole,
@@ -116,6 +119,90 @@ impl Channel {
             acquisition.refuse();
         }
         result
+    }
+
+    /// Prepare a private fixed terminal frame, not a send. Actual sender
+    /// authentication and the consuming Source join remain the caller's fixed
+    /// native obligations; this method lends no packet bytes or descriptor.
+    pub(in crate::security_epoch::native_enrollment) fn freeze_backup_app_disposed(
+        &mut self,
+        message: &Message,
+        stage: &mut EnrolledRoleStage<'_>,
+        acquisition: &mut NativeAcquisition,
+    ) -> Result<FrozenBackupAppDisposedPacket> {
+        let result = (|| {
+            self.check_storage_open(stage, acquisition)?;
+            stage.require_current_role()?;
+            let local = stage.storage()?.storage_statement()?;
+            ensure!(local.stage.data.role==NativeRole::AppHost
+                && matches!(&message.body,crate::security_epoch::native_enrollment::storage_peer_wire::Body::BackupAppDisposed{..}),
+                "backup_app_disposal_fixed_frame_required");
+            message.verify(&local)?;
+            let bytes = serde_json::to_vec(message)?;
+            ensure!(
+                !bytes.is_empty() && bytes.len() <= MAX_PACKET,
+                "storage_peer_packet_bound"
+            );
+            let mut delivered = self
+                .transcript
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_app_disposal_transcript_missing"))?
+                .clone();
+            let frame = message.body.frame();
+            delivered.select_frame(frame)?;
+            delivered.begin(Direction::Send, Self::observation(acquisition))?;
+            delivered.delivered(frame, Self::observation(acquisition))?;
+            self.check_storage_open(stage, acquisition)?;
+            let delivered = delivered.prepare_backup_app_disposed_cursor()?;
+            // Inert whole moves only; the actual channel cursor has NOT been
+            // advanced and no packet has been sent or externally published.
+            Ok(FrozenBackupAppDisposedPacket {
+                socket: Rc::clone(&self.socket),
+                refused: Rc::clone(&self.refused),
+                bytes,
+                delivered,
+                failure: Some(anyhow::Error::new(super::BackupAppDisposedSendFailure {
+                    errno: None,
+                    short: None,
+                })),
+            })
+        })();
+        if result.is_err() {
+            self.refuse();
+            acquisition.refuse();
+        }
+        result
+    }
+
+    /// Called only inside the actual armed App terminal root, after its own
+    /// same-peer prevalidation and actual old-original retirement. Exactly ONE
+    /// nonblocking send; no wait/retry/check/clock/signing/allocation follows.
+    pub(in crate::security_epoch::native_enrollment) fn send_frozen_backup_app_disposed(
+        &mut self,
+        mut frozen: FrozenBackupAppDisposedPacket,
+    ) -> Result<()> {
+        let sent = net::send(
+            &frozen.socket,
+            &frozen.bytes,
+            SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+        );
+        let (errno, short) = match sent {
+            Ok(written) if written == frozen.bytes.len() => {
+                self.transcript = Some(frozen.delivered);
+                return Ok(());
+            }
+            Ok(written) => (None, Some(written)),
+            Err(error) => (Some(error), None),
+        };
+        self.refuse();
+        frozen.refused.set(true);
+        let mut failure = frozen.failure.take().expect("prepared terminal send error");
+        let actual = failure
+            .downcast_mut::<super::BackupAppDisposedSendFailure>()
+            .expect("prepared terminal send cause");
+        actual.errno = errno;
+        actual.short = short;
+        Err(failure)
     }
 
     pub(in crate::security_epoch::native_enrollment) fn receive_storage(

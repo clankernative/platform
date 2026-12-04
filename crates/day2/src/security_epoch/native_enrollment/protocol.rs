@@ -79,19 +79,23 @@ impl<'de> Deserialize<'de> for PidfsComparisonData {
 impl PidfsComparisonData {
     pub(super) fn validate_data(&self) -> Result<()> {
         ensure!(
-            self.inode != 0
-                && self.boot.len() == 36
-                && self.boot.bytes().enumerate().all(|(at, byte)| {
-                    if [8, 13, 18, 23].contains(&at) {
-                        byte == b'-'
-                    } else {
-                        byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                    }
-                }),
+            self.inode != 0 && canonical_boot_data(&self.boot),
             "backup_pidfs_comparison_shape"
         );
         Ok(())
     }
+}
+
+/// Canonical UUID spelling only. This observes no boot or native authority.
+fn canonical_boot_data(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(at, byte)| {
+            if [8, 13, 18, 23].contains(&at) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+            }
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

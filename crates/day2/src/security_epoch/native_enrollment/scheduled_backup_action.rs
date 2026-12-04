@@ -114,6 +114,110 @@ pub(in crate::security_epoch) struct ScheduledBackupRequesterLoan<'request> {
 }
 
 impl ScheduledBackupRequesterLoan<'_> {
+    pub(in crate::security_epoch) fn send_controller_response_fixed(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester
+                .send_controller_response_fixed(stage, self.original)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn post_issuer_challenge_actor(
+        &mut self,
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester.check_issuer_challenge_actor(self.original)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.refuse();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
+    pub(in crate::security_epoch) fn sign_controller_source_fixed(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+        transfer: &mut crate::security_epoch::native_backup::PendingArchiveTransferState,
+    ) -> Result<()> {
+        super::owner::sign_scheduled_backup_controller_source(stage, self, transfer)
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn prepare_controller_source_data(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+        pending: &super::ScheduledBackupPendingData,
+        wire: &[u8],
+        envelope: [u8; day2_completion_page::FRAME_BYTES],
+    ) -> Result<super::protocol::backup_handoff::ControllerSourceDescriptorData> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester.prepare_controller_source_data(
+                stage,
+                self.original,
+                pending,
+                wire,
+                envelope,
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (pending, wire, envelope);
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn retain_controller_source_data(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+        signed: super::protocol::backup_handoff::SignedControllerSourceData,
+        pending_wire: &[u8],
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester
+                .retain_controller_source_data(stage, self.original, signed, pending_wire)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (signed, pending_wire);
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
+    /// Fixed custody-only continuation on the SAME admitted request/original.
+    /// Even a decoded authenticated actor packet is not recipient completion.
+    pub(in crate::security_epoch) fn capture_ack_attempt_fixed(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+    ) -> Result<std::convert::Infallible> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester
+                .capture_ack_attempt_fixed(stage, self.original)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
     /// Fixed image continuation from this same source-owned transfer; no
     /// requester, stage, original or socket is returned or reacquired.
     pub(in crate::security_epoch) fn send_capture_fixed(
@@ -161,6 +265,26 @@ impl ScheduledBackupRequesterLoan<'_> {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (pending, page, envelope);
+            self.refuse();
+            stage.refuse_serving();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+    }
+
+    pub(in crate::security_epoch) fn receive_issuer_challenge_fixed(
+        &mut self,
+        stage: &mut super::EnrolledRoleStage<'_>,
+        pending: &super::ScheduledBackupPendingData,
+        envelope: [u8; day2_completion_page::FRAME_BYTES],
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            self.requester
+                .receive_issuer_challenge_fixed(stage, self.original, pending, envelope)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (pending, envelope);
             self.refuse();
             stage.refuse_serving();
             anyhow::bail!("native_scheduled_backup_platform_unsupported");
@@ -537,77 +661,30 @@ impl RetainedScheduledBackupAction<'_> {
     }
 }
 
+/// Whole actual outer attempt, installed before any capture work. Its negative
+/// duty is independent of every child retirement field. No successful disarm,
+/// detached marker, native getter or accepting completion exists in this slice.
+struct ScheduledBackupCaptureAttempt<'controller, 'input> {
+    action: RetainedScheduledBackupAction<'controller>,
+    storage: &'input mut crate::security_epoch::bootstrap::ActiveControllerStorageContinuity,
+    root: &'input mut crate::security_epoch::bootstrap::KnownScheduledBackupRoot,
+    metadata: &'input crate::store::InitialStoreMetadata,
+}
+
 impl<'controller> RetainedScheduledBackupAction<'controller> {
     pub(in crate::security_epoch) fn capture_and_handoff(
-        mut self,
+        self,
         storage: &mut crate::security_epoch::bootstrap::ActiveControllerStorageContinuity,
         root: &mut crate::security_epoch::bootstrap::KnownScheduledBackupRoot,
         metadata: &crate::store::InitialStoreMetadata,
     ) -> Result<RetiredScheduledBackupAction<'controller>> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (storage, root, metadata);
-            self.refuse();
-            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        ScheduledBackupCaptureAttempt {
+            action: self,
+            storage,
+            root,
+            metadata,
         }
-        #[cfg(target_os = "linux")]
-        {
-            let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.parent.check()?;
-                // Keep the exact lexical stage in this unmoved local while the
-                // callee verifies the input seal; only then may it consume it.
-                let mut stage = Some(
-                    self.parent
-                        .controller
-                        .borrow_current_request(&mut self.parent.request)?,
-                );
-                let current = stage
-                    .as_mut()
-                    .ok_or_else(|| anyhow::anyhow!("backup_attempt_stage_missing"))?;
-                let intent = self
-                    .requester
-                    .frozen_intent_data(current, &mut self.parent.original)?;
-                let action = self
-                    .requester
-                    .source_action_data(current, &mut self.parent.original)?;
-                let original = std::ptr::from_ref(&self.parent.original);
-                let mut requester = ScheduledBackupRequesterLoan {
-                    requester: &mut self.requester,
-                    original: &mut self.parent.original,
-                    local: std::marker::PhantomData,
-                };
-                let permit = RootAttemptActionPermit {
-                    parent_refused: &mut self.parent.refused,
-                    stage: std::ptr::from_ref(current),
-                    requester: std::ptr::from_ref(&requester),
-                    original,
-                    intent: day2_capabilities::Digest::new(&intent),
-                    action: action.clone(),
-                    transfer_resources: std::ptr::from_ref(&self.parent.transfer_resources),
-                };
-                let pending = storage.begin_pending_scheduled_capture(
-                    &mut stage,
-                    &mut requester,
-                    root,
-                    crate::security_epoch::bootstrap::FrozenBackupAttemptData {
-                        intent: &intent,
-                        action: &action,
-                    },
-                    permit,
-                    &mut self.parent.transfer_resources,
-                )?;
-                pending.capture_and_handoff(metadata)
-            }));
-            // Even successful intermediate native completion cannot replace this
-            // actual saved request's independent requester + native post.
-            let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
-            if !matches!(&requested, Ok(Ok(_))) || !matches!(&checked, Ok(Ok(()))) {
-                self.refuse();
-                storage.refuse();
-                root.refuse();
-            }
-            settle(requested, checked).map(|unavailable| match unavailable {})
-        }
+        .capture_fixed()
     }
 
     /// Final native-only retirement, not capture-ready or handoff completion.
@@ -624,6 +701,96 @@ impl<'controller> RetainedScheduledBackupAction<'controller> {
         // actual sample. The whole requester/socket/frame ownership moves.
         self.parent.retired = true;
         Ok(RetiredScheduledBackupAction { _action: self })
+    }
+}
+
+impl<'controller> ScheduledBackupCaptureAttempt<'controller, '_> {
+    fn capture_fixed(mut self) -> Result<RetiredScheduledBackupAction<'controller>> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (&self.storage, &self.root, self.metadata);
+            self.action.refuse();
+            anyhow::bail!("native_scheduled_backup_platform_unsupported");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.action.parent.check()?;
+                // Keep the exact lexical stage in this unmoved local while the
+                // callee verifies the input seal; only then may it consume it.
+                let mut stage = Some(
+                    self.action
+                        .parent
+                        .controller
+                        .borrow_saved_backup_request(&mut self.action.parent.request)?,
+                );
+                let current = stage
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("backup_attempt_stage_missing"))?;
+                let intent = self
+                    .action
+                    .requester
+                    .frozen_intent_data(current, &mut self.action.parent.original)?;
+                let action = self
+                    .action
+                    .requester
+                    .source_action_data(current, &mut self.action.parent.original)?;
+                // The requester checks above freshly sampled these actual
+                // parents. This only joins the SAME saved frame/narrower view;
+                // it cannot replace any later native/source/transport post.
+                super::owner::check_saved_backup_original_binding(
+                    current,
+                    &mut self.action.parent.original,
+                )?;
+                let original = std::ptr::from_ref(&self.action.parent.original);
+                let mut requester = ScheduledBackupRequesterLoan {
+                    requester: &mut self.action.requester,
+                    original: &mut self.action.parent.original,
+                    local: std::marker::PhantomData,
+                };
+                let permit = RootAttemptActionPermit {
+                    parent_refused: &mut self.action.parent.refused,
+                    stage: std::ptr::from_ref(current),
+                    requester: std::ptr::from_ref(&requester),
+                    original,
+                    intent: day2_capabilities::Digest::new(&intent),
+                    action: action.clone(),
+                    transfer_resources: std::ptr::from_ref(&self.action.parent.transfer_resources),
+                };
+                let pending = self.storage.begin_pending_scheduled_capture(
+                    &mut stage,
+                    &mut requester,
+                    &mut *self.root,
+                    crate::security_epoch::bootstrap::FrozenBackupAttemptData {
+                        intent: &intent,
+                        action: &action,
+                    },
+                    permit,
+                    &mut self.action.parent.transfer_resources,
+                )?;
+                pending.capture_and_handoff(self.metadata)
+            }));
+            // Even successful intermediate native completion cannot replace this
+            // actual saved request's independent requester + native post.
+            let checked =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.action.check()));
+            if !matches!(&requested, Ok(Ok(_))) || !matches!(&checked, Ok(Ok(()))) {
+                self.action.refuse();
+                self.storage.refuse();
+                self.root.refuse();
+            }
+            settle(requested, checked).map(|unavailable| match unavailable {})
+        }
+    }
+}
+
+impl Drop for ScheduledBackupCaptureAttempt<'_, '_> {
+    fn drop(&mut self) {
+        // Memory-only refusal, even after partial child retirement. The whole
+        // action/resources stay owned until all entered posts have settled.
+        self.action.refuse();
+        self.storage.refuse();
+        self.root.refuse();
     }
 }
 
@@ -682,6 +849,7 @@ const _: () = {
     }
     closed!(PendingScheduledBackupAction<'static>);
     closed!(RetainedScheduledBackupAction<'static>);
+    closed!(ScheduledBackupCaptureAttempt<'static, 'static>);
     closed!(RetiredScheduledBackupAction<'static>);
     closed!(RootAttemptActionPermit<'static>);
     closed!(ScheduledBackupRequesterLoan<'static>);
@@ -762,12 +930,12 @@ mod requester_loan_source_tests {
         }
         let (owner, method, value) = &values[0];
         let expected: syn::ExprStruct = syn::parse_quote!(ScheduledBackupRequesterLoan {
-            requester: &mut self.requester,
-            original: &mut self.parent.original,
+            requester: &mut self.action.requester,
+            original: &mut self.action.parent.original,
             local: std::marker::PhantomData,
         });
-        owner.as_deref() == Some("RetainedScheduledBackupAction < 'controller >")
-            && method.as_deref() == Some("capture_and_handoff")
+        owner.as_deref() == Some("ScheduledBackupCaptureAttempt < 'controller , '_ >")
+            && method.as_deref() == Some("capture_fixed")
             && value.to_token_stream().to_string() == expected.to_token_stream().to_string()
     }
 
@@ -776,9 +944,9 @@ mod requester_loan_source_tests {
         let source = include_str!("scheduled_backup_action.rs");
         assert!(actual_factory(source));
         for (old, new) in [
-            ("requester: &mut self.requester", "requester: other"),
+            ("requester: &mut self.action.requester", "requester: other"),
             (
-                "original: &mut self.parent.original",
+                "original: &mut self.action.parent.original",
                 "original: &mut other",
             ),
         ] {
@@ -797,6 +965,66 @@ mod requester_loan_source_tests {
             "{source} fn forged() {{ScheduledBackupRequesterLoan {{requester:other,original:other,local:std::marker::PhantomData}};}}"
         );
         assert!(!actual_factory(&extra));
+    }
+
+    // Normalize only optional outer call-argument trailing separators. Tuple
+    // arguments, operands, order, attributes and every other token remain exact.
+    fn forwarding_body_tokens(block: &syn::Block) -> String {
+        fn calls(block: &mut syn::Block) {
+            for statement in &mut block.stmts {
+                let syn::Stmt::Expr(expression, _) = statement else {
+                    continue;
+                };
+                match expression {
+                    syn::Expr::Block(value) => calls(&mut value.block),
+                    syn::Expr::Call(value) => {
+                        value.args = std::mem::take(&mut value.args).into_iter().collect();
+                    }
+                    syn::Expr::MethodCall(value) => {
+                        value.args = std::mem::take(&mut value.args).into_iter().collect();
+                    }
+                    _ => (),
+                }
+            }
+        }
+        let mut block = block.clone();
+        calls(&mut block);
+        block.to_token_stream().to_string()
+    }
+
+    #[test]
+    fn forwarding_call_layout_never_erases_tuple_arguments_operands_or_order() {
+        // Strings keep the intentionally different syntax intact under the
+        // native source formatter. Both call AST branches must do real work.
+        for (plain, trailing) in [
+            ("{self.f((a,),b);}", "{self.f((a,),b,);}"),
+            ("{f((a,),b);}", "{f((a,),b,);}"),
+        ] {
+            let plain: syn::Block = syn::parse_str(plain).unwrap();
+            let trailing: syn::Block = syn::parse_str(trailing).unwrap();
+            assert_ne!(
+                plain.to_token_stream().to_string(),
+                trailing.to_token_stream().to_string()
+            );
+            assert_eq!(
+                forwarding_body_tokens(&plain),
+                forwarding_body_tokens(&trailing)
+            );
+        }
+        let expected: syn::Block = syn::parse_str("{self.f((a,),b);}").unwrap();
+        for changed in [
+            "{self.f((a),b);}",
+            "{self.f(b,(a,));}",
+            "{self.g((a,),b);}",
+            "{self.f((a,),b,c);}",
+            "{#[cfg(target_os=\"linux\")] {self.f((a,),b);}}",
+        ] {
+            let changed: syn::Block = syn::parse_str(changed).unwrap();
+            assert_ne!(
+                forwarding_body_tokens(&expected),
+                forwarding_body_tokens(&changed)
+            );
+        }
     }
 
     fn forwarded_bodies(source: &str) -> bool {
@@ -824,8 +1052,15 @@ mod requester_loan_source_tests {
             .map(|method| method.sig.ident.to_string())
             .collect::<Vec<_>>()
             != [
+                "send_controller_response_fixed",
+                "post_issuer_challenge_actor",
+                "sign_controller_source_fixed",
+                "prepare_controller_source_data",
+                "retain_controller_source_data",
+                "capture_ack_attempt_fixed",
                 "send_capture_fixed",
                 "send_page_fixed",
+                "receive_issuer_challenge_fixed",
                 "sign_pending",
                 "check",
                 "frozen_intent_data",
@@ -834,6 +1069,101 @@ mod requester_loan_source_tests {
         {
             return false;
         }
+        let controller_response: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            {
+                self.requester
+                    .send_controller_response_fixed(stage, self.original)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
+        let issuer_actor: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            {
+                self.requester.check_issuer_challenge_actor(self.original)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.refuse();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
+        let controller_signing: syn::Block = syn::parse_quote!({
+            super::owner::sign_scheduled_backup_controller_source(stage, self, transfer)
+        });
+        let prepare_source: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            {
+                self.requester.prepare_controller_source_data(
+                    stage,
+                    self.original,
+                    pending,
+                    wire,
+                    envelope,
+                )
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (pending, wire, envelope);
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
+        let retain_source: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            {
+                self.requester.retain_controller_source_data(
+                    stage,
+                    self.original,
+                    signed,
+                    pending_wire,
+                )
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (signed, pending_wire);
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
+        let mut ack_signature: syn::Signature = syn::parse_quote!(
+            fn capture_ack_attempt_fixed(&mut self, stage: &mut super::EnrolledRoleStage<'_>)
+                -> Result<std::convert::Infallible>
+        );
+        let Some(actual_ack) = methods
+            .iter()
+            .find(|method| method.sig.ident == "capture_ack_attempt_fixed")
+        else {
+            return false;
+        };
+        let mut actual_ack_signature = actual_ack.sig.clone();
+        actual_ack_signature.inputs = actual_ack_signature.inputs.into_iter().collect();
+        ack_signature.inputs = ack_signature.inputs.into_iter().collect();
+        if actual_ack_signature.to_token_stream().to_string()
+            != ack_signature.to_token_stream().to_string()
+        {
+            return false;
+        }
+        let ack: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            {
+                self.requester
+                    .capture_ack_attempt_fixed(stage, self.original)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
         let image: syn::Block = syn::parse_quote!({
             #[cfg(target_os = "linux")]
             {
@@ -863,6 +1193,24 @@ mod requester_loan_source_tests {
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = (pending, page, envelope);
+                self.refuse();
+                stage.refuse_serving();
+                anyhow::bail!("native_scheduled_backup_platform_unsupported");
+            }
+        });
+        let issuer_challenge: syn::Block = syn::parse_quote!({
+            #[cfg(target_os = "linux")]
+            {
+                self.requester.receive_issuer_challenge_fixed(
+                    stage,
+                    self.original,
+                    pending,
+                    envelope,
+                )
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (pending, envelope);
                 self.refuse();
                 stage.refuse_serving();
                 anyhow::bail!("native_scheduled_backup_platform_unsupported");
@@ -899,16 +1247,28 @@ mod requester_loan_source_tests {
             self.requester.refuse();
         });
         [
-            (&methods[0].block, image),
-            (&methods[1].block, pending),
-            (&methods[2].block, signing),
-            (&methods[3].block, check),
-            (&methods[4].block, frozen),
-            (&methods[5].block, refuse),
+            ("send_controller_response_fixed", controller_response),
+            ("post_issuer_challenge_actor", issuer_actor),
+            ("sign_controller_source_fixed", controller_signing),
+            ("prepare_controller_source_data", prepare_source),
+            ("retain_controller_source_data", retain_source),
+            ("capture_ack_attempt_fixed", ack),
+            ("send_capture_fixed", image),
+            ("send_page_fixed", pending),
+            ("receive_issuer_challenge_fixed", issuer_challenge),
+            ("sign_pending", signing),
+            ("check", check),
+            ("frozen_intent_data", frozen),
+            ("refuse", refuse),
         ]
         .into_iter()
-        .all(|(actual, expected)| {
-            actual.to_token_stream().to_string() == expected.to_token_stream().to_string()
+        .all(|(name, expected)| {
+            methods
+                .iter()
+                .find(|method| method.sig.ident == name)
+                .is_some_and(|actual| {
+                    forwarding_body_tokens(&actual.block) == forwarding_body_tokens(&expected)
+                })
         })
     }
 
@@ -921,6 +1281,62 @@ mod requester_loan_source_tests {
             .to_token_stream()
             .to_string();
         for (old, new) in [
+            (
+                "self.requester.send_controller_response_fixed(stage,self.original)",
+                "Ok(())",
+            ),
+            (
+                "self.requester.send_controller_response_fixed(stage,self.original)",
+                "self.requester.send_controller_response_fixed(stage,other)",
+            ),
+            (
+                "self.requester.check_issuer_challenge_actor(self.original)",
+                "Ok(())",
+            ),
+            (
+                "self.requester.check_issuer_challenge_actor(self.original)",
+                "self.requester.check_issuer_challenge_actor(other)",
+            ),
+            (
+                "super::owner::sign_scheduled_backup_controller_source(stage,self,transfer)",
+                "Ok(())",
+            ),
+            (
+                "super::owner::sign_scheduled_backup_controller_source(stage,self,transfer)",
+                "super::owner::sign_scheduled_backup_controller_source(stage,other,transfer)",
+            ),
+            (
+                "self.requester.prepare_controller_source_data(stage,self.original,pending,wire,envelope,)",
+                "Ok(forged())",
+            ),
+            (
+                "self.requester.prepare_controller_source_data(stage,self.original,pending,wire,envelope,)",
+                "self.requester.prepare_controller_source_data(stage,other,pending,wire,envelope,)",
+            ),
+            (
+                "self.requester.retain_controller_source_data(stage,self.original,signed,pending_wire)",
+                "Ok(())",
+            ),
+            (
+                "self.requester.retain_controller_source_data(stage,self.original,signed,pending_wire)",
+                "self.requester.retain_controller_source_data(stage,other,signed,pending_wire)",
+            ),
+            (
+                "self.requester.receive_issuer_challenge_fixed(stage,self.original,pending,envelope)",
+                "Ok(())",
+            ),
+            (
+                "self.requester.receive_issuer_challenge_fixed(stage,self.original,pending,envelope)",
+                "self.requester.receive_issuer_challenge_fixed(stage,other,pending,envelope)",
+            ),
+            (
+                "self.requester.capture_ack_attempt_fixed(stage,self.original)",
+                "Ok(forged())",
+            ),
+            (
+                "self.requester.capture_ack_attempt_fixed(stage,self.original)",
+                "self.requester.capture_ack_attempt_fixed(stage,other)",
+            ),
             ("self.requester.check(stage,self.original)", "Ok(())"),
             (
                 "self.requester.frozen_intent_data(stage,self.original)",
@@ -951,6 +1367,54 @@ mod requester_loan_source_tests {
             assert_eq!(original.matches(&old).count(), 1);
             *i = syn::parse_str(&original.replacen(&old, new, 1)).unwrap();
             assert!(!forwarded_bodies(&file.to_token_stream().to_string()));
+        }
+    }
+
+    #[test]
+    fn ack_loan_cannot_gain_a_success_type_nonlinux_success_or_authority_getter() {
+        let source = include_str!("scheduled_backup_action.rs");
+        assert!(forwarded_bodies(source));
+        for change in 0..3 {
+            let mut file = syn::parse_file(source).unwrap();
+            let implementation = file
+                .items
+                .iter_mut()
+                .find_map(|item| match item {
+                    syn::Item::Impl(i)
+                        if i.self_ty.to_token_stream().to_string()
+                            == "ScheduledBackupRequesterLoan < '_ >" =>
+                    {
+                        Some(i)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let ack = implementation
+                .items
+                .iter_mut()
+                .find_map(|item| match item {
+                    syn::ImplItem::Fn(f) if f.sig.ident == "capture_ack_attempt_fixed" => Some(f),
+                    _ => None,
+                })
+                .unwrap();
+            if change == 0 {
+                ack.sig.output = syn::parse_quote!(-> Result<()>);
+            } else if change == 1 {
+                let before = "anyhow :: bail ! (\"native_scheduled_backup_platform_unsupported\")";
+                let body = ack.block.to_token_stream().to_string();
+                assert_eq!(body.matches(before).count(), 1);
+                ack.block = syn::parse_str(&body.replacen(before, "Ok(forged())", 1)).unwrap();
+            } else {
+                implementation.items.push(syn::parse_quote!(
+                    fn authority_getter(&mut self) -> &mut NativeAcquisition {
+                        self.original
+                    }
+                ));
+            }
+            assert!(
+                !forwarded_bodies(&file.to_token_stream().to_string()),
+                "ACK boundary mutation {change} survived"
+            );
         }
     }
 
@@ -1016,8 +1480,15 @@ mod requester_loan_source_tests {
         assert_eq!(
             names,
             [
+                "send_controller_response_fixed",
+                "post_issuer_challenge_actor",
+                "sign_controller_source_fixed",
+                "prepare_controller_source_data",
+                "retain_controller_source_data",
+                "capture_ack_attempt_fixed",
                 "send_capture_fixed",
                 "send_page_fixed",
+                "receive_issuer_challenge_fixed",
                 "sign_pending",
                 "check",
                 "frozen_intent_data",
@@ -1065,8 +1536,8 @@ pub(in crate::security_epoch) fn linux_source_body(
             anyhow::bail!("native_scheduled_backup_platform_unsupported");
         }),
         syn::parse_quote!({
-            let _ = (storage, root, metadata);
-            self.refuse();
+            let _ = (&self.storage, &self.root, self.metadata);
+            self.action.refuse();
             anyhow::bail!("native_scheduled_backup_platform_unsupported");
         }),
     ];

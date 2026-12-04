@@ -1140,6 +1140,31 @@ impl<'role> CurrentPhysicalFilePhase<'_, 'role> {
         self.controller_stage_after_check()
     }
 
+    /// Check the actual warm constructor and admitted connection-request path
+    /// inside this same file/volume owner. No stage or reusable proof escapes.
+    pub(in crate::security_epoch::storage_authority) fn require_scheduled_backup_warm_source(
+        &mut self,
+    ) -> Result<()> {
+        let before = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+        let volume = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.inner.phase.require_scheduled_backup_warm_source()
+        }));
+        let after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check()));
+        if !matches!(&before, Ok(Ok(())))
+            || !matches!(&volume, Ok(Ok(())))
+            || !matches!(&after, Ok(Ok(())))
+        {
+            self.refuse();
+            self.inner.phase.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            before, volume, after,
+        ]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
     /// Fixed current-phase composition only: the caller has just completed
     /// this file's full check, with no intervening I/O. Every actual peer I/O
     /// still validates the borrowed stage and is followed by a fresh file

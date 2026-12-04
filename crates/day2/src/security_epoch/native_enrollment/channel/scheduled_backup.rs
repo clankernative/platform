@@ -9,7 +9,10 @@ use crate::security_epoch::{
         EnrolledRoleStage, SameEnrolledOwner,
         issuer_peer::IssuerReceipt,
         owner::BackupSubmitOriginal,
-        process::{backup_anchor::ScheduledJobSender, pidfs_data},
+        process::{
+            backup_anchor::{PendingJobSender, ScheduledJobSender},
+            pidfs_data,
+        },
         protocol::{
             BackupObserverIdentityData, SignedBackupObservation,
             backup_handoff::{ControllerRootData, PreparedControllerOfferData},
@@ -123,6 +126,162 @@ pub(in crate::security_epoch) struct AdmittedScheduledBackupRequest {
     page_attempted: bool,
     capture_completed: bool,
     capture_attempted: bool,
+    // Installed in the SAME admitted request before a future receive or wait.
+    // A refused/partial attempt and the whole extracted packet both survive
+    // every source/requester/native post and error/unwind.
+    issuer_receive: net::PidfdReceiveAttempt,
+    issuer_packet: Option<net::ReceivedPidfdTransferPacket>,
+    issuer_wire: [u8; super::super::protocol::backup_handoff::MAX_DATA_BYTES],
+    issuer_challenge:
+        Option<super::super::protocol::backup_handoff::SignedIssuerControllerChallengeData>,
+    issuer_receive_attempted: bool,
+    issuer_challenge_checked: bool,
+    response_signing_attempted: bool,
+    response_expected:
+        Option<super::super::protocol::backup_handoff::ControllerSourceDescriptorData>,
+    response_signed: Option<super::super::protocol::backup_handoff::SignedControllerSourceData>,
+    response_wire: Option<Vec<u8>>,
+    response_sending_attempted: bool,
+    ack_attempted: bool,
+    ack: Option<PendingScheduledBackupAck>,
+}
+
+/// Untrusted ACK custody only. This can never settle Source, qualify an image
+/// or return a successful handoff. The actual request retains it through every
+/// enclosing post, including a consumed/truncated receive or partial sender.
+struct PendingScheduledBackupAck {
+    socket: Rc<File>,
+    receive: net::PidfdReceiveAttempt,
+    packet: Option<net::ReceivedPidfdTransferPacket>,
+    sender_attempt: PendingJobSender,
+    sender: Option<ScheduledJobSender>,
+    bytes: [u8; super::super::protocol::backup_handoff::MAX_DATA_BYTES],
+    data: Option<super::super::protocol::backup_handoff::PacketData>,
+    original: crate::security_epoch::native_clock::NativeOriginalRefusal,
+}
+
+impl PendingScheduledBackupAck {
+    fn capture(socket: Rc<File>, original: &NativeAcquisition) -> Self {
+        Self {
+            sender_attempt: PendingJobSender::capture(Rc::clone(&socket)),
+            socket,
+            receive: net::PidfdReceiveAttempt::new(),
+            packet: None,
+            sender: None,
+            bytes: [0; super::super::protocol::backup_handoff::MAX_DATA_BYTES],
+            data: None,
+            original: original.retained_refusal(),
+        }
+    }
+
+    fn receive_untrusted_data(
+        &mut self,
+        submit: &mut CapturedScheduledBackupSubmit,
+        expected_code: &day2_capabilities::Digest,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        ensure!(
+            Rc::ptr_eq(&self.socket, &submit.connection.socket),
+            "backup_ack_connection_changed"
+        );
+        wait(&self.socket, PollFlags::IN, original)?;
+        original.remaining()?;
+        // One strict nonblocking receive. Even malformed ancillary data and
+        // truncated payloads retain installed resources in this SAME attempt.
+        self.receive.receive_once(
+            &*self.socket,
+            &mut [IoSliceMut::new(&mut self.bytes)],
+            net::PidfdReceiveProfile::NoRights,
+        )?;
+        self.packet = self.receive.take_validated_data();
+        let count = match self.packet.as_ref() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet.bytes,
+            _ => anyhow::bail!("backup_ack_packet_profile"),
+        };
+        ensure!(
+            count > 0 && count <= self.bytes.len(),
+            "backup_ack_packet_bound"
+        );
+        let packet = match self.packet.take() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
+            other => {
+                self.packet = other;
+                anyhow::bail!("backup_ack_packet_profile");
+            }
+        };
+        self.sender = Some(ScheduledJobSender::receive(
+            packet,
+            expected_code,
+            original,
+            &mut self.sender_attempt,
+        )?);
+        let sender = self.sender.as_mut().expect("installed actual ACK sender");
+        sender.check_same_submit_actor(&mut submit.sender, original)?;
+        sender.check_same_submit_actor(&mut submit.hello_sender, original)?;
+        self.data = Some(super::super::protocol::backup_handoff::decode_data(
+            &self.bytes[..count],
+        )?);
+        // Only untrusted DATA was decoded. No recipient/image-completion or
+        // expected-tuple witness is produced, even on this private Ok path.
+        Ok(())
+    }
+
+    fn post_all(
+        &mut self,
+        submit: &mut CapturedScheduledBackupSubmit,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let partial = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.sender_attempt.post_retained(original)
+        }));
+        let sender =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.sender {
+                Some(sender) => sender.check(original),
+                None => Ok(()),
+            }));
+        let submitted =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.sender {
+                Some(sender) => sender.check_same_submit_actor(&mut submit.sender, original),
+                None => Ok(()),
+            }));
+        let hello =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.sender {
+                Some(sender) => sender.check_same_submit_actor(&mut submit.hello_sender, original),
+                None => Ok(()),
+            }));
+        let socket = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            submit.connection.check_resources()
+        }));
+        let clock = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            original.remaining().map(|_| ())
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            partial, sender, submitted, hello, socket, clock,
+        ]);
+        if !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            original.refuse();
+        }
+        match posts {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    fn refuse(&mut self) {
+        self.original.refuse();
+        self.receive.refuse();
+        self.sender_attempt.refuse();
+        if let Some(sender) = &mut self.sender {
+            sender.refuse();
+        }
+    }
+}
+
+impl Drop for PendingScheduledBackupAck {
+    fn drop(&mut self) {
+        self.refuse();
+    }
 }
 
 const _: () = {
@@ -160,6 +319,7 @@ const _: () = {
     opaque!(ObservedScheduledBackupSubmit);
     opaque!(ProtectedScheduledCreate);
     opaque!(AdmittedScheduledBackupRequest);
+    opaque!(PendingScheduledBackupAck);
 };
 
 impl ScheduledBackupSocketName {
@@ -354,8 +514,10 @@ pub(in crate::security_epoch::native_enrollment) struct PendingBackupSubmit {
     connection: Option<ScheduledBackupConnection>,
     original: Option<BackupSubmitOriginal>,
     hello_packet: Option<rustix::net::ReceivedPidfdPacket>,
+    hello_receive: Option<PendingJobSender>,
     hello_sender: Option<ScheduledJobSender>,
     submit_packet: Option<rustix::net::ReceivedPidfdPacket>,
+    submit_receive: Option<PendingJobSender>,
     sender: Option<ScheduledJobSender>,
     offer: Option<crate::security_epoch::scheduled_backup::requester::SubmitOfferData>,
     selected: Option<crate::security_epoch::scheduled_backup::requester::RequesterPolicy>,
@@ -389,8 +551,10 @@ impl PendingBackupSubmit {
             connection: Some(connection),
             original,
             hello_packet: None,
+            hello_receive: None,
             hello_sender: None,
             submit_packet: None,
+            submit_receive: None,
             sender: None,
             offer: None,
             selected: None,
@@ -443,6 +607,13 @@ impl PendingBackupSubmit {
             original,
         )?);
         let mut hello_bytes = [0_u8; requester::MAX_HELLO_BYTES];
+        self.hello_receive = Some(PendingJobSender::capture(Rc::clone(
+            &self
+                .connection
+                .as_ref()
+                .expect("captured actual connection")
+                .socket,
+        )));
         // The receiver may return Io AFTER consumption. Wait first, then one
         // receive: AGAIN/INTR and every other error are terminal, never retried.
         wait(
@@ -472,15 +643,11 @@ impl PendingBackupSubmit {
             self.hello_packet
                 .take()
                 .expect("installed actual Hello packet"),
-            Rc::clone(
-                &self
-                    .connection
-                    .as_ref()
-                    .expect("captured actual connection")
-                    .socket,
-            ),
             &selected.executable,
             original,
+            self.hello_receive
+                .as_mut()
+                .expect("installed actual Hello receive"),
         )?);
         let requester_nonce = requester::decode_hello_data(&hello_bytes[..hello_count])?;
         let identity = stage.storage()?.backup_observer_identity_data(original)?;
@@ -596,6 +763,13 @@ impl PendingBackupSubmit {
             Ok(result) => result?,
         }
         let mut bytes = [0_u8; MAX_SUBMIT];
+        self.submit_receive = Some(PendingJobSender::capture(Rc::clone(
+            &self
+                .connection
+                .as_ref()
+                .expect("captured actual connection")
+                .socket,
+        )));
         wait(
             &self
                 .connection
@@ -623,15 +797,11 @@ impl PendingBackupSubmit {
             self.submit_packet
                 .take()
                 .expect("installed actual Submit packet"),
-            Rc::clone(
-                &self
-                    .connection
-                    .as_ref()
-                    .expect("captured actual connection")
-                    .socket,
-            ),
             &selected.executable,
             original,
+            self.submit_receive
+                .as_mut()
+                .expect("installed actual Submit receive"),
         )?);
         self.hello_sender
             .as_mut()
@@ -756,6 +926,21 @@ impl PendingBackupSubmit {
         let controller_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.post_controller_self(original).map(|_| ())
         }));
+        // Failed sender construction keeps every successful partial owner in
+        // these actual fields until BOTH enclosing catches have completed.
+        // Each partial receive is independently posted even after refusal.
+        let hello_receive_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match &mut self.hello_receive {
+                Some(pending) => pending.post_retained(original),
+                None => Ok(()),
+            }
+        }));
+        let submit_receive_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match &mut self.submit_receive {
+                Some(pending) => pending.post_retained(original),
+                None => Ok(()),
+            }
+        }));
         let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
             original_post,
             resource_post,
@@ -764,6 +949,8 @@ impl PendingBackupSubmit {
             whole_post,
             stage_post,
             controller_post,
+            hello_receive_post,
+            submit_receive_post,
         ]);
         if !eligible || !matches!(&posts, Ok(Ok(()))) {
             self.refuse();
@@ -1038,6 +1225,12 @@ impl PendingBackupSubmit {
         }
         if let Some(original) = &mut self.original {
             original.refuse();
+        }
+        if let Some(pending) = &mut self.hello_receive {
+            pending.refuse();
+        }
+        if let Some(pending) = &mut self.submit_receive {
+            pending.refuse();
         }
         if let Some(sender) = &mut self.hello_sender {
             sender.refuse();
@@ -1398,6 +1591,19 @@ impl ObservedScheduledBackupSubmit {
             page_attempted: false,
             capture_completed: false,
             capture_attempted: false,
+            issuer_receive: net::PidfdReceiveAttempt::new(),
+            issuer_packet: None,
+            issuer_wire: [0; super::super::protocol::backup_handoff::MAX_DATA_BYTES],
+            issuer_challenge: None,
+            issuer_receive_attempted: false,
+            issuer_challenge_checked: false,
+            response_signing_attempted: false,
+            response_expected: None,
+            response_signed: None,
+            response_wire: None,
+            response_sending_attempted: false,
+            ack_attempted: false,
+            ack: None,
         })
     }
 
@@ -1494,6 +1700,388 @@ impl ProtectedScheduledCreate {
 }
 
 impl AdmittedScheduledBackupRequest {
+    pub(in crate::security_epoch::native_enrollment) fn send_controller_response_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.response_sending_attempted, true)
+                    && self.response_signing_attempted
+                    && self.issuer_challenge_checked
+                    && self.response_signed.is_some()
+                    && self.response_wire.is_some(),
+                "backup_controller_response_send_spent"
+            );
+            self.check(stage, original)?;
+            self.check_issuer_challenge_actor(original)?;
+            original.remaining()?;
+            let bytes = self
+                .response_wire
+                .as_ref()
+                .expect("whole response retained");
+            ensure!(
+                !bytes.is_empty()
+                    && bytes.len()
+                        <= super::super::protocol::backup_handoff::MAX_CONTROLLER_RESPONSE_BYTES,
+                "backup_controller_response_send_bound"
+            );
+            let sent = net::send(
+                &*self.observation.submit.connection.socket,
+                bytes,
+                SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+            )?;
+            ensure!(
+                sent == bytes.len(),
+                "backup_controller_response_partial_send"
+            );
+            Ok(())
+        }));
+        let actor_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_issuer_challenge_actor(original)
+        }));
+        let requester_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage, original)));
+        let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage.check_serving_acquisition(original)
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            actor_post,
+            requester_post,
+            native_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            stage.refuse_serving();
+            original.refuse();
+        }
+        finish_checked(requested, posts)
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn prepare_controller_source_data(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        original: &mut NativeAcquisition,
+        pending: &super::super::ScheduledBackupPendingData,
+        pending_wire: &[u8],
+        envelope: [u8; day2_completion_page::FRAME_BYTES],
+    ) -> Result<super::super::protocol::backup_handoff::ControllerSourceDescriptorData> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.response_signing_attempted, true)
+                    && self.issuer_challenge_checked
+                    && self.response_expected.is_none()
+                    && self.response_signed.is_none()
+                    && self.response_wire.is_none(),
+                "backup_controller_response_spent"
+            );
+            self.check(stage, original)?;
+            self.check_issuer_challenge_actor(original)?;
+            stage.require_scheduled_backup_pending_data(pending, envelope)?;
+            let value: serde_json::Value = crate::json::decode(pending_wire)?;
+            let decoded: super::super::ScheduledBackupPendingData = serde_json::from_value(value)?;
+            ensure!(
+                &decoded == pending,
+                "backup_controller_pending_wire_changed"
+            );
+            let identity = &self.observation.identity;
+            let intent = &self.observation.submit.intent;
+            let challenge = self
+                .issuer_challenge
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("backup_issuer_challenge_missing"))?;
+            challenge.verify_for_controller_data(
+                &identity.policy,
+                &identity.certificate,
+                &super::super::protocol::backup_handoff::ControllerChallengeLocalData {
+                    controller_process:
+                        super::super::protocol::backup_handoff::controller_process_commitment_data(
+                            &identity.public_key,
+                            &identity.controller,
+                        )?,
+                    intent: day2_capabilities::Digest::new(&self.observation.submit.intent),
+                    pending: pending.digest_data()?,
+                },
+            )?;
+            let data = super::super::protocol::backup_handoff::ControllerSourceDescriptorData {
+                issuer: identity.certificate.digest()?,
+                policy: identity.policy.digest()?,
+                action: crate::security_epoch::scheduled_backup::requester::source_action_data(
+                    intent,
+                    &self.observation.submit.offer,
+                )?,
+                original: self.observation.submit.offer.original.clone(),
+                courier_request: challenge.data.courier_request.clone(),
+                receiver_challenge: challenge.data.receiver_challenge.clone(),
+                issuer_challenge: challenge.data.issuer_challenge.clone(),
+                intent_wire: day2_capabilities::Digest::new(intent),
+                pending_wire: day2_capabilities::Digest::new(pending_wire),
+            };
+            self.response_expected = Some(data.clone());
+            Ok(data)
+        }));
+        let actor_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_issuer_challenge_actor(original)
+        }));
+        let requester_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage, original)));
+        let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage.check_serving_acquisition(original)
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            actor_post,
+            requester_post,
+            native_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(_))) || !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            stage.refuse_serving();
+            original.refuse();
+        }
+        finish_checked(requested, posts)
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn retain_controller_source_data(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        original: &mut NativeAcquisition,
+        signed: super::super::protocol::backup_handoff::SignedControllerSourceData,
+        pending_wire: &[u8],
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.response_signed.is_none(),
+                "backup_controller_signature_already_retained"
+            );
+            self.response_signed = Some(signed);
+            ensure!(
+                self.response_signing_attempted
+                    && self.issuer_challenge_checked
+                    && self.response_wire.is_none()
+                    && self.response_expected.as_ref()
+                        == self.response_signed.as_ref().map(|signed| &signed.data),
+                "backup_controller_response_changed"
+            );
+            self.check(stage, original)?;
+            self.check_issuer_challenge_actor(original)?;
+            let signed = self
+                .response_signed
+                .as_ref()
+                .expect("whole signature retained before posts");
+            super::super::protocol::verify(
+                &self.observation.identity.public_key,
+                super::super::protocol::backup_handoff::CONTROLLER_RESPONSE_PURPOSE,
+                &signed.data,
+                &signed.signature,
+            )?;
+            self.response_wire = Some(
+                super::super::protocol::backup_handoff::encode_controller_response_data(
+                    &self.observation.submit.intent,
+                    pending_wire,
+                    signed,
+                )?,
+            );
+            Ok(())
+        }));
+        let actor_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_issuer_challenge_actor(original)
+        }));
+        let requester_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage, original)));
+        let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage.check_serving_acquisition(original)
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            actor_post,
+            requester_post,
+            native_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            stage.refuse_serving();
+            original.refuse();
+        }
+        finish_checked(requested, posts)
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn receive_issuer_challenge_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        original: &mut NativeAcquisition,
+        pending: &super::super::ScheduledBackupPendingData,
+        envelope: [u8; day2_completion_page::FRAME_BYTES],
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            ensure!(
+                !std::mem::replace(&mut self.issuer_receive_attempted, true)
+                    && !self.issuer_challenge_checked
+                    && self.issuer_packet.is_none()
+                    && self.issuer_challenge.is_none()
+                    && self.capture_completed
+                    && self.page_attempted,
+                "backup_issuer_challenge_receive_spent"
+            );
+            self.check(stage, original)?;
+            stage.require_scheduled_backup_pending_data(pending, envelope)?;
+            wait(
+                &self.observation.submit.connection.socket,
+                PollFlags::IN,
+                original,
+            )?;
+            self.check(stage, original)?;
+            original.remaining()?;
+            // No retry, generic Channel receiver or temporary packet owner.
+            // Even a consumed malformed packet remains inside issuer_receive.
+            self.issuer_receive.receive_once(
+                &*self.observation.submit.connection.socket,
+                &mut [IoSliceMut::new(&mut self.issuer_wire)],
+                net::PidfdReceiveProfile::NoRights,
+            )?;
+            self.issuer_packet = self.issuer_receive.take_validated_data();
+            // The whole extracted value is rooted BEFORE ANY actor, size,
+            // decode, signature, current-selection or later source check.
+            self.check_issuer_challenge_actor(original)?;
+            let bytes = match self.issuer_packet.as_ref() {
+                Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet.bytes,
+                _ => anyhow::bail!("backup_issuer_challenge_packet_profile"),
+            };
+            ensure!(
+                bytes > 0 && bytes <= self.issuer_wire.len(),
+                "backup_issuer_challenge_bound"
+            );
+            self.issuer_challenge = Some(
+                super::super::protocol::backup_handoff::decode_issuer_controller_challenge_data(
+                    &self.issuer_wire[..bytes],
+                )?,
+            );
+            let identity = &self.observation.identity;
+            let local = super::super::protocol::backup_handoff::ControllerChallengeLocalData {
+                controller_process:
+                    super::super::protocol::backup_handoff::controller_process_commitment_data(
+                        &identity.public_key,
+                        &identity.controller,
+                    )?,
+                intent: day2_capabilities::Digest::new(&self.observation.submit.intent),
+                pending: pending.digest_data()?,
+            };
+            self.issuer_challenge
+                .as_ref()
+                .expect("retained complete introduced issuer challenge")
+                .verify_for_controller_data(&identity.policy, &identity.certificate, &local)?;
+            // Current storage selection, original Submit, BOTH old nonce/grant
+            // anchors and same saved native request remain mandatory here.
+            self.check(stage, original)
+        }));
+        let actor_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_issuer_challenge_actor(original)
+        }));
+        let requester_post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage, original)));
+        let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage.check_serving_acquisition(original)
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            actor_post,
+            requester_post,
+            native_post,
+        ]);
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            self.issuer_receive.refuse();
+            self.refuse();
+            stage.refuse_serving();
+            original.refuse();
+        }
+        let result = finish_checked(requested, posts);
+        if result.is_ok() {
+            self.issuer_challenge_checked = true;
+        }
+        result
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn check_issuer_challenge_actor(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let Some(whole) = self.issuer_packet.as_ref() else {
+            // Not-entered/failed receive is not a positive actor witness. Its
+            // original requested error is retained; partial controls stay held.
+            return Ok(());
+        };
+        let packet = match whole {
+            net::ReceivedPidfdTransferPacket::NoRights(packet) => packet,
+            _ => anyhow::bail!("backup_issuer_challenge_packet_profile"),
+        };
+        let identity = &self.observation.identity;
+        let nonce = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.observation.nonce_peer.check_retained_packet(
+                packet,
+                &identity.certificate,
+                &identity.policy,
+                original,
+            )
+        }));
+        let grant = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.observation.grant_peer.check_retained_packet(
+                packet,
+                &identity.certificate,
+                &identity.policy,
+                original,
+            )
+        }));
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([nonce, grant])
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// One custody-only ACK attempt on THIS request. The persistent opportunity
+    /// is spent before any check/wait/receive. It ALWAYS refuses: actor binding
+    /// and decoded DATA cannot supply the missing genuine recipient proof.
+    pub(in crate::security_epoch::native_enrollment) fn capture_ack_attempt_fixed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+        original: &mut NativeAcquisition,
+    ) -> Result<std::convert::Infallible> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let spent = std::mem::replace(&mut self.ack_attempted, true);
+            ensure!(
+                !spent && self.ack.is_none() && self.capture_completed && self.page_attempted,
+                "backup_ack_attempt_spent"
+            );
+            self.ack = Some(PendingScheduledBackupAck::capture(
+                Rc::clone(&self.observation.submit.connection.socket),
+                original,
+            ));
+            self.check(stage, original)?;
+            let selected = stage.storage()?.scheduled_backup_root_selection()?;
+            self.ack
+                .as_mut()
+                .expect("installed actual ACK custody")
+                .receive_untrusted_data(
+                    &mut self.observation.submit,
+                    &selected.executable,
+                    original,
+                )?;
+            anyhow::bail!("native_backup_recipient_supplier_unavailable")
+        }));
+        let requester =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage, original)));
+        let native = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            stage.check_serving_acquisition(original)
+        }));
+        let ack = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &mut self.ack {
+            Some(ack) => ack.post_all(&mut self.observation.submit, original),
+            None => Ok(()),
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            requester, native, ack,
+        ]);
+        // Custody is never a positive recipient, Source or completion result.
+        self.refuse();
+        stage.refuse_serving();
+        original.refuse();
+        finish_checked(requested, posts)
+    }
+
     /// Packet one on this actual accepted Submit: the signed Pending statement,
     /// actual readonly image and SAME held exclusion OFD. Page publication is
     /// packet two only after all source/requester/native/exclusion posts.
@@ -1660,14 +2248,22 @@ impl AdmittedScheduledBackupRequest {
 
     pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) {
         self.refused = true;
+        self.issuer_receive.refuse();
         self.observation.refuse();
+        if let Some(ack) = &mut self.ack {
+            ack.refuse();
+        }
     }
 }
 
 impl Drop for AdmittedScheduledBackupRequest {
     fn drop(&mut self) {
         self.refused = true;
+        self.issuer_receive.refuse();
         self.observation.refuse_on_abandonment();
+        if let Some(ack) = &mut self.ack {
+            ack.refuse();
+        }
     }
 }
 

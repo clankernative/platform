@@ -694,6 +694,20 @@ pub(in crate::security_epoch::native_enrollment) enum Body {
     BackupSourceClosed {
         exchange: Digest,
     },
+    /// Comparison DATA from the consuming Controller Source join only. The
+    /// closed producer must bind the actual frozen signed handoff after
+    /// recipient validation and Source closure. That producer remains absent;
+    /// decoding or a caller-chosen digest cannot supply native authority.
+    BackupSourceStopped {
+        exchange: Digest,
+        transfer: Digest,
+    },
+    /// Exact acknowledgement of the authenticated stopped-source body after
+    /// genuine App disposal. This is not ordinary Current completion or Known.
+    BackupAppDisposed {
+        exchange: Digest,
+        stopped: Digest,
+    },
     CurrentStopped {
         exchange: Digest,
         stopped: Digest,
@@ -783,6 +797,10 @@ impl Body {
             Self::CurrentReleased { .. } => (Protocol::CurrentStorage, Step::Released, None),
             Self::CurrentStop { .. } => (Protocol::CurrentStorage, Step::Frozen, None),
             Self::BackupSourceClosed { .. } => (Protocol::CurrentStorage, Step::SourceClosed, None),
+            Self::BackupSourceStopped { .. } => {
+                (Protocol::CurrentStorage, Step::SourceStopped, None)
+            }
+            Self::BackupAppDisposed { .. } => (Protocol::CurrentStorage, Step::AppDisposed, None),
             Self::CurrentStopped { .. } => (Protocol::CurrentStorage, Step::Drained, None),
             Self::CurrentFence { .. } => (Protocol::CurrentStorage, Step::Fenced, None),
             Self::CurrentFenceConfirmed { .. } => {
@@ -877,7 +895,9 @@ impl Body {
                     "restore_stop_current_original_required"
                 );
             }
-            Self::BackupSourceClosed { .. } => ensure!(
+            Self::BackupSourceClosed { .. }
+            | Self::BackupSourceStopped { .. }
+            | Self::BackupAppDisposed { .. } => ensure!(
                 expected == StagePurpose::CurrentRole,
                 "backup_source_close_current_original_required"
             ),
@@ -908,6 +928,34 @@ impl Body {
         Ok(())
     }
 
+    /// DATA comparison only, after the retained peer's native authentication.
+    /// A transfer digest or parsed frame never supplies a consumed Source.
+    pub(super) fn require_backup_source_stopped(&self, expected: &CurrentExchange) -> Result<()> {
+        expected.request.backup_source_data()?;
+        let exchange = expected.digest()?;
+        ensure!(
+            matches!(self, Self::BackupSourceStopped { exchange: actual, .. } if *actual == exchange),
+            "backup_source_stopped_exchange_changed"
+        );
+        Ok(())
+    }
+
+    pub(super) fn require_backup_app_disposed(
+        &self,
+        expected: &CurrentExchange,
+        stopped: &Body,
+    ) -> Result<()> {
+        stopped.require_backup_source_stopped(expected)?;
+        let exchange = expected.digest()?;
+        let seal = Digest::of(&("day2-backup-app-disposed-stopped-body-v1", stopped))?;
+        ensure!(
+            matches!(self, Self::BackupAppDisposed { exchange: actual, stopped: actual_seal }
+                if *actual == exchange && *actual_seal == seal),
+            "backup_app_disposed_source_changed"
+        );
+        Ok(())
+    }
+
     pub(in crate::security_epoch::native_enrollment) fn sender_role(&self) -> NativeRole {
         match self {
             Self::Restore { payload } => payload.sender_role(),
@@ -918,13 +966,15 @@ impl Body {
             | Self::CurrentAck { .. }
             | Self::CurrentConsumed { .. }
             | Self::CurrentStopped { .. }
-            | Self::CurrentFenceConfirmed { .. } => NativeRole::AppHost,
+            | Self::CurrentFenceConfirmed { .. }
+            | Self::BackupAppDisposed { .. } => NativeRole::AppHost,
             Self::InitialReady { .. }
             | Self::Offer { .. }
             | Self::Complete { .. }
             | Self::CurrentBeginReady { .. }
             | Self::BackupSourceBeginReady { .. }
             | Self::BackupSourceClosed { .. }
+            | Self::BackupSourceStopped { .. }
             | Self::CurrentOffer { .. }
             | Self::CurrentReady { .. }
             | Self::CurrentResult { .. }
@@ -1207,7 +1257,9 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Message> {
             "current_stopped"
             | "current_fence_confirmed"
             | "current_stop_released"
-            | "backup_source_closed",
+            | "backup_source_closed"
+            | "backup_source_stopped"
+            | "backup_app_disposed",
         ) => {}
         Some(
             "confirm" | "complete" | "accepted" | "current_ack" | "current_ready"

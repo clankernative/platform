@@ -1,22 +1,260 @@
-use super::issuer_costs::{Costs, Operation, Outcome, Recorder, Subject, preserve_error};
+use super::issuer_costs::{Costs, Operation, Recorder, Subject};
 use crate::security_epoch::native_clock::NativeAcquisition;
 use crate::security_epoch::native_enrollment::{
     NativeRole,
     birth::{self, IssuerOwner},
     channel::Channel,
     policy::{EnrollmentPolicy, decode_key},
-    process::{MessageProcess, SelfSnapshot, backup_anchor::ForwardedJobAnchors},
-    protocol::{self, Packet, ProcessData, SignedStage, StageData},
+    process::{
+        MessageProcess, SelfSnapshot,
+        backup_anchor::{ForwardedJobAnchors, PendingJobSender},
+        pidfs_data,
+    },
+    protocol::{self, Packet, ProcessData, SignedStage, StageData, backup_handoff},
     runtime::{self, RuntimeBinding},
 };
 use crate::security_epoch::scheduled_backup::requester;
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeMap;
+use rustix::{event::PollFlags, net};
+use std::{collections::BTreeMap, fs::File, io::IoSliceMut, os::fd::AsFd, rc::Rc};
+
+/// SAME whole greeting custody moved beside the issuer native attempt.
+/// No fields, DTO constructor, signer, socket getter or accepting result escape.
+pub(super) struct CourierAttempt {
+    socket: Option<Rc<File>>,
+    greeting_attempted: bool,
+    greeting_receive: net::PidfdReceiveAttempt,
+    greeting_packet: Option<net::ReceivedPidfdTransferPacket>,
+    greeting_wire: [u8; backup_handoff::MAX_DATA_BYTES],
+    greeting: Option<backup_handoff::CourierRequestData>,
+    greeting_pidfs: Option<protocol::PidfsComparisonData>,
+    greeting_sender: Option<PendingJobSender>,
+    capture_attempted: bool,
+    capture_receive: net::PidfdReceiveAttempt,
+    capture_packet: Option<net::ReceivedPidfdTransferPacket>,
+    // Reserved custody only. The unavailable ready producer cannot enter a
+    // FourRights wait or inspect private image/page inputs in this component.
+    _capture_wire: [u8; backup_handoff::MAX_DATA_BYTES],
+    capture_sender: Option<PendingJobSender>,
+}
+
+impl CourierAttempt {
+    pub(super) fn empty() -> Self {
+        Self {
+            socket: None,
+            greeting_attempted: false,
+            greeting_receive: net::PidfdReceiveAttempt::new(),
+            greeting_packet: None,
+            greeting_wire: [0; backup_handoff::MAX_DATA_BYTES],
+            greeting: None,
+            greeting_pidfs: None,
+            greeting_sender: None,
+            capture_attempted: false,
+            capture_receive: net::PidfdReceiveAttempt::new(),
+            capture_packet: None,
+            _capture_wire: [0; backup_handoff::MAX_DATA_BYTES],
+            capture_sender: None,
+        }
+    }
+
+    /// Custody only, installed by the actual root after its successful accept.
+    /// This neither accepts request DATA nor returns a socket/native witness.
+    pub(super) fn capture_socket(&mut self, socket: Rc<File>) -> Result<()> {
+        ensure!(
+            self.socket.is_none()
+                && self.greeting_sender.is_none()
+                && self.capture_sender.is_none()
+                && !self.greeting_attempted
+                && !self.capture_attempted,
+            "native_issuer_courier_socket_occupied"
+        );
+        self.socket = Some(socket);
+        let socket = self
+            .socket
+            .as_ref()
+            .expect("installed actual courier socket");
+        self.greeting_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
+        self.capture_sender = Some(PendingJobSender::capture(Rc::clone(socket)));
+        Ok(())
+    }
+
+    pub(super) fn serve_closed(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut Option<NativeAcquisition>,
+        costs: &Costs,
+    ) -> Result<std::convert::Infallible> {
+        let original = original
+            .as_mut()
+            .context("native_issuer_request_not_entered")?;
+        let socket = self
+            .socket
+            .as_ref()
+            .context("native_issuer_socket_missing")?;
+        let selected = issuer
+            .policy
+            .scheduled_backup
+            .as_ref()
+            .context("native_issuer_courier_disabled")?;
+        ensure!(
+            !std::mem::replace(&mut self.greeting_attempted, true),
+            "native_issuer_courier_greeting_spent"
+        );
+        super::channel::wait(socket, PollFlags::IN, original)?;
+        original.remaining()?;
+        self.greeting_receive.receive_once(
+            &**socket,
+            &mut [IoSliceMut::new(&mut self.greeting_wire)],
+            net::PidfdReceiveProfile::NoRights,
+        )?;
+        self.greeting_packet = self.greeting_receive.take_validated_data();
+        let packet = match self.greeting_packet.as_ref() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
+            _ => anyhow::bail!("native_issuer_courier_greeting_profile"),
+        };
+        self.greeting_pidfs = Some(pidfs_data(packet.process.as_fd(), original)?);
+        ensure!(
+            packet.bytes > 0 && packet.bytes <= self.greeting_wire.len(),
+            "native_issuer_courier_greeting_bound"
+        );
+        self.greeting = Some(backup_handoff::decode_courier_request_data(
+            &self.greeting_wire[..packet.bytes],
+        )?);
+        self.greeting_sender
+            .as_mut()
+            .context("native_issuer_courier_sender_missing")?
+            .admit_courier_borrowed(packet, &selected.executable, original)?;
+        self.greeting_sender
+            .as_mut()
+            .context("native_issuer_courier_sender_missing")?
+            .compare_issuer_self_borrowed(native, packet, original)?;
+        self.greeting_sender
+            .as_mut()
+            .context("native_issuer_courier_sender_missing")?
+            .observe_before_source_borrowed(packet, &issuer.policy, original, costs)?;
+        // This local process/code/runtime DATA is NOT the missing protected Job,
+        // common-clock projection, CREATE or authenticated ready producer.
+        // Do not enter FourRights receive or sign/forward anything after it.
+        anyhow::bail!("native_backup_issuer_ready_unavailable")
+    }
+
+    pub(super) fn post_greeting(&mut self, original: &mut Option<NativeAcquisition>) -> Result<()> {
+        if !self.greeting_attempted {
+            return Ok(());
+        }
+        let original = original
+            .as_mut()
+            .context("native_issuer_request_not_entered")?;
+        let packet = match self.greeting_packet.as_ref() {
+            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet,
+            // The whole opaque attempt is retained through all posts/health;
+            // unknown partial descriptors are never extracted or called live.
+            _ => anyhow::bail!("native_issuer_courier_packet_unvalidated"),
+        };
+        let actual = pidfs_data(packet.process.as_fd(), original)?;
+        ensure!(
+            Some(&actual) == self.greeting_pidfs.as_ref(),
+            "native_issuer_courier_packet_changed"
+        );
+        Ok(())
+    }
+
+    pub(super) fn post_capture(&mut self) -> Result<()> {
+        if !self.capture_attempted && self.capture_packet.is_none() {
+            return Ok(());
+        }
+        // There is no producer that can reach this capture in this component.
+        // Retain and refuse, never reinterpret a packet or manufacture readiness.
+        anyhow::bail!("native_issuer_courier_capture_unavailable")
+    }
+
+    pub(super) fn post_greeting_sender(
+        &mut self,
+        original: &mut Option<NativeAcquisition>,
+    ) -> Result<()> {
+        match &mut self.greeting_sender {
+            Some(sender) => sender.post_retained(
+                original
+                    .as_mut()
+                    .context("native_issuer_request_not_entered")?,
+            ),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn post_capture_sender(
+        &mut self,
+        original: &mut Option<NativeAcquisition>,
+    ) -> Result<()> {
+        match &mut self.capture_sender {
+            Some(sender) => sender.post_retained(
+                original
+                    .as_mut()
+                    .context("native_issuer_request_not_entered")?,
+            ),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn refuse(&mut self) {
+        self.greeting_receive.refuse();
+        self.capture_receive.refuse();
+        if let Some(sender) = &mut self.greeting_sender {
+            sender.refuse();
+        }
+        if let Some(sender) = &mut self.capture_sender {
+            sender.refuse();
+        }
+    }
+}
 
 struct Enrollment {
     public_key: String,
     process: ProcessData,
     runtime: RuntimeBinding,
+}
+
+/// One generation's existing service state. It is captured once from the real
+/// born issuer; request borrowers cannot reconstruct or replace its native
+/// cohorts, renew issuance, or substitute an equal-looking issuer object.
+pub(super) struct IssuerState {
+    issuer: *const IssuerOwner,
+    policy: EnrollmentPolicy,
+    certificate: protocol::IssuerCertificate,
+    enrolled: BTreeMap<(u32, u64, NativeRole), Enrollment>,
+    issuance: Issuance,
+    refused: bool,
+}
+
+impl IssuerState {
+    fn capture(issuer: &IssuerOwner) -> Self {
+        Self {
+            issuer: std::ptr::from_ref(issuer),
+            policy: issuer.policy.clone(),
+            certificate: issuer.certificate.clone(),
+            enrolled: BTreeMap::new(),
+            issuance: Issuance::Open,
+            refused: false,
+        }
+    }
+
+    pub(super) fn require_issuer(&mut self, issuer: &IssuerOwner) -> Result<()> {
+        let checked = (|| {
+            ensure!(
+                !self.refused
+                    && std::ptr::eq(self.issuer, std::ptr::from_ref(issuer))
+                    && self.policy == issuer.policy
+                    && self.certificate == issuer.certificate,
+                "native_issuer_service_owner_changed"
+            );
+            Ok(())
+        })();
+        if checked.is_err() {
+            self.refused = true;
+        }
+        checked
+    }
 }
 
 // Closing is irreversible even when the reply is lost. The retained cohort
@@ -397,6 +635,32 @@ const _: () = {
             let _ = <$owner as Ambiguous<_>>::check;
         }};
     }
+    assert_not_impl!(IssuerState, Clone);
+    assert_not_impl!(IssuerState, Copy);
+    assert_not_impl!(IssuerState, Default);
+    assert_not_impl!(IssuerState, Send);
+    assert_not_impl!(IssuerState, Sync);
+    assert_not_impl!(IssuerState, std::fmt::Debug);
+    assert_not_impl!(IssuerState, serde::Serialize);
+    assert_not_impl!(IssuerState, serde::Deserialize<'static>);
+    assert_not_impl!(IssuerState, std::ops::Deref);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, Clone);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, Copy);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, Default);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, Send);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, Sync);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, std::fmt::Debug);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, serde::Serialize);
+    assert_not_impl!(
+        super::channel::IssuerRequestRoot<'static>,
+        serde::Deserialize<'static>
+    );
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, std::ops::Deref);
+    assert_not_impl!(super::channel::IssuerRequestRoot<'static>, rustix::fd::AsFd);
+    assert_not_impl!(
+        super::channel::IssuerRequestRoot<'static>,
+        std::os::fd::AsRawFd
+    );
     assert_not_impl!(AppConfirmationAttempt<'static, 'static>, Clone);
     assert_not_impl!(AppConfirmationAttempt<'static, 'static>, Copy);
     assert_not_impl!(AppConfirmationAttempt<'static, 'static>, Default);
@@ -463,6 +727,12 @@ pub(super) struct IssuerConnectionAttempt {
     process: Option<crate::security_epoch::NativeProcessObservation>,
     namespace: Option<crate::security_epoch::NativeNamespaceObservation>,
     current: Option<SelfSnapshot>,
+    courier_self_attempted: bool,
+    courier_self_root: Option<std::fs::File>,
+    courier_self_original: Option<super::owner::BackupSubmitOriginal>,
+    courier_self_data: Option<protocol::PidfsComparisonData>,
+    courier_comparison_attempted: bool,
+    courier_comparison: Option<CourierSelfComparisonData>,
     peer: Option<MessageProcess>,
     hello_raw: Option<rustix::net::ReceivedPidfdPacket>,
     hello_packet: Option<Packet>,
@@ -476,12 +746,52 @@ pub(super) struct IssuerConnectionAttempt {
     refused: bool,
 }
 
+/// Historical scalar projections rooted in THIS request's live native owners.
+/// No serialization, getter, native resource, clock or authority is supplied.
+struct CourierSelfComparisonData {
+    issuer_self_root: protocol::PidfsComparisonData,
+    issuer: protocol::ProcessData,
+    courier_root: protocol::PidfsComparisonData,
+    courier: protocol::ProcessData,
+}
+
+/// Pure comparison of bounded historical projections only. The sole native
+/// caller checks the actual owners first; success grants no clock or role.
+fn compare_courier_clock_data(
+    issuer: &protocol::ProcessData,
+    job: &protocol::ProcessData,
+) -> Result<()> {
+    const NAMES: [&str; 6] = ["cgroup", "mnt", "pid", "time", "time_for_children", "user"];
+    ensure!(
+        issuer.namespaces.keys().map(String::as_str).eq(NAMES)
+            && job.namespaces.keys().map(String::as_str).eq(NAMES),
+        "native_issuer_courier_namespace_catalog"
+    );
+    ensure!(
+        issuer.boot == job.boot,
+        "native_issuer_courier_boot_changed"
+    );
+    for name in ["time", "time_for_children", "user"] {
+        ensure!(
+            issuer.namespaces[name] == job.namespaces[name],
+            "native_issuer_courier_time_namespace_changed"
+        );
+    }
+    Ok(())
+}
+
 impl IssuerConnectionAttempt {
-    fn empty() -> Self {
+    pub(super) fn empty() -> Self {
         Self {
             process: None,
             namespace: None,
             current: None,
+            courier_self_attempted: false,
+            courier_self_root: None,
+            courier_self_original: None,
+            courier_self_data: None,
+            courier_comparison_attempted: false,
+            courier_comparison: None,
             peer: None,
             hello_raw: None,
             hello_packet: None,
@@ -493,6 +803,261 @@ impl IssuerConnectionAttempt {
             hello_attempted: false,
             backup_attempted: false,
             refused: false,
+        }
+    }
+
+    /// The one fixed issuer admission prefix; fields stay in this attempt.
+    /// No snapshot, role, signing loan or authority witness is returned.
+    pub(super) fn admit_issuer_prefix(
+        &mut self,
+        issuer: &IssuerOwner,
+        acquisition: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        ensure!(
+            super::birth::load_policy(acquisition)? == issuer.policy,
+            "native_enrollment_operator_selection_changed"
+        );
+        costs.measure(Operation::IssuerSnapshot, || {
+            SelfSnapshot::acquire_into(
+                &issuer.policy.issuer_code,
+                acquisition,
+                &costs.hashes(Subject::Issuer),
+                &mut self.process,
+                &mut self.namespace,
+                &mut self.current,
+            )
+        })?;
+        let current = self
+            .current
+            .as_mut()
+            .context("native_issuer_snapshot_missing")?;
+        current.require_node_init(acquisition)?;
+        ensure!(
+            current.data == issuer.certificate.data.process,
+            "native_enrollment_issuer_identity_changed"
+        );
+        Ok(())
+    }
+
+    /// Fixed current-self resource only. This borrows the actual snapshot
+    /// from this request's prefix, not certificate/birth or caller DATA.
+    /// Neither a native clock-domain proof nor any ready/role is returned.
+    pub(super) fn capture_courier_self_root(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.courier_self_attempted, true)
+                    && !self.refused
+                    && self.courier_self_root.is_none()
+                    && self.courier_self_data.is_none()
+                    && self.courier_self_original.is_none()
+                    && !self.courier_comparison_attempted
+                    && self.courier_comparison.is_none(),
+                "native_issuer_courier_self_spent"
+            );
+            self.courier_self_original =
+                Some(super::owner::BackupSubmitOriginal::capture(original)?);
+            self.current
+                .as_mut()
+                .context("native_issuer_snapshot_missing")?
+                .check(original)?;
+            self.courier_self_root = Some(std::fs::File::from(rustix::process::pidfd_open(
+                rustix::process::getpid(),
+                rustix::process::PidfdFlags::empty(),
+            )?));
+            self.courier_self_data = Some(pidfs_data(
+                self.courier_self_root
+                    .as_ref()
+                    .expect("installed actual issuer self root")
+                    .as_fd(),
+                original,
+            )?);
+            self.current
+                .as_mut()
+                .expect("same actual request snapshot")
+                .check(original)?;
+            original.remaining().map(|_| ())
+        }));
+        let resource = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_courier_self_root(original)
+        }));
+        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            original.remaining().map(|_| ())
+        }));
+        if !matches!(&requested, Ok(Ok(())))
+            || !matches!(&resource, Ok(Ok(())))
+            || !matches!(&original_post, Ok(Ok(())))
+        {
+            self.refused = true;
+            original.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            requested,
+            resource,
+            original_post,
+        ]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    pub(super) fn post_courier_self_root(
+        &mut self,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        if !self.courier_self_attempted
+            && self.courier_self_root.is_none()
+            && self.courier_self_data.is_none()
+            && self.courier_self_original.is_none()
+            && !self.courier_comparison_attempted
+            && self.courier_comparison.is_none()
+        {
+            return original.remaining().map(|_| ());
+        }
+        let binding = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.courier_self_attempted,
+                "native_issuer_courier_self_unentered"
+            );
+            self.courier_self_original
+                .as_mut()
+                .context("native_issuer_courier_self_original_missing")?
+                .check(original)
+        }));
+        let resource = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let root = self
+                .courier_self_root
+                .as_ref()
+                .context("native_issuer_courier_self_root_missing")?;
+            let actual = pidfs_data(root.as_fd(), original)?;
+            let expected = self
+                .courier_self_data
+                .as_ref()
+                .context("native_issuer_courier_self_baseline_missing")?;
+            ensure!(&actual == expected, "native_issuer_courier_self_changed");
+            if let Some(data) = &self.courier_comparison {
+                ensure!(
+                    data.issuer_self_root == actual
+                        && data.issuer.boot == actual.boot
+                        && self
+                            .current
+                            .as_ref()
+                            .context("native_issuer_snapshot_missing")?
+                            .data
+                            == data.issuer
+                        && data.courier_root.boot == actual.boot
+                        && data.courier.boot == actual.boot,
+                    "native_issuer_courier_comparison_changed"
+                );
+            }
+            original.remaining().map(|_| ())
+        }));
+        if !matches!(&binding, Ok(Ok(()))) || !matches!(&resource, Ok(Ok(()))) {
+            self.refused = true;
+            original.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([binding, resource]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    /// Sole fixed caller is the checked PendingJobSender comparison. Borrow
+    /// actual actors, never claimed projections or an independently lent self.
+    pub(super) fn compare_courier_self_fixed(
+        &mut self,
+        message: &mut MessageProcess,
+        connector: &mut MessageProcess,
+        received: &rustix::net::ReceivedPidfdPacket,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.courier_comparison_attempted, true)
+                    && self.courier_comparison.is_none()
+                    && !self.refused,
+                "native_issuer_courier_comparison_spent"
+            );
+            self.post_courier_self_root(original)?;
+            self.current
+                .as_mut()
+                .context("native_issuer_snapshot_missing")?
+                .check(original)?;
+            MessageProcess::check_same_actor(
+                &mut [&mut *message, &mut *connector],
+                original,
+                &super::issuer_costs::HashCosts::disabled(),
+            )?;
+            message.require_courier_packet_root(received, original)?;
+            connector.require_courier_packet_root(received, original)?;
+            let current = self.current.as_ref().expect("same actual request snapshot");
+            let peer = message.data();
+            compare_courier_clock_data(&current.data, peer)?;
+            // No sample/start-tick arithmetic, remote clock adoption, or nonce
+            // domain comparison. PID/mount/cgroup need not equal across actors.
+            self.courier_comparison = Some(CourierSelfComparisonData {
+                issuer_self_root: self
+                    .courier_self_data
+                    .as_ref()
+                    .context("native_issuer_courier_self_baseline_missing")?
+                    .clone(),
+                issuer: current.data.clone(),
+                courier_root: pidfs_data(received.process.as_fd(), original)?,
+                courier: peer.clone(),
+            });
+            Ok(())
+        }));
+        let self_root = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_courier_self_root(original)
+        }));
+        let process =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_process(original)));
+        let namespace = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_namespace(original)
+        }));
+        let message_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            message.check_identity(original, &super::issuer_costs::HashCosts::disabled())
+        }));
+        let connector_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            connector.check_identity(original, &super::issuer_costs::HashCosts::disabled())
+        }));
+        let packet = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pidfs_data(received.process.as_fd(), original).map(|_| ())
+        }));
+        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            original.remaining().map(|_| ())
+        }));
+        if [
+            &requested,
+            &self_root,
+            &process,
+            &namespace,
+            &message_post,
+            &connector_post,
+            &packet,
+            &original_post,
+        ]
+        .iter()
+        .any(|x| !matches!(x, Ok(Ok(()))))
+        {
+            self.refused = true;
+            original.refuse();
+        }
+        match crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            requested,
+            self_root,
+            process,
+            namespace,
+            message_post,
+            connector_post,
+            packet,
+            original_post,
+        ]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
         }
     }
 
@@ -634,7 +1199,7 @@ impl IssuerConnectionAttempt {
             .check(original)
     }
 
-    fn post_process(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(super) fn post_process(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         if let Some(current) = &mut self.current {
             current.process.check(original)?;
         } else if let Some(process) = &mut self.process {
@@ -643,7 +1208,7 @@ impl IssuerConnectionAttempt {
         Ok(())
     }
 
-    fn post_namespace(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(super) fn post_namespace(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         if let Some(current) = &mut self.current {
             current.namespace.check(original)?;
         } else if let Some(namespace) = &mut self.namespace {
@@ -652,21 +1217,29 @@ impl IssuerConnectionAttempt {
         Ok(())
     }
 
-    fn post_peer(&mut self, original: &mut NativeAcquisition, costs: &Costs) -> Result<()> {
+    pub(super) fn post_peer(
+        &mut self,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
         if let Some(peer) = &mut self.peer {
             peer.check_identity(original, &costs.hashes(Subject::Requester))?;
         }
         Ok(())
     }
 
-    fn post_anchors(&mut self, original: &mut NativeAcquisition, costs: &Costs) -> Result<()> {
+    pub(super) fn post_anchors(
+        &mut self,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
         if let Some(anchors) = &mut self.anchors {
             anchors.check(original, &costs.hashes(Subject::Requester))?;
         }
         Ok(())
     }
 
-    fn post_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+    pub(super) fn post_original(&mut self, original: &mut NativeAcquisition) -> Result<()> {
         if let Some(saved) = &mut self.original {
             saved.check(original)?;
         } else {
@@ -675,9 +1248,15 @@ impl IssuerConnectionAttempt {
         Ok(())
     }
 
-    fn refuse_exchange(&mut self, channel: &mut Channel, original: &mut NativeAcquisition) {
+    pub(super) fn refuse_exchange(
+        &mut self,
+        channel: Option<&mut Channel>,
+        original: &mut NativeAcquisition,
+    ) {
         self.refused = true;
-        channel.refuse();
+        if let Some(channel) = channel {
+            channel.refuse();
+        }
         original.refuse();
     }
 }
@@ -692,150 +1271,26 @@ impl Drop for IssuerConnectionAttempt {
 
 pub(super) fn run() -> Result<()> {
     let mut issuer = IssuerOwner::born()?;
-    let mut enrolled = BTreeMap::new();
-    let mut issuance = Issuance::Open;
+    let mut state = IssuerState::capture(&issuer);
     let mut recorder = Recorder::new(std::io::stderr());
     loop {
-        let (mut channel, mut acquisition) = issuer.listener.next()?;
-        let mut work = crate::security_epoch::admission_work::begin(
-            crate::security_epoch::admission_work::Work::IssuerServiceAdmission,
-        );
-        let costs = recorder.connection();
-        // Parent failure remains fatal; request failure still closes only its
-        // own connection. No diagnostic record formats the native error.
-        let before = costs.measure(Operation::ParentBefore, || {
-            issuer
-                .parent
-                .check_identity(&mut acquisition, &costs.hashes(Subject::ParentBefore))
-        });
-        if let Err(error) = before {
-            work.finish(false);
-            drop(channel);
-            drop(acquisition);
-            return preserve_error(
-                Err(error),
-                recorder.emit(&costs, Outcome::ParentBeforeError),
-            );
-        }
-        let mut attempt = IssuerConnectionAttempt::empty();
-        let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            costs.measure(Operation::Serve, || {
-                serve(
-                    &mut issuer,
-                    &mut enrolled,
-                    &mut issuance,
-                    &mut channel,
-                    &mut acquisition,
-                    &costs,
-                    &mut attempt,
-                )
-            })
-        }));
-        // Independent request-local posts never re-check the shared parent
-        // under an already-refused request clock.
-        let process_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            attempt.post_process(&mut acquisition)
-        }));
-        let namespace_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            attempt.post_namespace(&mut acquisition)
-        }));
-        let peer_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            attempt.post_peer(&mut acquisition, &costs)
-        }));
-        let anchors_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            attempt.post_anchors(&mut acquisition, &costs)
-        }));
-        let original_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            attempt.post_original(&mut acquisition)
-        }));
-        let resource_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            channel.post_issuer_resource()
-        }));
-        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            process_post,
-            namespace_post,
-            peer_post,
-            anchors_post,
-            original_post,
-            resource_post,
-        ]);
-        // The EXISTING health-only five-second ParentAfter is not a renewed
-        // request. It remains fatal even if an earlier request error is primary.
-        // No request authority/transport work follows this separate health check.
-        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut check = NativeAcquisition::begin(5)?;
-            costs.measure(Operation::ParentAfter, || {
-                issuer
-                    .parent
-                    .check_identity(&mut check, &costs.hashes(Subject::ParentAfter))
-            })
-        }));
-        let health_failed = !matches!(&checked, Ok(Ok(())));
-        let request_failed = !matches!(&served, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(())));
-        if request_failed || health_failed {
-            attempt.refuse_exchange(&mut channel, &mut acquisition);
-        }
-        let outcome = if health_failed {
-            Outcome::ParentAfterError
-        } else if request_failed {
-            Outcome::RequestError
-        } else {
-            Outcome::Completed
-        };
-        work.finish(!request_failed && !health_failed);
-        let settled = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            served, posts, checked,
-        ]);
-        // Actual admitted fields survive all posts AND health. Successful
-        // freeze/restore child originals are not refused by generic Drop.
-        drop(attempt);
-        drop(channel);
-        drop(acquisition);
-        let exported = recorder.emit(&costs, outcome);
-        let result = match settled {
-            Err(panic) => std::panic::resume_unwind(panic),
-            Ok(result) => result,
-        };
-        if health_failed || exported.is_err() {
-            return preserve_error(result, exported);
-        }
-        // As before, a malformed/failed request alone does not restart or
-        // reconstruct this issuer generation or clear an enrollment row.
+        super::channel::IssuerRequestRoot::capture(&mut issuer)
+            .run_once(&mut state, &mut recorder)?;
     }
 }
 
-fn serve(
+pub(super) fn serve(
     issuer: &mut IssuerOwner,
-    enrolled: &mut BTreeMap<(u32, u64, super::NativeRole), Enrollment>,
-    issuance: &mut Issuance,
+    state: &mut IssuerState,
     channel: &mut Channel,
     acquisition: &mut NativeAcquisition,
     costs: &Costs,
     attempt: &mut IssuerConnectionAttempt,
 ) -> Result<()> {
-    ensure!(
-        super::birth::load_policy(acquisition)? == issuer.policy,
-        "native_enrollment_operator_selection_changed"
-    );
-    costs.measure(Operation::IssuerSnapshot, || {
-        SelfSnapshot::acquire_into(
-            &issuer.policy.issuer_code,
-            acquisition,
-            &costs.hashes(Subject::Issuer),
-            &mut attempt.process,
-            &mut attempt.namespace,
-            &mut attempt.current,
-        )
-    })?;
-    let current = attempt
-        .current
-        .as_mut()
-        .context("native_issuer_snapshot_missing")?;
-    current.require_node_init(acquisition)?;
-    ensure!(
-        current.data == issuer.certificate.data.process,
-        "native_enrollment_issuer_identity_changed"
-    );
+    state.require_issuer(issuer)?;
+    let IssuerState {
+        enrolled, issuance, ..
+    } = state;
     // The closed selector installs the actual packet/sender before later
     // remaining/transcript checks. No success-only tuple may escape first.
     costs.measure(Operation::Hello, || {
@@ -2456,5 +2911,67 @@ mod retained_restore_app_tests {
                 assert!(matches!(&actual, RestoreAppAdmission::Started));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod courier_clock_data_tests {
+    use super::*;
+    fn data() -> protocol::ProcessData {
+        protocol::ProcessData {
+            process: 7,
+            start_ticks: 11,
+            code: day2_capabilities::Digest::new(b"DATA-only clock test"),
+            boot: "same boot DATA".into(),
+            namespaces: ["cgroup", "mnt", "pid", "time", "time_for_children", "user"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, n)| (n.to_owned(), (1, 10 + i as u64)))
+                .collect(),
+        }
+    }
+    #[test]
+    fn data_clock_relation_checks_only_boot_and_clock_user_anchors_with_an_independent_oracle() {
+        for replay in 0..2 {
+            for cuts in 0..128u32 {
+                let issuer = data();
+                let mut job = data();
+                // Actor-local PID/code/birth differ legitimately; real native
+                // checks bind each projection before this DATA-only relation.
+                job.process = 23;
+                job.start_ticks = 97;
+                job.code = day2_capabilities::Digest::new(b"different checked Job DATA");
+                let names = ["time", "time_for_children", "user", "pid", "mnt", "cgroup"];
+                for (i, name) in names.into_iter().enumerate() {
+                    if cuts & (1 << i) != 0 {
+                        job.namespaces.get_mut(name).unwrap().1 += 100;
+                    }
+                }
+                if cuts & 64 != 0 {
+                    job.boot = "other boot DATA".into();
+                }
+                let expected = cuts & 0b1000111 == 0;
+                assert_eq!(
+                    compare_courier_clock_data(&issuer, &job).is_ok(),
+                    expected,
+                    "DATA replay {replay}, cuts {cuts}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn missing_or_extra_anchor_refuses_in_both_data_projections_without_constructing_an_owner() {
+        for name in ["time", "time_for_children", "user", "pid", "mnt", "cgroup"] {
+            let issuer = data();
+            let mut job = data();
+            job.namespaces.remove(name);
+            assert!(compare_courier_clock_data(&issuer, &job).is_err());
+            assert!(compare_courier_clock_data(&job, &issuer).is_err());
+        }
+        let issuer = data();
+        let mut job = data();
+        job.namespaces.insert("unknown".into(), (1, 2));
+        assert!(compare_courier_clock_data(&issuer, &job).is_err());
+        assert!(compare_courier_clock_data(&job, &issuer).is_err());
     }
 }

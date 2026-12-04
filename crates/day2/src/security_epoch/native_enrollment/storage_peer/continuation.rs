@@ -220,6 +220,32 @@ const _: () = {
         AppCurrentExchangeStart<'static>,
         std::borrow::Borrow<std::fs::File>
     );
+    assert_not_impl!(FrozenBackupAppDisposed, Clone);
+    assert_not_impl!(FrozenBackupAppDisposed, Copy);
+    assert_not_impl!(FrozenBackupAppDisposed, Default);
+    assert_not_impl!(FrozenBackupAppDisposed, std::fmt::Debug);
+    assert_not_impl!(FrozenBackupAppDisposed, Send);
+    assert_not_impl!(FrozenBackupAppDisposed, Sync);
+    assert_not_impl!(FrozenBackupAppDisposed, std::ops::Deref);
+    assert_not_impl!(FrozenBackupAppDisposed, std::os::fd::AsFd);
+    assert_not_impl!(FrozenBackupAppDisposed, std::os::fd::AsRawFd);
+    assert_not_impl!(FrozenBackupAppDisposed, std::os::fd::IntoRawFd);
+    assert_not_impl!(FrozenBackupAppDisposed, AsRef<std::fs::File>);
+    assert_not_impl!(FrozenBackupAppDisposed, serde::Serialize);
+    assert_not_impl!(FrozenBackupAppDisposed, serde::Deserialize<'static>);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, Clone);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, Copy);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, Default);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, std::fmt::Debug);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, Send);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, Sync);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, std::ops::Deref);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, std::os::fd::AsFd);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, std::os::fd::AsRawFd);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, std::os::fd::IntoRawFd);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, AsRef<std::fs::File>);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, serde::Serialize);
+    assert_not_impl!(AppDisposedSigningLoan<'static>, serde::Deserialize<'static>);
 };
 
 /// A single sent wakeup and the same retained peer. No role, clock, file or
@@ -261,10 +287,107 @@ pub(crate) struct CurrentStoragePeerPhase<'peer> {
     exchange: CurrentExchange,
     remote_request: super::super::storage_peer_wire::OriginalInterval,
     completion: Completion,
+    // Exact authenticated Controller body, retained for the later fixed ACK.
+    // Neither parsed body nor completion DATA can create a disposal owner.
+    backup_stopped: Option<super::super::storage_peer_wire::Message>,
     stopped: Option<super::super::AuthorityStopData>,
     fence: Option<crate::security_epoch::firestore::ReservationConfirmation>,
     #[cfg(target_os = "linux")]
     peer: Peer,
+}
+
+/// Privately prepared terminal DATA, never a Source/hold/retirement permit.
+/// The real packet stays opaque and there is deliberately no sender yet.
+pub(in crate::security_epoch) struct FrozenBackupAppDisposed {
+    #[cfg(target_os = "linux")]
+    native: super::super::channel::FrozenBackupAppDisposedPacket,
+    last_local_request: super::super::storage_peer_wire::OriginalInterval,
+    last_remote_request: super::super::storage_peer_wire::OriginalInterval,
+    sequence: u64,
+    local: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+/// Only the concrete same-phase factory below lends this fixed key operation.
+/// Retained authenticated message and peer, not a caller body/digest, select it.
+pub(in crate::security_epoch::native_enrollment) struct AppDisposedSigningLoan<'phase> {
+    local: &'phase StageStatement,
+    exchange: &'phase CurrentExchange,
+    stopped: &'phase super::super::storage_peer_wire::Message,
+    acquisition: &'phase mut NativeAcquisition,
+    #[cfg(target_os = "linux")]
+    peer: &'phase mut Peer,
+    attempted: bool,
+}
+
+impl AppDisposedSigningLoan<'_> {
+    pub(in crate::security_epoch::native_enrollment) fn begin_signing(&mut self) -> Result<()> {
+        if std::mem::replace(&mut self.attempted, true) {
+            self.refuse();
+            anyhow::bail!("backup_app_disposal_signing_spent");
+        }
+        Ok(())
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn check(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let result = (|| {
+            ensure!(
+                self.attempted
+                    && self.local.stage.data.role == NativeRole::AppHost
+                    && self.exchange.request.purpose() == StoragePeerPurpose::ScheduledBackupSource,
+                "backup_app_disposal_signer_context"
+            );
+            stage.require_current_role()?;
+            ensure!(
+                self.local == &stage.storage()?.storage_statement()?,
+                "backup_app_disposal_stage_changed"
+            );
+            stage
+                .storage()?
+                .check_storage_acquisition(self.acquisition)?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                anyhow::bail!("storage_peer_platform_unsupported");
+            }
+            #[cfg(target_os = "linux")]
+            {
+                self.peer.check(stage, self.acquisition)?;
+                self.stopped.verify(self.peer.statement())?;
+                self.stopped
+                    .body
+                    .require_backup_source_stopped(self.exchange)
+            }
+        })();
+        if result.is_err() {
+            self.refuse();
+        }
+        result
+    }
+
+    /// Closed comparison DATA for the one fixed body, never a general signer.
+    pub(in crate::security_epoch::native_enrollment) fn prepare_data(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<(Digest, Digest, Digest)> {
+        self.check(stage)?;
+        Ok((
+            self.local.digest()?,
+            self.exchange.digest()?,
+            Digest::of(&(
+                "day2-backup-app-disposed-stopped-body-v1",
+                &self.stopped.body,
+            ))?,
+        ))
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn refuse(&mut self) {
+        self.attempted = true;
+        self.acquisition.refuse();
+        #[cfg(target_os = "linux")]
+        self.peer.refuse();
+    }
 }
 
 /// The same engine either borrows its existing connection or temporarily owns
@@ -1446,6 +1569,7 @@ impl<'peer> AppCurrentExchangeStart<'peer> {
             };
             let mut phase = CurrentStoragePeerPhase {
                 completion: Completion::Waiting,
+                backup_stopped: None,
                 stopped: None,
                 fence: None,
                 remote_request: peer.statement().original.clone(),
@@ -1870,6 +1994,7 @@ impl<'peer> ControllerCurrentRendezvous<'peer> {
                 .send_storage(&ready, stage, &mut acquisition)?;
             let mut phase = CurrentStoragePeerPhase {
                 completion: Completion::Waiting,
+                backup_stopped: None,
                 stopped: None,
                 fence: None,
                 remote_request: peer.statement().original.clone(),
@@ -1906,6 +2031,8 @@ enum Completion {
     ControllerStoppedTerminal,
     ControllerSourceClosed,
     AppSourceClosed,
+    AppSourceStopped,
+    AppDisposed,
     Refused,
 }
 
@@ -1984,6 +2111,157 @@ impl CurrentStoragePeerPhase<'_> {
         stage: &mut EnrolledRoleStage<'_>,
     ) -> Result<()> {
         self.backup_source_close_packet(stage, NativeRole::AppHost, None)
+    }
+
+    /// Receive only on the same actual Source phase after SourceClosed. The
+    /// Controller's consuming producer remains unavailable. A caller-built
+    /// body, another completion, or a parsed digest cannot supply this state.
+    pub(in crate::security_epoch) fn await_backup_source_stopped(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                self.completion == Completion::AppSourceClosed
+                    && self.backup_stopped.is_none()
+                    && self.local.stage.data.role == NativeRole::AppHost
+                    && self.exchange.request.purpose() == StoragePeerPurpose::ScheduledBackupSource,
+                "backup_source_stopped_order_role_or_purpose"
+            );
+            self.completion = Completion::Refused;
+            self.check(stage)?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                anyhow::bail!("storage_peer_platform_unsupported");
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let (message, process) = self
+                    .owner
+                    .channel
+                    .receive_storage(stage, &mut self.acquisition)?;
+                self.peer
+                    .accept_message(&message, process, stage, &mut self.acquisition)?;
+                message.body.require_backup_source_stopped(&self.exchange)?;
+                // Retain THIS authenticated complete message before the final
+                // independent native post. No body/digest getter is provided.
+                self.backup_stopped = Some(message);
+                Ok(())
+            }
+        }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage)));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            stage.refuse_serving();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(())) => match post {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => {
+                    result?;
+                    self.completion = Completion::AppSourceStopped;
+                    Ok(())
+                }
+            },
+        }
+    }
+
+    /// Freeze signed bytes and a prevalidated delivered cursor while the SAME
+    /// original is live. No bytes, channel, role or general callback escapes.
+    /// The missing terminal join has no sender/disposal implementation yet.
+    pub(in crate::security_epoch) fn freeze_backup_app_disposed(
+        &mut self,
+        stage: &mut EnrolledRoleStage<'_>,
+    ) -> Result<FrozenBackupAppDisposed> {
+        let requested: std::thread::Result<Result<FrozenBackupAppDisposed>> =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ensure!(
+                    self.completion == Completion::AppSourceStopped
+                        && self.local.stage.data.role == NativeRole::AppHost
+                        && self.exchange.request.purpose()
+                            == StoragePeerPurpose::ScheduledBackupSource,
+                    "backup_app_disposal_freeze_context"
+                );
+                self.owner.disposition.check(self.exchange.sequence)?;
+                ensure!(
+                    matches!(&self.owner, PeerPhaseOwner::Borrowed(_))
+                        && self.owner.origin == ConnectionOrigin::Initial,
+                    "backup_app_disposal_initial_owner_required"
+                );
+                self.completion = Completion::Refused;
+                self.check(stage)?;
+                #[cfg(not(target_os = "linux"))]
+                {
+                    anyhow::bail!("storage_peer_platform_unsupported");
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let stopped = self
+                        .backup_stopped
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("backup_app_disposal_stopped_missing"))?;
+                    let mut signing = AppDisposedSigningLoan {
+                        local: &self.local,
+                        exchange: &self.exchange,
+                        stopped,
+                        acquisition: &mut self.acquisition,
+                        peer: &mut self.peer,
+                        attempted: false,
+                    };
+                    let message = stage.storage()?.sign_backup_app_disposed(&mut signing)?;
+                    let native = self.owner.channel.freeze_backup_app_disposed(
+                        &message,
+                        stage,
+                        &mut self.acquisition,
+                    )?;
+                    Ok(FrozenBackupAppDisposed {
+                        native,
+                        last_local_request: self.local.original.clone(),
+                        last_remote_request: self.remote_request.clone(),
+                        sequence: self.exchange.sequence,
+                        local: std::marker::PhantomData,
+                    })
+                }
+            }));
+        let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check(stage)));
+        if !matches!(&requested, Ok(Ok(_))) || !matches!(&post, Ok(Ok(()))) {
+            self.refuse();
+            stage.refuse_serving();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(frozen)) => match post {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result.map(|()| frozen),
+            },
+        }
+    }
+
+    /// The actual root supplies only its own frozen value, prepared from this
+    /// same borrowed peer before counter finish. No post-retirement live check.
+    pub(in crate::security_epoch) fn send_and_publish_backup_app_disposed(
+        &mut self,
+        frozen: FrozenBackupAppDisposed,
+    ) -> Result<()> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = frozen;
+            anyhow::bail!("storage_peer_platform_unsupported");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.owner
+                .channel
+                .send_frozen_backup_app_disposed(frozen.native)?;
+            self.owner.last_local_request = frozen.last_local_request;
+            self.owner.last_remote_request = frozen.last_remote_request;
+            self.owner.disposition = Disposition::Ready(frozen.sequence);
+            self.completion = Completion::AppDisposed;
+            Ok(())
+        }
     }
 
     pub(in crate::security_epoch) fn freeze_restore_issuer(
@@ -3952,3 +4230,741 @@ mod backup_source_wait_controls {
 
 // The factored native packet owner is closed material, never a transferable
 // signer, permission, descriptor getter or DATA-constructible role.
+
+#[cfg(test)]
+mod backup_disposal_receiver_controls {
+    use quote::ToTokens;
+
+    fn selected(source: &str, owner: &str, name: &str) -> syn::ImplItemFn {
+        let file = syn::parse_file(source).unwrap();
+        let methods = file.items.into_iter().filter_map(|item| match item {
+            syn::Item::Impl(item) if matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident==owner)) => Some(item), _ => None,
+        }).flat_map(|item|item.items).filter_map(|item|match item {syn::ImplItem::Fn(item) if item.sig.ident==name=>Some(item),_=>None}).collect::<Vec<_>>();
+        assert_eq!(methods.len(), 1);
+        methods.into_iter().next().unwrap()
+    }
+
+    fn replace_receiver(source: &str, body: &str) -> String {
+        let mut file = syn::parse_file(source).unwrap();
+        let mut count = 0;
+        for item in &mut file.items {
+            if let syn::Item::Impl(item) = item
+                && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident=="CurrentStoragePeerPhase"))
+            {
+                for member in &mut item.items {
+                    if let syn::ImplItem::Fn(member) = member
+                        && member.sig.ident == "await_backup_source_stopped"
+                    {
+                        count += 1;
+                        member.block = syn::parse_str(body).unwrap();
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 1, "the actual unique receiver");
+        file.to_token_stream().to_string()
+    }
+
+    fn ordered(body: &str, parts: &[&str]) -> bool {
+        let mut remaining = body;
+        for part in parts {
+            let Some(index) = remaining.find(part) else {
+                return false;
+            };
+            remaining = &remaining[index + part.len()..];
+        }
+        true
+    }
+
+    fn receiver_shape(source: &str) -> bool {
+        let actual = selected(
+            source,
+            "CurrentStoragePeerPhase",
+            "await_backup_source_stopped",
+        );
+        let body = actual.block.to_token_stream().to_string();
+        actual.sig.inputs.len() == 2
+            && ordered(
+                &body,
+                &[
+                    "self . completion == Completion :: AppSourceClosed",
+                    "self . backup_stopped . is_none ()",
+                    "self . local . stage . data . role == NativeRole :: AppHost",
+                    "self . exchange . request . purpose () == StoragePeerPurpose :: ScheduledBackupSource",
+                    "self . completion = Completion :: Refused",
+                    "self . check (stage) ?",
+                    "self . owner . channel . receive_storage",
+                    "self . peer . accept_message (& message , process , stage , & mut self . acquisition",
+                    "message . body . require_backup_source_stopped (& self . exchange",
+                    "self . backup_stopped = Some (message)",
+                    "let post = std :: panic :: catch_unwind",
+                    "self . check (stage)",
+                    "if ! matches !",
+                    "self . refuse ()",
+                    "stage . refuse_serving ()",
+                    "match requested",
+                    "Err (panic) => std :: panic :: resume_unwind (panic)",
+                    "Ok (Err (error)) => Err (error)",
+                    "Ok (Ok (())) => match post",
+                    "result ?",
+                    "self . completion = Completion :: AppSourceStopped",
+                ],
+            )
+            && body.matches("self . check (stage)").count() == 2
+            && body.matches("receive_storage").count() == 1
+            && body.matches("accept_message").count() == 1
+            && body.matches("require_backup_source_stopped").count() == 1
+            && body
+                .matches("self . backup_stopped = Some (message)")
+                .count()
+                == 1
+            && ![
+                "sign_storage_message",
+                "finish_checked",
+                "begin_current",
+                "finish_known",
+                "clear (",
+                "take (",
+                "Ready",
+            ]
+            .iter()
+            .any(|part| body.contains(part))
+    }
+
+    #[test]
+    fn actual_stopped_receiver_authenticates_before_projection_and_keeps_packet_before_all_exit_posts()
+     {
+        let source = include_str!("continuation.rs");
+        assert!(receiver_shape(source));
+        let actual = selected(
+            source,
+            "CurrentStoragePeerPhase",
+            "await_backup_source_stopped",
+        );
+        let body = actual.block.to_token_stream().to_string();
+        for (old, new) in [
+            ("self . completion == Completion :: AppSourceClosed", "true"),
+            ("self . backup_stopped . is_none ()", "true"),
+            (
+                "self . local . stage . data . role == NativeRole :: AppHost",
+                "true",
+            ),
+            (
+                "self . exchange . request . purpose () == StoragePeerPurpose :: ScheduledBackupSource",
+                "true",
+            ),
+            ("self . completion = Completion :: Refused", "unrelated ()"),
+            (
+                "self . peer . accept_message (& message , process , stage , & mut self . acquisition",
+                "Ok::<(),anyhow::Error>(()",
+            ),
+            (
+                "message . body . require_backup_source_stopped (& self . exchange",
+                "Ok::<(),anyhow::Error>(()",
+            ),
+            (
+                "self . backup_stopped = Some (message)",
+                "self . backup_stopped = None",
+            ),
+            (
+                "let post = std :: panic :: catch_unwind",
+                "let post = unrelated",
+            ),
+            ("self . refuse ()", "unrelated ()"),
+            ("stage . refuse_serving ()", "unrelated ()"),
+            ("result ?", "Ok::<(),anyhow::Error>(())?"),
+        ] {
+            assert_eq!(body.matches(old).count(), 1, "actual mutation {old}");
+            assert!(
+                !receiver_shape(&replace_receiver(source, &body.replacen(old, new, 1))),
+                "{old}"
+            );
+        }
+        for index in 0..2 {
+            let old = "self . check (stage)";
+            let at = body.match_indices(old).nth(index).unwrap().0;
+            let mut changed = body.clone();
+            changed.replace_range(at..at + old.len(), "unrelated (stage)");
+            assert!(!receiver_shape(&replace_receiver(source, &changed)));
+        }
+    }
+
+    #[test]
+    fn stopped_wait_keeps_the_actual_physical_old_and_native_parents_and_never_disposes() {
+        for (source, owner, callee, stage) in [
+            (
+                include_str!("../../storage_authority/initial/backup_source.rs"),
+                "AppBackupPhysical",
+                "self . peer . await_backup_source_stopped (stage)",
+                "stage",
+            ),
+            (
+                include_str!("../../bootstrap/scheduled_backup/source.rs"),
+                "AppBackupSourcePhase",
+                "self . physical . await_source_stopped (self . stage)",
+                "self . stage",
+            ),
+        ] {
+            let actual = selected(source, owner, "await_source_stopped");
+            let body = actual.block.to_token_stream().to_string();
+            assert!(ordered(
+                &body,
+                &[
+                    "let requested = std :: panic :: catch_unwind",
+                    "self . check",
+                    callee,
+                    "let post = std :: panic :: catch_unwind",
+                    "self . check",
+                    "if ! matches !",
+                    "self . refuse ()"
+                ]
+            ));
+            assert_eq!(body.matches("self . check").count(), 2);
+            assert_eq!(body.matches(callee).count(), 1);
+            assert!(!body.contains("Ready"));
+            if stage == "stage" {
+                assert!(body.contains("settle_scheduled_backup_posts ([requested , post])"));
+                assert!(body.contains("stage . refuse_serving ()"));
+            } else {
+                assert!(body.contains("settle_source_result (requested , post)"));
+            }
+        }
+        let bootstrap = include_str!("../../bootstrap/scheduled_backup/source.rs");
+        let actual = selected(bootstrap, "AppBackupSourcePhase", "dispose");
+        let body = actual.block.to_token_stream().to_string();
+        assert!(ordered(
+            &body,
+            &[
+                "self . check () ?",
+                "self . await_source_closed () ?",
+                "self . await_source_stopped () ?",
+                "self . check () ?",
+                "AppBackupSourceObservation",
+                "self . physical . finish_source",
+            ]
+        ));
+        assert_eq!(body.matches("self . await_source_stopped ()").count(), 1);
+        assert!(!body.contains("Ready") && !body.contains("finish_known"));
+    }
+    fn mutate_method(source: &str, owner: &str, name: &str, old: &str, new: &str) -> String {
+        let actual = selected(source, owner, name);
+        let body = actual.block.to_token_stream().to_string();
+        assert_eq!(body.matches(old).count(), 1, "actual target {name}/{old}");
+        let mut file = syn::parse_file(source).unwrap();
+        let mut count = 0;
+        for item in &mut file.items {
+            if let syn::Item::Impl(item) = item
+                && matches!(&*item.self_ty,syn::Type::Path(path) if path.path.segments.last().is_some_and(|part|part.ident==owner))
+            {
+                for member in &mut item.items {
+                    if let syn::ImplItem::Fn(member) = member
+                        && member.sig.ident == name
+                    {
+                        count += 1;
+                        member.block = syn::parse_str(&body.replacen(old, new, 1)).unwrap();
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 1);
+        file.to_token_stream().to_string()
+    }
+
+    fn fields(method: &syn::ImplItemFn, name: &str, expected: &[(&str, &str)]) -> bool {
+        use syn::visit::Visit;
+        struct Records<'name> {
+            name: &'name str,
+            found: Vec<syn::ExprStruct>,
+        }
+        impl<'ast> Visit<'ast> for Records<'_> {
+            fn visit_expr_struct(&mut self, record: &'ast syn::ExprStruct) {
+                if record
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|part| part.ident == self.name)
+                {
+                    self.found.push(record.clone());
+                }
+                syn::visit::visit_expr_struct(self, record);
+            }
+        }
+        fn expression(expression: &syn::Expr) -> String {
+            let mut expression = expression.clone();
+            match &mut expression {
+                syn::Expr::Call(call) if call.args.trailing_punct() => {
+                    call.args.pop_punct();
+                }
+                syn::Expr::MethodCall(call) if call.args.trailing_punct() => {
+                    call.args.pop_punct();
+                }
+                _ => {}
+            }
+            expression.to_token_stream().to_string()
+        }
+        let mut records = Records {
+            name,
+            found: Vec::new(),
+        };
+        records.visit_block(&method.block);
+        let [record] = records.found.as_slice() else {
+            return false;
+        };
+        record.rest.is_none()
+            && record.fields.len() == expected.len()
+            && record
+                .fields
+                .iter()
+                .zip(expected)
+                .all(|(actual, (name, value))| {
+                    matches!(&actual.member,syn::Member::Named(actual) if actual==name)
+                        && expression(&actual.expr)
+                            == expression(&syn::parse_str::<syn::Expr>(value).unwrap())
+                })
+    }
+
+    fn freeze_shape(source: &str) -> bool {
+        let actual = selected(
+            source,
+            "CurrentStoragePeerPhase",
+            "freeze_backup_app_disposed",
+        );
+        let body = actual.block.to_token_stream().to_string();
+        actual.sig.inputs.len() == 2
+            && ordered(
+                &body,
+                &[
+                    "self . completion == Completion :: AppSourceStopped",
+                    "self . local . stage . data . role == NativeRole :: AppHost",
+                    "self . exchange . request . purpose () == StoragePeerPurpose :: ScheduledBackupSource",
+                    "self . completion = Completion :: Refused",
+                    "self . check (stage)",
+                    "self . backup_stopped . as_ref ()",
+                    "AppDisposedSigningLoan {",
+                    "local : & self . local",
+                    "exchange : & self . exchange",
+                    "stopped",
+                    "acquisition : & mut self . acquisition",
+                    "peer : & mut self . peer",
+                    "attempted : false",
+                    "sign_backup_app_disposed (& mut signing)",
+                    "self . owner . channel . freeze_backup_app_disposed (& message , stage , & mut self . acquisition",
+                    "Ok (FrozenBackupAppDisposed {",
+                    "local : std :: marker :: PhantomData",
+                    "let post = std :: panic :: catch_unwind",
+                    "self . check (stage)",
+                    "if ! matches !",
+                    "self . refuse ()",
+                    "stage . refuse_serving ()",
+                    "match requested",
+                    "Ok (Err (error)) => Err (error)",
+                    "Ok (Ok (frozen)) => match post",
+                    "result . map (| () | frozen)",
+                ],
+            )
+            && fields(
+                &actual,
+                "AppDisposedSigningLoan",
+                &[
+                    ("local", "&self.local"),
+                    ("exchange", "&self.exchange"),
+                    ("stopped", "stopped"),
+                    ("acquisition", "&mut self.acquisition"),
+                    ("peer", "&mut self.peer"),
+                    ("attempted", "false"),
+                ],
+            )
+            && fields(
+                &actual,
+                "FrozenBackupAppDisposed",
+                &[
+                    ("native", "native"),
+                    ("last_local_request", "self.local.original.clone()"),
+                    ("last_remote_request", "self.remote_request.clone()"),
+                    ("sequence", "self.exchange.sequence"),
+                    ("local", "std::marker::PhantomData"),
+                ],
+            )
+            && body.matches("self . check (stage)").count() == 2
+            && body.matches("AppDisposedSigningLoan {").count() == 1
+            && body.matches("sign_backup_app_disposed").count() == 1
+            && ![
+                "send_storage",
+                "net :: send",
+                "finish_known",
+                "Ready",
+                "begin_current",
+            ]
+            .iter()
+            .any(|word| body.contains(word))
+    }
+
+    fn key_shape(source: &str) -> bool {
+        let actual = selected(source, "EnrolledStorageStage", "sign_backup_app_disposed");
+        let body = actual.block.to_token_stream().to_string();
+        actual.sig.inputs.len() == 2
+            && ordered(
+                &body,
+                &[
+                    "signing . begin_signing ()",
+                    "self . stage . require_current_role ()",
+                    "self . stage . owner . role == NativeRole :: AppHost",
+                    "signing . prepare_data (self . stage)",
+                    "Body :: BackupAppDisposed { exchange , stopped }",
+                    "self . stage . check ()",
+                    "self . stage . owner . key . sign (\"initial-storage-message\" , & (& sender , & body)",
+                    "self . stage . check ()",
+                    "Ok (Message {",
+                    "let post = std :: panic :: catch_unwind",
+                    "signing . check (self . stage)",
+                    "signing . refuse ()",
+                    "self . stage . refuse_serving ()",
+                    "match requested",
+                    "Ok (Err (error)) => Err (error)",
+                    "Ok (Ok (message)) => match post",
+                    "result . map (| () | message)",
+                ],
+            )
+            && fields(
+                &actual,
+                "Message",
+                &[
+                    ("sender", "sender"),
+                    ("body", "body"),
+                    ("signature", "signature"),
+                ],
+            )
+            && body.matches("self . stage . check ()").count() == 2
+            && body.matches(". key . sign (").count() == 1
+            && !body.contains("sign_storage_message")
+    }
+
+    fn packet_shape(source: &str) -> bool {
+        let actual = selected(source, "Channel", "freeze_backup_app_disposed");
+        let body = actual.block.to_token_stream().to_string();
+        actual.sig.inputs.len() == 4
+            && ordered(
+                &body,
+                &[
+                    "self . check_storage_open (stage , acquisition)",
+                    "stage . require_current_role ()",
+                    "stage . storage () ? . storage_statement ()",
+                    "local . stage . data . role == NativeRole :: AppHost",
+                    "Body :: BackupAppDisposed",
+                    "message . verify (& local)",
+                    "serde_json :: to_vec (message)",
+                    "! bytes . is_empty () && bytes . len () <= MAX_PACKET",
+                    "self . transcript . as_ref ()",
+                    ". clone ()",
+                    "let frame = message . body . frame ()",
+                    "delivered . select_frame (frame)",
+                    "delivered . begin (Direction :: Send , Self :: observation (acquisition)",
+                    "delivered . delivered (frame , Self :: observation (acquisition)",
+                    "self . check_storage_open (stage , acquisition)",
+                    "Ok (FrozenBackupAppDisposedPacket {",
+                    "socket : Rc :: clone (& self . socket)",
+                    "refused : Rc :: clone (& self . refused)",
+                    "bytes",
+                    "delivered",
+                    "if result . is_err ()",
+                    "self . refuse ()",
+                    "acquisition . refuse ()",
+                ],
+            )
+            && fields(
+                &actual,
+                "FrozenBackupAppDisposedPacket",
+                &[
+                    ("socket", "Rc::clone(&self.socket)"),
+                    ("refused", "Rc::clone(&self.refused)"),
+                    ("bytes", "bytes"),
+                    ("delivered", "delivered"),
+                    (
+                        "failure",
+                        "Some(anyhow::Error::new(super::BackupAppDisposedSendFailure { errno: None, short: None, }))",
+                    ),
+                ],
+            )
+            && body
+                .matches("self . check_storage_open (stage , acquisition)")
+                .count()
+                == 2
+            && ![
+                "net :: send",
+                "receive_storage",
+                "wait (",
+                "poll (",
+                "self . transcript =",
+                "FreshPage",
+                "begin_current",
+            ]
+            .iter()
+            .any(|word| body.contains(word))
+    }
+
+    #[test]
+    fn actual_terminal_freeze_uses_same_authenticated_source_key_and_socket_without_publishing() {
+        let peer = include_str!("continuation.rs");
+        let key = include_str!("../owner/storage.rs");
+        let channel = include_str!("../channel/storage.rs");
+        assert!(freeze_shape(peer));
+        assert!(key_shape(key));
+        assert!(packet_shape(channel));
+        for (source, owner, name, old, new, guard) in [
+            (
+                peer,
+                "CurrentStoragePeerPhase",
+                "freeze_backup_app_disposed",
+                "self . completion == Completion :: AppSourceStopped",
+                "true",
+                freeze_shape as fn(&str) -> bool,
+            ),
+            (
+                peer,
+                "CurrentStoragePeerPhase",
+                "freeze_backup_app_disposed",
+                "self . completion = Completion :: Refused",
+                "unrelated ()",
+                freeze_shape,
+            ),
+            (
+                peer,
+                "CurrentStoragePeerPhase",
+                "freeze_backup_app_disposed",
+                "local : & self . local",
+                "local : & other",
+                freeze_shape,
+            ),
+            (
+                peer,
+                "CurrentStoragePeerPhase",
+                "freeze_backup_app_disposed",
+                "exchange : & self . exchange",
+                "exchange : & other",
+                freeze_shape,
+            ),
+            (
+                peer,
+                "CurrentStoragePeerPhase",
+                "freeze_backup_app_disposed",
+                "self . backup_stopped . as_ref ()",
+                "other . as_ref ()",
+                freeze_shape,
+            ),
+            (
+                key,
+                "EnrolledStorageStage",
+                "sign_backup_app_disposed",
+                "signing . begin_signing ()",
+                "Ok::<(),anyhow::Error>(())",
+                key_shape,
+            ),
+            (
+                key,
+                "EnrolledStorageStage",
+                "sign_backup_app_disposed",
+                "signing . prepare_data (self . stage)",
+                "other_data ()",
+                key_shape,
+            ),
+            (
+                key,
+                "EnrolledStorageStage",
+                "sign_backup_app_disposed",
+                "Body :: BackupAppDisposed",
+                "Body :: CurrentConsumed",
+                key_shape,
+            ),
+            (
+                key,
+                "EnrolledStorageStage",
+                "sign_backup_app_disposed",
+                "let post = std :: panic :: catch_unwind",
+                "let post = unrelated",
+                key_shape,
+            ),
+            (
+                channel,
+                "Channel",
+                "freeze_backup_app_disposed",
+                "message . verify (& local)",
+                "Ok::<(),anyhow::Error>(())",
+                packet_shape,
+            ),
+            (
+                channel,
+                "Channel",
+                "freeze_backup_app_disposed",
+                "bytes . len () <= MAX_PACKET",
+                "true",
+                packet_shape,
+            ),
+            (
+                channel,
+                "Channel",
+                "freeze_backup_app_disposed",
+                "socket : Rc :: clone (& self . socket)",
+                "socket : Rc :: clone (& other)",
+                packet_shape,
+            ),
+            (
+                channel,
+                "Channel",
+                "freeze_backup_app_disposed",
+                "delivered . select_frame (frame)",
+                "Ok::<(),anyhow::Error>(())",
+                packet_shape,
+            ),
+        ] {
+            assert!(
+                !guard(&mutate_method(source, owner, name, old, new)),
+                "{name}/{old}"
+            );
+        }
+    }
+
+    fn body_with_parsed_ensures(method: &syn::ImplItemFn) -> String {
+        use syn::{parse::Parser, visit::Visit};
+        #[derive(Default)]
+        struct Ensures(Vec<(String, String)>);
+        impl<'ast> Visit<'ast> for Ensures {
+            fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+                if mac.path.is_ident("ensure") {
+                    let args =
+                        syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+                            .parse2(mac.tokens.clone())
+                            .unwrap();
+                    self.0.push((
+                        mac.to_token_stream().to_string(),
+                        quote::quote!(ensure!(#args)).to_string(),
+                    ));
+                }
+                syn::visit::visit_macro(self, mac);
+            }
+        }
+        let mut ensures = Ensures::default();
+        ensures.visit_block(&method.block);
+        let mut body = method.block.to_token_stream().to_string();
+        for (raw, parsed) in ensures.0 {
+            body = body.replace(&raw, &parsed);
+        }
+        body
+    }
+
+    fn loan_data_shape(source: &str) -> bool {
+        use syn::visit::Visit;
+        let method = selected(source, "AppDisposedSigningLoan", "prepare_data");
+        let body = method.block.to_token_stream().to_string();
+        #[derive(Default)]
+        struct Hashes(Vec<syn::ExprCall>);
+        impl<'ast> Visit<'ast> for Hashes {
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                if matches!(&*call.func,syn::Expr::Path(path) if path.path.segments.iter().map(|part|part.ident.to_string()).collect::<Vec<_>>()==["Digest","of"])
+                {
+                    self.0.push(call.clone());
+                }
+                syn::visit::visit_expr_call(self, call);
+            }
+        }
+        let mut hashes = Hashes::default();
+        hashes.visit_block(&method.block);
+        let [hash] = hashes.0.as_slice() else {
+            return false;
+        };
+        let Some(syn::Expr::Reference(reference)) = hash.args.first() else {
+            return false;
+        };
+        let syn::Expr::Tuple(tuple) = &*reference.expr else {
+            return false;
+        };
+        hash.args.len() == 1
+            && tuple.elems.len() == 2
+            && matches!(&tuple.elems[0],syn::Expr::Lit(value) if matches!(&value.lit,syn::Lit::Str(value) if value.value()=="day2-backup-app-disposed-stopped-body-v1"))
+            && tuple.elems[1].to_token_stream().to_string() == "& self . stopped . body"
+            && ordered(
+                &body,
+                &[
+                    "self . check (stage)",
+                    "self . local . digest ()",
+                    "self . exchange . digest ()",
+                    "Digest :: of",
+                ],
+            )
+    }
+
+    #[test]
+    fn actual_signing_loan_spends_before_native_checks_and_never_selects_from_incoming_ack() {
+        let source = include_str!("continuation.rs");
+        let begin = selected(source, "AppDisposedSigningLoan", "begin_signing")
+            .block
+            .to_token_stream()
+            .to_string();
+        assert!(ordered(
+            &begin,
+            &[
+                "std :: mem :: replace (& mut self . attempted , true)",
+                "self . refuse ()",
+                "backup_app_disposal_signing_spent"
+            ]
+        ));
+        let check = body_with_parsed_ensures(&selected(source, "AppDisposedSigningLoan", "check"));
+        assert!(ordered(
+            &check,
+            &[
+                "self . attempted",
+                "self . local . stage . data . role == NativeRole :: AppHost",
+                "self . exchange . request . purpose () == StoragePeerPurpose :: ScheduledBackupSource",
+                "stage . require_current_role ()",
+                "self . local == & stage . storage () ? . storage_statement ()",
+                "check_storage_acquisition (self . acquisition)",
+                "self . peer . check (stage , self . acquisition)",
+                "self . stopped . verify (self . peer . statement ())",
+                "self . stopped . body . require_backup_source_stopped (self . exchange)",
+                "if result . is_err ()",
+                "self . refuse ()",
+            ]
+        ));
+        assert!(loan_data_shape(source));
+        for (old, new) in [
+            ("self . check (stage)", "Ok::<(),anyhow::Error>(())"),
+            (
+                "\"day2-backup-app-disposed-stopped-body-v1\"",
+                "\"other domain\"",
+            ),
+            ("& self . stopped . body", "& other_body"),
+        ] {
+            assert!(!loan_data_shape(&mutate_method(
+                source,
+                "AppDisposedSigningLoan",
+                "prepare_data",
+                old,
+                new
+            )));
+        }
+        let final_parents = include_str!("../../bootstrap/scheduled_backup/source.rs");
+        let finish = selected(
+            final_parents,
+            "AppBackupSourceObservation",
+            "finish_counter",
+        )
+        .block
+        .to_token_stream()
+        .to_string();
+        assert!(ordered(
+            &finish,
+            &[
+                "let requested = std :: panic :: catch_unwind",
+                "self . reads . finish (stage)",
+                "let native = std :: panic :: catch_unwind",
+                "stage . check_current_selection",
+                "if ! matches !",
+                "self . refuse ()",
+                "stage . refuse_serving ()",
+                "settle_source_result (requested , native)"
+            ]
+        ));
+        assert_eq!(finish.matches("self . reads . finish").count(), 1);
+        assert!(!finish.contains("self . check"));
+        assert!(!finish.contains("lineage"));
+    }
+}

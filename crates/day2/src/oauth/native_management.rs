@@ -7,6 +7,9 @@ use super::{
     native_original::{Clock, Original},
 };
 use crate::security_epoch::native_enrollment::{
+    AppBackupCarrierTail, AppBackupSourceAttempt, AppBackupTerminalCommit,
+};
+use crate::security_epoch::native_enrollment::{
     EnrolledOriginalClock, EnrolledProcessRoleOwner, EnrolledRoleStage, NativeRole,
     RestoredAppRefusal,
 };
@@ -36,6 +39,7 @@ pub(crate) use consumer_context::{
     NativeConsumerAffinity, NativeConsumerContext, NativeRequestFinalContext,
 };
 use response::RuntimeRequest;
+pub(crate) use response_tickets::AppBackupTerminalSlot;
 pub(crate) use response_tickets::{AppAuthorityStop, AppBackupExclusion};
 
 /// Presentation/correlation DATA from the same installed Shell selection.
@@ -1497,6 +1501,14 @@ impl RestoredHostRouting {
 
 const _: () = {
     macro_rules! assert_not_impl {
+        ($owner:ty, $bound:path) => {{
+            trait Ambiguous<T> {
+                fn check() {}
+            }
+            impl<T: ?Sized> Ambiguous<()> for T {}
+            impl<T: ?Sized + $bound> Ambiguous<u8> for T {}
+            let _ = <$owner as Ambiguous<_>>::check;
+        }};
         ($bound:path) => {{
             trait Ambiguous<T> {
                 fn check() {}
@@ -1517,6 +1529,201 @@ const _: () = {
     assert_not_impl!(Sync);
     assert_not_impl!(serde::Serialize);
     assert_not_impl!(serde::Deserialize<'static>);
+    assert_not_impl!(AppBackupCarrierTail<'static>, Clone);
+    assert_not_impl!(AppBackupCarrierTail<'static>, Copy);
+    assert_not_impl!(AppBackupCarrierTail<'static>, Default);
+    assert_not_impl!(AppBackupCarrierTail<'static>, std::fmt::Debug);
+    assert_not_impl!(AppBackupCarrierTail<'static>, Send);
+    assert_not_impl!(AppBackupCarrierTail<'static>, Sync);
+    assert_not_impl!(AppBackupCarrierTail<'static>, std::ops::Deref);
+    assert_not_impl!(AppBackupCarrierTail<'static>, std::os::fd::AsFd);
+    assert_not_impl!(AppBackupCarrierTail<'static>, std::os::fd::AsRawFd);
+    assert_not_impl!(AppBackupCarrierTail<'static>, std::os::fd::IntoRawFd);
+    assert_not_impl!(AppBackupCarrierTail<'static>, AsRef<std::fs::File>);
+    assert_not_impl!(AppBackupCarrierTail<'static>, serde::Serialize);
+    assert_not_impl!(AppBackupCarrierTail<'static>, serde::Deserialize<'static>);
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        Clone
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        Copy
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        Default
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        std::fmt::Debug
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        Send
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        Sync
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        std::ops::Deref
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        std::os::fd::AsFd
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        std::os::fd::AsRawFd
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        std::os::fd::IntoRawFd
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        AsRef<std::fs::File>
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        serde::Serialize
+    );
+    assert_not_impl!(
+        AppBackupTerminalCommit<
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+            'static,
+        >,
+        serde::Deserialize<'static>
+    );
 };
 
 /// Exact lifetime of one installed restored executor. This contains only
@@ -2423,9 +2630,7 @@ pub(crate) fn backup_source_pending(runtime: &crate::store::Runtime) -> Result<b
 /// Fixed source endpoint. No human/response context, callback or caller-chosen
 /// request can turn this negative App hold into native backup authorization.
 /// The accepting Source and source-stop suppliers remain explicitly closed.
-pub(crate) fn await_controller_backup_source(
-    runtime: &crate::store::Runtime,
-) -> Result<std::convert::Infallible> {
+pub(crate) fn await_controller_backup_source(runtime: &crate::store::Runtime) -> Result<()> {
     ensure!(
         runtime.uses_native_storage(),
         "native_backup_runtime_required"
@@ -2460,18 +2665,16 @@ pub(crate) fn await_controller_backup_source(
             let stage = role.begin_current_stage()?;
             // Retain the actual stage BEFORE its first fallible check or hold
             // birth. An early error/unwind cannot drop an unguarded original.
-            let mut source = AppBackupSourceAttempt {
-                storage,
-                stage,
-                scope: &scope,
-            };
-            source.stage.check_for(&scope, NativeRole::AppHost)?;
+            let mut source = AppBackupSourceAttempt::capture(storage, stage, &scope);
+            source.check_entry()?;
             let mut hold = owners.response_rights.borrow_backup_exclusion(&scope)?;
             // The installed denial precedes notification/wait and all cohort
             // observations. It has no disposal API; failures stay denied.
             source.run(&mut hold)
         }));
-        initial.storage.refuse();
+        if !matches!(&requested, Ok(Ok(()))) {
+            initial.storage.refuse();
+        }
         match requested {
             Err(panic) => std::panic::resume_unwind(panic),
             Ok(result) => result,
@@ -2482,55 +2685,10 @@ pub(crate) fn await_controller_backup_source(
 /// Actual App stage/storage custody through the fixed source action and every
 /// independent outer post. No stage getter, callback or successful-disposal
 /// constructor exists. Infallible success remains closed in the real source.
-struct AppBackupSourceAttempt<'source, 'role> {
-    storage: &'source mut ServingParticipant,
-    stage: EnrolledRoleStage<'role>,
-    scope: &'source AuthorityScope,
-}
-
-impl AppBackupSourceAttempt<'_, '_> {
-    fn run(mut self, hold: &mut AppBackupExclusion<'_>) -> Result<std::convert::Infallible> {
-        let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.storage.backup_source(&mut self.stage, hold)
-        }));
-        let storage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.storage
-                .check_backup_source_attempt(&mut self.stage, hold)
-        }));
-        let hold_post =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.check_drained()));
-        let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.stage.check_for(self.scope, NativeRole::AppHost)
-        }));
-        let post = backup_source_posts([storage_post, hold_post, native_post]);
-        self.storage.refuse_backup_source(&mut self.stage, hold);
-        match source {
-            Err(panic) => std::panic::resume_unwind(panic),
-            Ok(Err(error)) => Err(error),
-            Ok(Ok(impossible)) => {
-                match post {
-                    Err(panic) => std::panic::resume_unwind(panic),
-                    Ok(result) => result?,
-                }
-                match impossible {}
-            }
-        }
-    }
-}
-
-impl Drop for AppBackupSourceAttempt<'_, '_> {
-    fn drop(&mut self) {
-        // Negative memory transitions only; actual counter/transport and file
-        // owners remain retained. No live check, borrow, I/O or reconstruction.
-        self.stage.refuse();
-        self.storage.refuse();
-    }
-}
-
 // Every actual post has already executed before selection. This closed DATA
 // leaf retains the first actual panic/error without formatting foreign data.
-fn backup_source_posts(
-    posts: [std::thread::Result<Result<()>>; 3],
+fn backup_source_posts<const N: usize>(
+    posts: [std::thread::Result<Result<()>>; N],
 ) -> std::thread::Result<Result<()>> {
     let mut primary = Ok(Ok(()));
     for post in posts {
@@ -7385,7 +7543,7 @@ mod backup_runtime_identity_tests {
         );
         let root = endpoint.find("AppBackupSourceAttempt").unwrap();
         assert!(endpoint.find("begin_current_stage").unwrap() < root);
-        assert!(root < endpoint.find("source . stage . check_for").unwrap());
+        assert!(root < endpoint.find("source . check_entry").unwrap());
         assert!(root < endpoint.find("borrow_backup_exclusion").unwrap());
     }
 }
@@ -7420,33 +7578,21 @@ mod backup_source_carrier_tests {
 
     fn run_guard(source: &str) -> bool {
         let actual = method(source, "run");
-        let signature: syn::Signature = syn::parse_quote!(fn run(mut self,hold:&mut AppBackupExclusion<'_>)->Result<std::convert::Infallible>);
+        let signature: syn::Signature =
+            syn::parse_quote!(fn run(mut self,hold:&mut AppBackupExclusion<'_>)->Result<()>);
         let expected: syn::Block = syn::parse_quote!({
-            let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.storage.backup_source(&mut self.stage, hold)
-            }));
-            let storage_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.storage
-                    .check_backup_source_attempt(&mut self.stage, hold)
-            }));
-            let hold_post =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.check_drained()));
-            let native_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.stage.check_for(self.scope, NativeRole::AppHost)
-            }));
-            let post = backup_source_posts([storage_post, hold_post, native_post]);
-            self.storage.refuse_backup_source(&mut self.stage, hold);
-            match source {
-                Err(panic) => std::panic::resume_unwind(panic),
-                Ok(Err(error)) => Err(error),
-                Ok(Ok(impossible)) => {
-                    match post {
-                        Err(panic) => std::panic::resume_unwind(panic),
-                        Ok(result) => result?,
-                    }
-                    match impossible {}
-                }
-            }
+            self.stage.check_for(self.scope, NativeRole::AppHost)?;
+            let Self {
+                storage,
+                stage,
+                completed,
+                ..
+            } = &mut self;
+            let carrier = AppBackupCarrierTail {
+                completed,
+                local: std::marker::PhantomData,
+            };
+            storage.backup_source(stage, hold, carrier)
         });
         normalized(&actual.sig) == normalized(&signature)
             && normalized(&actual.block) == normalized(&expected)
@@ -7508,12 +7654,8 @@ mod backup_source_carrier_tests {
                 };
                 let mut role = initial.role.try_borrow_mut()?;
                 let stage = role.begin_current_stage()?;
-                let mut source = AppBackupSourceAttempt {
-                    storage,
-                    stage,
-                    scope: &scope,
-                };
-                source.stage.check_for(&scope, NativeRole::AppHost)?;
+                let mut source = AppBackupSourceAttempt::capture(storage, stage, &scope);
+                source.check_entry()?;
                 let mut hold = owners.response_rights.borrow_backup_exclusion(&scope)?;
                 source.run(&mut hold)
             })
@@ -7539,20 +7681,17 @@ mod backup_source_carrier_tests {
         let body = normalized(&function.block);
         for (target, replacement) in [
             (
-                "storage , stage , scope : & scope",
-                "storage : other , stage , scope : & scope",
+                "AppBackupSourceAttempt :: capture (storage , stage , & scope)",
+                "AppBackupSourceAttempt :: capture (other , stage , & scope)",
             ),
             (
-                "storage , stage , scope : & scope",
-                "storage , stage : replacement , scope : & scope",
+                "AppBackupSourceAttempt :: capture (storage , stage , & scope)",
+                "AppBackupSourceAttempt :: capture (storage , replacement , & scope)",
             ),
-            (
-                "source . stage . check_for (& scope , NativeRole :: AppHost) ? ;",
-                "",
-            ),
+            ("source . check_entry () ? ;", ""),
             ("source . run (& mut hold)", "Ok (impossible)"),
             (
-                "let mut source = AppBackupSourceAttempt { storage , stage , scope : & scope } ;",
+                "let mut source = AppBackupSourceAttempt :: capture (storage , stage , & scope) ;",
                 "",
             ),
         ] {
@@ -7573,7 +7712,7 @@ mod backup_source_carrier_tests {
             );
         }
         let root =
-            "let mut source = AppBackupSourceAttempt { storage , stage , scope : & scope } ;";
+            "let mut source = AppBackupSourceAttempt :: capture (storage , stage , & scope) ;";
         let hold =
             "let mut hold = owners . response_rights . borrow_backup_exclusion (& scope) ? ;";
         let changed = body
@@ -7591,51 +7730,49 @@ mod backup_source_carrier_tests {
     }
 
     #[test]
-    fn actual_app_source_carrier_owns_stage_and_runs_every_independent_post_before_primary_selection()
-     {
-        let source = include_str!("native_management.rs");
+    fn actual_app_source_carrier_lends_only_its_actual_stage_storage_and_completion_duty() {
+        let source = include_str!("../security_epoch/native_enrollment/owner.rs");
         assert!(run_guard(source));
         let actual = normalized(&method(source, "run").block);
         for (target, replacement) in [
             (
-                "self . storage . backup_source (& mut self . stage , hold)",
+                "self . stage . check_for (self . scope , NativeRole :: AppHost) ? ;",
+                "",
+            ),
+            (
+                "AppBackupCarrierTail { completed , local : std :: marker :: PhantomData }",
+                "AppBackupCarrierTail { completed : unrelated , local : std :: marker :: PhantomData }",
+            ),
+            (
+                "storage . backup_source (stage , hold , carrier)",
                 "unrelated ()",
             ),
             (
-                "self . storage . check_backup_source_attempt (& mut self . stage , hold)",
-                "Ok (())",
+                "storage . backup_source (stage , hold , carrier)",
+                "storage . backup_source (other , hold , carrier)",
             ),
-            ("hold . check_drained ()", "Ok (())"),
-            (
-                "self . stage . check_for (self . scope , NativeRole :: AppHost)",
-                "Ok (())",
-            ),
-            (
-                "[storage_post , hold_post , native_post]",
-                "[hold_post , native_post]",
-            ),
-            (
-                "self . storage . refuse_backup_source (& mut self . stage , hold) ;",
-                "",
-            ),
-            ("Ok (Err (error)) => Err (error)", "Ok (Err (_)) => post"),
         ] {
             assert_eq!(actual.matches(target).count(), 1, "{target}");
             let block = syn::parse_str(&actual.replacen(target, replacement, 1)).unwrap();
             assert!(!run_guard(&rewrite(source, "run", block)), "{target}");
         }
+        // A stale live post after the consuming root could check a completed
+        // counter/original. It cannot be restored as an outer success path.
         let mut body = method(source, "run").block;
-        body.stmts.insert(1, syn::parse_quote!(let _=source?;));
+        body.stmts
+            .insert(3, syn::parse_quote!(hold.check_drained()?;));
         assert!(!run_guard(&rewrite(source, "run", body)));
     }
 
     #[test]
     fn actual_app_source_carrier_drop_is_only_actual_stage_and_storage_poison() {
-        let source = include_str!("native_management.rs");
+        let source = include_str!("../security_epoch/native_enrollment/owner.rs");
         let actual = method(source, "drop").block;
         let expected: syn::Block = syn::parse_quote!({
-            self.stage.refuse();
-            self.storage.refuse();
+            if !self.completed {
+                self.stage.refuse();
+                self.storage.refuse();
+            }
         });
         assert_eq!(normalized(&actual), normalized(&expected));
         let body = normalized(&actual);

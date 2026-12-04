@@ -192,6 +192,8 @@ struct BackupExclusionRecord {
 pub(crate) struct AppBackupExclusion<'owner> {
     rights: &'owner mut ResponseRights,
     record: Rc<BackupExclusionRecord>,
+    terminal: bool,
+    completed: bool,
 }
 
 impl ResponseRights {
@@ -224,13 +226,127 @@ impl ResponseRights {
         let mut exclusion = AppBackupExclusion {
             rights: self,
             record,
+            terminal: false,
+            completed: false,
         };
         exclusion.check_drained()?;
         Ok(exclusion)
     }
 }
 
+struct AppBackupLedgerPoison<'ledger> {
+    ledger: &'ledger Ledger,
+    completed: bool,
+}
+
+impl Drop for AppBackupLedgerPoison<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.ledger.closed.set(true);
+        }
+    }
+}
+
+/// Actual slot custody, not a token proving disposition. It remains borrowed
+/// until the same fixed operation completes; Drop closes the actual Cell before
+/// terminal children can release, including a partially committed unwind.
+pub(crate) struct AppBackupTerminalSlot<'ledger> {
+    poison: AppBackupLedgerPoison<'ledger>,
+    slot: std::cell::RefMut<'ledger, Option<Rc<BackupExclusionRecord>>>,
+    removed: Option<Rc<BackupExclusionRecord>>,
+    hold_completed: &'ledger mut bool,
+    completed: bool,
+}
+
+impl AppBackupTerminalSlot<'_> {
+    pub(crate) fn remove_for_fixed_commit(&mut self) {
+        self.removed = self.slot.take();
+    }
+    pub(crate) fn complete_fixed_commit(&mut self) {
+        *self.hold_completed = true;
+        self.poison.completed = true;
+        self.completed = true;
+    }
+}
+impl Drop for AppBackupTerminalSlot<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.poison.ledger.closed.set(true);
+        }
+    }
+}
+
 impl AppBackupExclusion<'_> {
+    /// Always post THIS retained hold after a fixed Source action, including
+    /// its Err/unwind. This returns only the unchanged primary result; it
+    /// constructs no Source, native owner, disposition or permission.
+    pub(crate) fn post_source_action(
+        &mut self,
+        requested: std::thread::Result<Result<()>>,
+    ) -> Result<()> {
+        let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_drained()));
+        match super::backup_source_posts([requested, held]) {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => result,
+        }
+    }
+
+    /// This exact hold selects its own actual ledger slot. The terminal root
+    /// retains all non-ledger children; no hold check/reborrow follows removal.
+    pub(crate) fn finish_source(
+        &mut self,
+        terminal: &mut crate::security_epoch::native_enrollment::AppBackupTerminal<
+            '_,
+            '_,
+            '_,
+            '_,
+            '_,
+            '_,
+            '_,
+        >,
+    ) -> Result<()> {
+        self.check_drained()?;
+        let requested =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| terminal.finish_counter()));
+        self.post_source_action(requested)?;
+        // From here even borrow conflict must close THIS actual ledger. Drop
+        // cannot reborrow the slot while the final RefMut remains held.
+        self.terminal = true;
+        let ledger = &self.rights.ledger;
+        let poison = AppBackupLedgerPoison {
+            ledger,
+            completed: false,
+        };
+        let slot = ledger.backup_exclusion.try_borrow_mut()?;
+        ensure!(
+            slot.as_ref()
+                .is_some_and(|record| Rc::ptr_eq(record, &self.record))
+                && !self.record.refused.get()
+                && !ledger.closed.get()
+                && !ledger.issuance_sealed.get()
+                && !ledger.unfenced_authority.get(),
+            "native_backup_terminal_exclusion_changed"
+        );
+        ensure!(
+            ledger
+                .records
+                .try_borrow()?
+                .iter()
+                .all(|record| record.state.get() == State::Complete),
+            "native_backup_terminal_rights_outstanding"
+        );
+        let slot = AppBackupTerminalSlot {
+            poison,
+            slot,
+            removed: None,
+            hold_completed: &mut self.completed,
+            completed: false,
+        };
+        let commit = super::AppBackupTerminalCommit::capture(terminal, slot);
+        commit.finish()?;
+        Ok(())
+    }
+
     pub(crate) fn check_drained(&mut self) -> Result<()> {
         let checked = (|| {
             let ledger = &self.rights.ledger;
@@ -262,6 +378,10 @@ impl AppBackupExclusion<'_> {
 
     pub(crate) fn refuse(&mut self) {
         self.record.refused.set(true);
+        if self.terminal {
+            self.rights.ledger.closed.set(true);
+            return;
+        }
         // A detached record can no longer deny registered issuance. Preserve
         // older-ticket completion while this EXACT denial remains installed;
         // otherwise poison the actual retained ledger, even on borrow conflict.
@@ -283,7 +403,9 @@ impl AppBackupExclusion<'_> {
 
 impl Drop for AppBackupExclusion<'_> {
     fn drop(&mut self) {
-        self.refuse();
+        if !self.completed {
+            self.refuse();
+        }
     }
 }
 
@@ -543,6 +665,32 @@ const _: () = {
     closed!(Terminal);
     closed!(AppAuthorityStop<'static>);
     closed!(AppBackupExclusion<'static>);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, Clone);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, Copy);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, Default);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, std::fmt::Debug);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, Send);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, Sync);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, std::ops::Deref);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, std::os::fd::AsFd);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, std::os::fd::AsRawFd);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, std::os::fd::IntoRawFd);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, AsRef<std::fs::File>);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, serde::Serialize);
+    assert_not_impl!(AppBackupTerminalSlot<'static>, serde::Deserialize<'static>);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, Clone);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, Copy);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, Default);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, std::fmt::Debug);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, Send);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, Sync);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, std::ops::Deref);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, std::os::fd::AsFd);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, std::os::fd::AsRawFd);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, std::os::fd::IntoRawFd);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, AsRef<std::fs::File>);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, serde::Serialize);
+    assert_not_impl!(AppBackupLedgerPoison<'static>, serde::Deserialize<'static>);
 };
 
 #[cfg(test)]
@@ -1132,6 +1280,215 @@ mod tests {
             assert!(actual.register(&ResponseIdentity::new()).is_err());
             assert!(record_unfenced(&scope).is_err());
             assert!(actual.borrow_backup_exclusion(&scope).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn actual_terminal_cell_poison_closes_before_slot_or_children_release_on_every_exit()
+    -> Result<()> {
+        for panic in [false, true] {
+            let scope = stop_scope(if panic {
+                "terminal-cell-panic"
+            } else {
+                "terminal-cell-error"
+            });
+            let mut rights = ResponseRights::new();
+            rights.install_issuance(&scope)?;
+            let ledger = rights.ledger.clone();
+            let mut hold = rights.borrow_backup_exclusion(&scope)?;
+            hold.check_drained()?;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _poison = AppBackupLedgerPoison {
+                    ledger: &ledger,
+                    completed: false,
+                };
+                let mut slot = ledger.backup_exclusion.borrow_mut();
+                let _removed = slot.take();
+                // The actual RefMut stays alive. Neither this negative duty
+                // nor the terminal hold may need a second slot borrow.
+                hold.terminal = true;
+                hold.refuse();
+                assert!(ledger.closed.get());
+                if panic {
+                    std::panic::panic_any(17_u8);
+                }
+                Err::<(), _>(anyhow::anyhow!("selected terminal failure"))
+            }));
+            assert_eq!(result.is_err(), panic);
+            if let Ok(result) = result {
+                assert!(result.is_err());
+            }
+            assert!(ledger.closed.get() && ledger.backup_exclusion.borrow().is_none());
+            drop(hold);
+            assert!(rights.register(&ResponseIdentity::new()).is_err());
+            assert!(record_unfenced(&scope).is_err());
+            assert!(rights.borrow_backup_exclusion(&scope).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn actual_terminal_poison_is_independent_of_partial_child_disposition_and_retains_ticket_history()
+    -> Result<()> {
+        for remove in [false, true] {
+            for panic in [false, true] {
+                let scope = stop_scope(&format!("terminal-child-{remove}-{panic}"));
+                let mut rights = ResponseRights::new();
+                rights.install_issuance(&scope)?;
+                let response = ResponseIdentity::new();
+                let tickets = ResponseTickets::new();
+                tickets
+                    .tickets
+                    .borrow_mut()
+                    .push(rights.register(&response)?);
+                tickets.prepare_native(&response, &rights)?.complete();
+                let before = states(&rights);
+                let ledger = rights.ledger.clone();
+                let mut hold = rights.borrow_backup_exclusion(&scope)?;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let poison = AppBackupLedgerPoison {
+                        ledger: &ledger,
+                        completed: false,
+                    };
+                    let mut slot = ledger.backup_exclusion.borrow_mut();
+                    let removed = if remove { slot.take() } else { None };
+                    // Simulate a later child's disposition already moved: the
+                    // independent ACTUAL ledger duty remains armed until the
+                    // whole fixed operation completes, not a child flag.
+                    hold.terminal = true;
+                    hold.completed = true;
+                    drop(poison);
+                    assert!(ledger.closed.get());
+                    drop(removed);
+                    if panic {
+                        std::panic::panic_any(19_u8);
+                    }
+                }));
+                assert_eq!(result.is_err(), panic);
+                drop(hold);
+                assert!(states(&rights) == before);
+                assert!(ledger.closed.get());
+                assert!(rights.register(&ResponseIdentity::new()).is_err());
+                assert!(record_unfenced(&scope).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn actual_source_post_runs_after_primary_error_or_unwind_without_changing_the_primary()
+    -> Result<()> {
+        #[derive(Debug)]
+        struct OriginalFailure(u8);
+        impl std::fmt::Display for OriginalFailure {
+            fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                panic!("foreign display")
+            }
+        }
+        impl std::error::Error for OriginalFailure {}
+        for panic in [false, true] {
+            let scope = stop_scope(if panic {
+                "post-source-panic"
+            } else {
+                "post-source-error"
+            });
+            let mut rights = ResponseRights::new();
+            rights.install_issuance(&scope)?;
+            let ledger = rights.ledger.clone();
+            let mut hold = rights.borrow_backup_exclusion(&scope)?;
+            // A real post must observe this change and refuse the installed
+            // record, even though the earlier action already failed/panicked.
+            ledger.issuance_sealed.set(true);
+            let primary = anyhow::Error::new(OriginalFailure(37));
+            let pointer =
+                primary.downcast_ref::<OriginalFailure>().unwrap() as *const OriginalFailure;
+            let requested = if panic {
+                Err(Box::new(23_u8) as Box<dyn std::any::Any + Send>)
+            } else {
+                Ok(Err(primary))
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                hold.post_source_action(requested)
+            }));
+            assert!(hold.record.refused.get());
+            match result {
+                Err(payload) => assert!(panic && payload.downcast_ref::<u8>() == Some(&23)),
+                Ok(Err(error)) => {
+                    assert!(!panic);
+                    assert_eq!(error.downcast_ref::<OriginalFailure>().unwrap().0, 37);
+                    assert_eq!(
+                        error.downcast_ref::<OriginalFailure>().unwrap() as *const OriginalFailure,
+                        pointer
+                    );
+                }
+                Ok(Ok(())) => panic!("failed source action accepted"),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn actual_slot_guard_itself_closes_before_hold_cleanup_on_error_unwind_and_partial_completion()
+    -> Result<()> {
+        for remove in [false, true] {
+            for panic in [false, true] {
+                for partial in [false, true] {
+                    let scope = stop_scope(&format!("actual-slot-{remove}-{panic}-{partial}"));
+                    let mut rights = ResponseRights::new();
+                    rights.install_issuance(&scope)?;
+                    let response = ResponseIdentity::new();
+                    let tickets = ResponseTickets::new();
+                    tickets
+                        .tickets
+                        .borrow_mut()
+                        .push(rights.register(&response)?);
+                    tickets.prepare_native(&response, &rights)?.complete();
+                    let before = states(&rights);
+                    let ledger = rights.ledger.clone();
+                    let mut hold = rights.borrow_backup_exclusion(&scope)?;
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let poison = AppBackupLedgerPoison {
+                            ledger: &ledger,
+                            completed: false,
+                        };
+                        let slot = ledger.backup_exclusion.borrow_mut();
+                        let mut actual = AppBackupTerminalSlot {
+                            poison,
+                            slot,
+                            removed: None,
+                            hold_completed: &mut hold.completed,
+                            completed: false,
+                        };
+                        if remove {
+                            actual.remove_for_fixed_commit();
+                        }
+                        if partial {
+                            // Even if the nested helper/child has completed, THIS
+                            // actual slot parent must poison until whole completion.
+                            actual.poison.completed = true;
+                            *actual.hold_completed = true;
+                        }
+                        if panic {
+                            std::panic::panic_any(29_u8);
+                        }
+                        Err::<(), _>(anyhow::anyhow!("actual slot failed"))
+                    }));
+                    assert_eq!(result.is_err(), panic);
+                    if let Ok(result) = result {
+                        assert!(result.is_err());
+                    }
+                    // Crucially BEFORE any hold.refuse or hold Drop: this observes the
+                    // actual AppBackupTerminalSlot destructor, not duplicate cleanup.
+                    assert!(ledger.closed.get());
+                    assert!(states(hold.rights) == before);
+                    assert!(hold.rights.register(&ResponseIdentity::new()).is_err());
+                    assert!(record_unfenced(&scope).is_err());
+                    assert_eq!(ledger.backup_exclusion.borrow().is_none(), remove);
+                    drop(hold);
+                    assert!(rights.borrow_backup_exclusion(&scope).is_err());
+                }
+            }
         }
         Ok(())
     }

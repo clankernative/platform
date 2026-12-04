@@ -18,7 +18,13 @@ use day2_capabilities::Digest;
 // from public comparison DATA. Each requires its actual closed supplier.
 fn require_ordinary_storage_body(body: &Body) -> Result<()> {
     ensure!(
-        !matches!(body, Body::Restore { .. } | Body::BackupSourceClosed { .. }),
+        !matches!(
+            body,
+            Body::Restore { .. }
+                | Body::BackupSourceClosed { .. }
+                | Body::BackupSourceStopped { .. }
+                | Body::BackupAppDisposed { .. }
+        ),
         "restore_peer_requires_owning_supplier"
     );
     Ok(())
@@ -63,6 +69,51 @@ impl EnrolledStorageStage<'_, '_> {
         }));
         if !matches!(&requested, Ok(Ok(_))) || !matches!(&post, Ok(Ok(()))) {
             closing.refuse();
+            self.stage.refuse_serving();
+        }
+        match requested {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(Err(error)) => Err(error),
+            Ok(Ok(message)) => match post {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => result.map(|()| message),
+            },
+        }
+    }
+
+    /// Only the genuine same-peer stopped-source short loan selects this
+    /// exact App body. A caller-built Body or transfer digest is not accepted.
+    pub(in crate::security_epoch::native_enrollment) fn sign_backup_app_disposed(
+        &mut self,
+        signing: &mut super::super::storage_peer::AppDisposedSigningLoan<'_>,
+    ) -> Result<Message> {
+        let requested: std::thread::Result<Result<Message>> =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                signing.begin_signing()?;
+                self.stage.require_current_role()?;
+                ensure!(
+                    self.stage.owner.role == NativeRole::AppHost,
+                    "backup_app_disposal_signer_role"
+                );
+                let (sender, exchange, stopped) = signing.prepare_data(self.stage)?;
+                let body = Body::BackupAppDisposed { exchange, stopped };
+                self.stage.check()?;
+                let signature = self
+                    .stage
+                    .owner
+                    .key
+                    .sign("initial-storage-message", &(&sender, &body))?;
+                self.stage.check()?;
+                Ok(Message {
+                    sender,
+                    body,
+                    signature,
+                })
+            }));
+        let post =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| signing.check(self.stage)));
+        if !matches!(&requested, Ok(Ok(_))) || !matches!(&post, Ok(Ok(()))) {
+            signing.refuse();
             self.stage.refuse_serving();
         }
         match requested {
@@ -643,6 +694,18 @@ mod restore_signer_exclusion_tests {
             })
             .is_err()
         );
+        for body in [
+            Body::BackupSourceStopped {
+                exchange: digest.clone(),
+                transfer: digest.clone(),
+            },
+            Body::BackupAppDisposed {
+                exchange: digest.clone(),
+                stopped: digest.clone(),
+            },
+        ] {
+            assert!(require_ordinary_storage_body(&body).is_err());
+        }
         for body in [
             Body::Complete {
                 exchange: digest.clone(),
