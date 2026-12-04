@@ -515,38 +515,82 @@ mod tests {
     }
 
     fn service_wiring(source: &str) -> bool {
-        let syntax = syn::parse_file(source).unwrap();
-        let Some(run) = syntax.items.iter().find_map(|item| match item {
-            syn::Item::Fn(function) if function.sig.ident == "run" => Some(function),
-            _ => None,
-        }) else {
-            return false;
-        };
-        let Some(syn::Stmt::Expr(syn::Expr::Loop(body), _)) = run.block.stmts.last() else {
-            return false;
-        };
-        let statements = &body.body.stmts;
-        if !statements
-            .get(1)
-            .is_some_and(|statement| begin_shape(statement, "IssuerServiceAdmission"))
-        {
-            return false;
-        }
-        let Some(syn::Stmt::Expr(syn::Expr::If(failed), _)) = statements.get(4) else {
-            return false;
-        };
-        let Some(syn::Stmt::Expr(syn::Expr::MethodCall(finish), Some(_))) =
-            failed.then_branch.stmts.first()
-        else {
-            return false;
-        };
-        if finish.method != "finish"
-            || !path(&finish.receiver, &["work"])
-            || !matches!(finish.args.first(), Some(syn::Expr::Lit(literal)) if matches!(&literal.lit, syn::Lit::Bool(value) if !value.value))
-        {
-            return false;
-        }
         use quote::ToTokens as _;
+        let syntax = syn::parse_file(source).unwrap();
+        let runs = syntax
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                syn::Item::Impl(item)
+                    if item.self_ty.to_token_stream().to_string()
+                        == "IssuerRequestRoot < 'issuer >"
+                        && item.trait_.is_none() =>
+                {
+                    Some(item)
+                }
+                _ => None,
+            })
+            .flat_map(|item| &item.items)
+            .filter_map(|item| match item {
+                syn::ImplItem::Fn(method) if method.sig.ident == "run_once" => Some(method),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [run] = runs.as_slice() else {
+            return false;
+        };
+        let statements = &run.block.stmts;
+        let begins = statements
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| begin_shape(s, "IssuerServiceAdmission").then_some(i))
+            .collect::<Vec<_>>();
+        let [begin] = begins.as_slice() else {
+            return false;
+        };
+        let condition: syn::Expr = syn::parse_quote!(!matches!(&before, Ok(Ok(()))));
+        let failures = statements
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| match s {
+                syn::Stmt::Expr(syn::Expr::If(failed), _)
+                    if failed.cond.to_token_stream().to_string()
+                        == condition.to_token_stream().to_string() =>
+                {
+                    Some((i, failed))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [(failed_at, failed)] = failures.as_slice() else {
+            return false;
+        };
+        let failed_finish: syn::Stmt = syn::parse_quote!(work.finish(false););
+        let failed_export: syn::Stmt =
+            syn::parse_quote!(let exported = recorder.emit(&costs, Outcome::ParentBeforeError););
+        let branch_position = |expected: &syn::Stmt| {
+            let expected = expected.to_token_stream().to_string();
+            let rows = failed
+                .then_branch
+                .stmts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| (s.to_token_stream().to_string() == expected).then_some(i))
+                .collect::<Vec<_>>();
+            match rows.as_slice() {
+                [i] => Some(*i),
+                _ => None,
+            }
+        };
+        let (Some(failed_finish), Some(failed_export)) = (
+            branch_position(&failed_finish),
+            branch_position(&failed_export),
+        ) else {
+            return false;
+        };
+        if begin >= failed_at || failed_finish >= failed_export {
+            return false;
+        }
         let position = |expected: &syn::Stmt| {
             let expected = expected.to_token_stream().to_string();
             let positions = statements
@@ -584,7 +628,7 @@ mod tests {
             }
         }
         let mut finishes = Finishes(0);
-        syn::visit::Visit::visit_block(&mut finishes, &body.body);
+        syn::visit::Visit::visit_block(&mut finishes, &run.block);
         health < finish && request < finish && finish < exported && finishes.0 == 2
     }
 
@@ -685,7 +729,7 @@ mod tests {
             assert_ne!(changed, hash);
             assert!(!hash_bytes_wiring(&changed));
         }
-        let service = include_str!("native_enrollment/service.rs");
+        let service = include_str!("native_enrollment/channel/issuer_request.rs");
         assert!(service_wiring(service));
         for (before, after) in [
             ("Work::IssuerServiceAdmission", "Work::PhysicalProfile"),
