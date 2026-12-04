@@ -95,6 +95,8 @@ pub(crate) fn upgrade(connection: &Connection) -> Result<()> {
             token TEXT PRIMARY KEY, invocation TEXT NOT NULL REFERENCES day2_invocations(id),
             claims TEXT NOT NULL
         ) STRICT;
+        CREATE INDEX IF NOT EXISTS day2_resource_handles_invocation
+            ON day2_resource_handles(invocation, token);
         CREATE TABLE IF NOT EXISTS day2_resource_roots (
             invocation TEXT PRIMARY KEY REFERENCES day2_invocations(id), root TEXT NOT NULL
         ) STRICT;
@@ -106,6 +108,7 @@ pub(crate) fn upgrade(connection: &Connection) -> Result<()> {
             attempt TEXT PRIMARY KEY, handle TEXT NOT NULL REFERENCES day2_resource_handles(token),
             provenance TEXT NOT NULL
         ) STRICT;
+        CREATE INDEX IF NOT EXISTS day2_resource_uses_handle ON day2_resource_uses(handle);
         CREATE TABLE IF NOT EXISTS day2_resource_correlations (
             attempt TEXT PRIMARY KEY REFERENCES day2_resource_uses(attempt),
             exchanges TEXT NOT NULL
@@ -614,6 +617,15 @@ pub(crate) fn authorize(
     })
 }
 
+// Sibling attenuations share the original grant's invocation counter. The
+// indexes installed by upgrade let this start at the invocation's handles.
+const INVOCATION_PLANNED_CALLS: &str =
+    "SELECT coalesce(sum(coalesce(json_extract(u.provenance,'$.planned_calls'),1)),0)
+     FROM day2_resource_uses u JOIN day2_resource_handles h ON h.token=u.handle
+     WHERE h.invocation=(SELECT invocation FROM day2_resource_handles WHERE token=?1)
+       AND json_extract(u.provenance,'$.grant.resource.id')=?2
+       AND json_extract(u.provenance,'$.grant.policy.id')=?3";
+
 pub(crate) fn record_use(
     connection: &Connection,
     attempt: &str,
@@ -631,11 +643,14 @@ pub(crate) fn record_use(
         ensure!(existing == provenance, "resource_attempt_conflict");
         return Ok(());
     }
-    // Sibling attenuations share the original grant's invocation counter. Issuing
-    // another handle must never multiply the declared allowance.
     let count: i64 = connection.query_row(
-        "SELECT coalesce(sum(coalesce(json_extract(u.provenance,'$.planned_calls'),1)),0) FROM day2_resource_uses u JOIN day2_resource_handles h ON h.token=u.handle WHERE h.invocation=(SELECT invocation FROM day2_resource_handles WHERE token=?1) AND json_extract(u.provenance,'$.grant.resource.id')=?2 AND json_extract(u.provenance,'$.grant.policy.id')=?3",
-        params![resource.handle,resource.grant.resource.id,resource.grant.policy.id],|row|row.get(0),
+        INVOCATION_PLANNED_CALLS,
+        params![
+            resource.handle,
+            resource.grant.resource.id,
+            resource.grant.policy.id
+        ],
+        |row| row.get(0),
     )?;
     ensure!(
         // A page of this invocation's staged Directory delivery, or a record
@@ -968,4 +983,58 @@ pub(crate) fn validate_cached(
         validate_result(capability.resource(), &observation.result)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    #[test]
+    fn planned_call_count_does_not_scan_unrelated_history_after_upgrade() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE day2_invocations(id TEXT PRIMARY KEY) STRICT;
+             INSERT INTO day2_invocations VALUES ('selected');",
+        )?;
+        upgrade(&db)?;
+        db.execute_batch(
+            r#"INSERT INTO day2_resource_handles VALUES
+                   ('original', 'selected', '{}'), ('derived', 'selected', '{}');
+               INSERT INTO day2_resource_uses VALUES
+                   ('first', 'original', '{"grant":{"resource":{"id":"workspace"},"policy":{"id":"read"}}}'),
+                   ('second', 'derived', '{"grant":{"resource":{"id":"workspace"},"policy":{"id":"read"}},"planned_calls":3}'),
+                   ('other-policy', 'derived', '{"grant":{"resource":{"id":"workspace"},"policy":{"id":"other"}}}'),
+                   ('other-resource', 'derived', '{"grant":{"resource":{"id":"other"},"policy":{"id":"read"}}}');"#,
+        )?;
+        let check_count = || -> Result<i32> {
+            let mut statement = db.prepare(INVOCATION_PLANNED_CALLS)?;
+            let count: i64 =
+                statement.query_row(["original", "workspace", "read"], |row| row.get(0))?;
+            assert_eq!(count, 4);
+            assert_eq!(statement.get_status(StatementStatus::FullscanStep), 0);
+            Ok(statement.get_status(StatementStatus::VmStep))
+        };
+        let fresh_steps = check_count()?;
+
+        // Recreate the older access paths, then run the same upgrade on a store
+        // with accumulated history. Unrelated invocations use the same grant.
+        db.execute_batch(
+            r#"DROP INDEX day2_resource_handles_invocation;
+               DROP INDEX day2_resource_uses_handle;
+               WITH RECURSIVE history(n) AS (
+                   VALUES (1) UNION ALL SELECT n+1 FROM history WHERE n<8192
+               )
+               INSERT INTO day2_invocations SELECT printf('history-%d', n) FROM history;
+               INSERT INTO day2_resource_handles
+                   SELECT id, id, '{}' FROM day2_invocations WHERE id<>'selected';
+               INSERT INTO day2_resource_uses
+                   SELECT token, token, '{"grant":{"resource":{"id":"workspace"},"policy":{"id":"read"}}}'
+                   FROM day2_resource_handles WHERE invocation<>'selected';"#,
+        )?;
+        upgrade(&db)?;
+        assert_eq!(check_count()?, fresh_steps);
+        Ok(())
+    }
 }
