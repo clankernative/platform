@@ -1811,10 +1811,17 @@ impl AdmittedScheduledBackupRequest {
                 Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet.bytes,
                 _ => anyhow::bail!("backup_issuer_challenge_packet_profile"),
             };
-            ensure!(introduction_bytes <= self.issuer_wire.len(), "backup_issuer_challenge_bound");
+            ensure!(
+                introduction_bytes <= self.issuer_wire.len(),
+                "backup_issuer_challenge_bound"
+            );
             let introduction = &self.issuer_wire[..introduction_bytes];
-            ensure!(super::super::protocol::backup_handoff::decode_issuer_controller_challenge_data(introduction)? == *challenge,
-                "backup_issuer_introduction_retained_changed");
+            ensure!(
+                super::super::protocol::backup_handoff::decode_issuer_controller_challenge_data(
+                    introduction
+                )? == *challenge,
+                "backup_issuer_introduction_retained_changed"
+            );
             let data = super::super::protocol::backup_handoff::ControllerSourceDescriptorData {
                 issuer: identity.certificate.digest()?,
                 policy: identity.policy.digest()?,
@@ -1828,7 +1835,10 @@ impl AdmittedScheduledBackupRequest {
                 issuer_challenge: challenge.data.issuer_challenge.clone(),
                 intent_wire: day2_capabilities::Digest::new(intent),
                 pending_wire: day2_capabilities::Digest::new(pending_wire),
-                issuer_introduction: super::super::protocol::backup_handoff::issuer_introduction_commitment_data(introduction)?,
+                issuer_introduction:
+                    super::super::protocol::backup_handoff::issuer_introduction_commitment_data(
+                        introduction,
+                    )?,
             };
             self.response_expected = Some(data.clone());
             Ok(data)
@@ -1981,9 +1991,13 @@ impl AdmittedScheduledBackupRequest {
                 .as_ref()
                 .expect("retained complete introduced issuer challenge")
                 .verify_for_controller_data(&identity.policy, &identity.certificate, &local)?;
-            self.issuer_challenge.as_ref().expect("retained complete introduction")
+            self.issuer_challenge
+                .as_ref()
+                .expect("retained complete introduction")
                 .require_source_page_data(
-                    &super::super::protocol::backup_handoff::EnvelopeData::from_bytes_data(envelope),
+                    &super::super::protocol::backup_handoff::EnvelopeData::from_bytes_data(
+                        envelope,
+                    ),
                 )?;
             // Current storage selection, original Submit, BOTH old nonce/grant
             // anchors and same saved native request remain mandatory here.
