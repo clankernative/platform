@@ -673,8 +673,8 @@ mod backup_exclusion_fdinfo_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn real_replaced_name_and_wrong_expected_locker_cannot_describe_the_held_exclusion() -> anyhow::Result<()>
-    {
+    fn real_replaced_name_and_wrong_expected_locker_cannot_describe_the_held_exclusion()
+    -> anyhow::Result<()> {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("exclusion");
