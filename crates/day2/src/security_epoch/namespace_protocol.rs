@@ -673,7 +673,7 @@ mod backup_exclusion_fdinfo_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn real_replaced_name_and_wrong_locker_cannot_describe_the_held_exclusion() -> anyhow::Result<()>
+    fn real_replaced_name_and_wrong_expected_locker_cannot_describe_the_held_exclusion() -> anyhow::Result<()>
     {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let directory = tempfile::tempdir()?;
@@ -686,8 +686,8 @@ mod backup_exclusion_fdinfo_tests {
             .open(&path)?;
         held.try_lock()?;
         observe_mechanical_fd(&held, std::process::id())?;
-        let wrong_locker = std::process::id().checked_add(1).unwrap();
-        assert!(observe_mechanical_fd(&held, wrong_locker).is_err());
+        let wrong_expected_locker = std::process::id().checked_add(1).unwrap();
+        assert!(observe_mechanical_fd(&held, wrong_expected_locker).is_err());
         std::fs::rename(&path, directory.path().join("old-exclusion"))?;
         let replacement = std::fs::OpenOptions::new()
             .read(true)
