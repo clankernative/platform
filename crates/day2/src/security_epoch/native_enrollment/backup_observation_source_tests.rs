@@ -11046,11 +11046,13 @@ fn issuer_courier_closed_contract(root: &str, source: &str) -> bool {
 }
 
 fn closed_copy_prerequisite_contract(root: &str, source: &str) -> bool {
-    let gate: syn::ItemFn = syn::parse_str(&issuer_source_function(
-        source,
-        "require_copy_prerequisites_closed",
-    ))
-    .unwrap();
+    let file = syn::parse_file(source).unwrap();
+    let gates = file.items.iter().filter_map(|item| match item {
+        syn::Item::Fn(function) if function.sig.ident == "require_copy_prerequisites_closed" => Some(function),
+        _ => None,
+    }).collect::<Vec<_>>();
+    if gates.len() != 1 { return false; }
+    let gate = gates[0];
     let expected_gate: syn::Block =
         syn::parse_quote!({ anyhow::bail!("native_backup_issuer_ready_unavailable") });
     let producer = outer_selected_method(source, "CourierAttempt", "prepare_received_page_fixed");
