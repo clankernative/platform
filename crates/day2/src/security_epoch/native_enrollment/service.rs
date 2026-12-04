@@ -172,6 +172,7 @@ impl CourierAttempt {
     pub(super) fn serve_closed(
         &mut self,
         issuer: &mut IssuerOwner,
+        state: &mut IssuerState,
         native: &mut IssuerConnectionAttempt,
         original: &mut Option<NativeAcquisition>,
         costs: &Costs,
@@ -226,9 +227,10 @@ impl CourierAttempt {
             .observe_before_source_borrowed(packet, &issuer.policy, original, costs)?;
         self.prepare_unsigned_fixed(issuer, native, original)?;
         self.sign_ready_fixed(issuer, native, original, costs)?;
-        // This retained signature is comparison DATA, not protected CREATE,
-        // authenticated Ready or permission to transfer. Transmission and
-        // private capture stay closed; both originals survive whole disposal.
+        // The genuine caller forwards the SAME whole Root/State. The fixed
+        // prerequisite refusal at producer entry precedes any capture wait:
+        // retained Ready DATA is not transmission or transfer permission.
+        self.prepare_received_page_fixed(issuer, state, native, original, costs)?;
         anyhow::bail!("native_backup_issuer_ready_unavailable")
     }
 
@@ -645,10 +647,9 @@ impl CourierAttempt {
         }
     }
 
-    /// Fixed future continuation from this root's actual retained capture.
-    /// This is deliberately NOT called by serve_closed: Ready transmission,
-    /// private forwarding and CREATE remain unavailable. No DATA/File/owner
-    /// parameter or fixture can supply the missing native state here.
+    /// SAME Root/State caller, closed at its explicit prerequisite boundary.
+    /// Ready transmission, private forwarding and CREATE remain unavailable.
+    /// No DATA/File/owner parameter or fixture can open that missing phase.
     fn prepare_received_page_fixed(
         &mut self,
         issuer: &mut IssuerOwner,
@@ -657,6 +658,7 @@ impl CourierAttempt {
         original: &mut NativeAcquisition,
         costs: &Costs,
     ) -> Result<()> {
+        require_copy_prerequisites_closed()?;
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             ensure!(
                 !std::mem::replace(&mut self.copy_attempted, true)
@@ -1379,6 +1381,13 @@ impl CourierAttempt {
             sender.refuse();
         }
     }
+}
+
+/// No positive supplier exists for this prerequisite. Keeping this fixed
+/// refusal independent of DATA/state prevents a fixture, signature or flag
+/// from opening Ready transmission or a FourRights wait.
+fn require_copy_prerequisites_closed() -> Result<()> {
+    anyhow::bail!("native_backup_issuer_ready_unavailable")
 }
 
 // The concrete operation's returned owned value/error survives the mandatory
@@ -4326,6 +4335,15 @@ mod retained_restore_app_tests {
 #[cfg(test)]
 mod courier_clock_data_tests {
     use super::*;
+
+    #[test]
+    fn closed_copy_prerequisite_always_refuses_without_native_owner_construction() {
+        for _ in 0..32 {
+            let error = require_copy_prerequisites_closed().unwrap_err();
+            assert_eq!(error.to_string(), "native_backup_issuer_ready_unavailable");
+        }
+    }
+
     fn data() -> protocol::ProcessData {
         protocol::ProcessData {
             process: 7,

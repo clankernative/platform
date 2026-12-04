@@ -572,10 +572,33 @@ mod backup_exclusion_fdinfo_tests {
     }
 
     #[cfg(target_os = "linux")]
+    fn observe_mechanical_fd(actual: &std::fs::File, locker: u32) -> anyhow::Result<()> {
+        use std::os::fd::AsRawFd;
+        // Test-only mechanical proc read. Production retains its rooted proc
+        // view, SAME original, fixed bound and independent native posts.
+        let stat = rustix::fs::statx(
+            actual,
+            "",
+            rustix::fs::AtFlags::EMPTY_PATH,
+            rustix::fs::StatxFlags::BASIC_STATS | rustix::fs::StatxFlags::MNT_ID,
+        )?;
+        let flags =
+            u64::from((rustix::fs::fcntl_getfl(actual)? | rustix::fs::OFlags::CLOEXEC).bits());
+        let bytes = std::fs::read(format!("/proc/self/fdinfo/{}", actual.as_raw_fd()))?;
+        check(&bytes, locker, (
+            stat.stx_dev_major,
+            stat.stx_dev_minor,
+            stat.stx_ino,
+            stat.stx_mnt_id,
+            flags,
+        ))
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn real_received_ofd_observation_distinguishes_dup_from_new_open_and_never_repairs_unlock()
     -> anyhow::Result<()> {
-        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+        use std::os::unix::fs::OpenOptionsExt;
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("exclusion");
         let file = std::fs::OpenOptions::new()
@@ -592,28 +615,7 @@ mod backup_exclusion_fdinfo_tests {
         // These are explicit mechanical fixture effects, never a native
         // Source/request/creator owner or production lock acquisition.
         file.lock()?;
-        let observe = |actual: &std::fs::File| -> anyhow::Result<()> {
-            let stat = rustix::fs::statx(
-                actual,
-                "",
-                rustix::fs::AtFlags::EMPTY_PATH,
-                rustix::fs::StatxFlags::BASIC_STATS | rustix::fs::StatxFlags::MNT_ID,
-            )?;
-            let flags =
-                u64::from((rustix::fs::fcntl_getfl(actual)? | rustix::fs::OFlags::CLOEXEC).bits());
-            let bytes = std::fs::read(format!("/proc/self/fdinfo/{}", actual.as_raw_fd()))?;
-            check(
-                &bytes,
-                std::process::id(),
-                (
-                    stat.stx_dev_major,
-                    stat.stx_dev_minor,
-                    stat.stx_ino,
-                    stat.stx_mnt_id,
-                    flags,
-                ),
-            )
-        };
+        let observe = |actual: &std::fs::File| observe_mechanical_fd(actual, std::process::id());
         observe(&file)?;
         observe(&duplicate)?;
         assert!(
@@ -629,6 +631,59 @@ mod backup_exclusion_fdinfo_tests {
         assert!(observe(&file).is_err());
         observe(&independent)?;
         independent.unlock()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_locked_duplicate_outlives_original_but_last_drop_releases_without_repair()
+    -> anyhow::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("exclusion");
+        let original = std::fs::OpenOptions::new()
+            .read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+        let duplicate = original.try_clone()?;
+        let contender = std::fs::OpenOptions::new().read(true).write(true).open(&path)?;
+        original.try_lock()?;
+        drop(original);
+        observe_mechanical_fd(&duplicate, std::process::id())?;
+        assert!(contender.try_lock().is_err(), "held duplicate still excludes a new OFD");
+        assert!(observe_mechanical_fd(&contender, std::process::id()).is_err());
+        drop(duplicate);
+        contender.try_lock()?;
+        observe_mechanical_fd(&contender, std::process::id())?;
+        contender.unlock()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_replaced_name_and_wrong_locker_cannot_describe_the_held_exclusion()
+    -> anyhow::Result<()> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("exclusion");
+        let held = std::fs::OpenOptions::new()
+            .read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+        held.try_lock()?;
+        observe_mechanical_fd(&held, std::process::id())?;
+        let wrong_locker = std::process::id().checked_add(1).unwrap();
+        assert!(observe_mechanical_fd(&held, wrong_locker).is_err());
+        std::fs::rename(&path, directory.path().join("old-exclusion"))?;
+        let replacement = std::fs::OpenOptions::new()
+            .read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+        let old = held.metadata()?;
+        let named = std::fs::metadata(&path)?;
+        assert_ne!((old.dev(), old.ino()), (named.dev(), named.ino()));
+        // fdinfo alone still describes the old locked OFD. It does not prove
+        // a canonical pathname or a continuing native source/creator loan.
+        observe_mechanical_fd(&held, std::process::id())?;
+        assert!(observe_mechanical_fd(&replacement, std::process::id()).is_err());
+        replacement.try_lock()?;
+        observe_mechanical_fd(&replacement, std::process::id())?;
+        held.unlock()?;
+        replacement.unlock()?;
         Ok(())
     }
 }
