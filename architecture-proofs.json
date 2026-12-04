@@ -23212,10 +23212,12 @@
         "pub (super) fn post_greeting (& mut self , original : & mut Option < NativeAcquisition >) -> Result < () >",
         "fn post_greeting_actual (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn post_greeting_sender (& mut self , original : & mut Option < NativeAcquisition >) -> Result < () >",
+        "fn post_ready_boundary (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
         "pub (super) fn post_unsigned_original (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "fn prepare_unsigned_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn refuse (& mut self)",
-        "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+        "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >",
+        "fn sign_ready_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
       ],
       "factories": [
         {
@@ -23230,7 +23232,15 @@
         },
         {
           "owner": "CourierAttempt",
+          "signature": "fn post_ready_boundary (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
           "signature": "fn prepare_unsigned_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn sign_ready_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
         },
         {
           "owner": "CourierAttempt",
@@ -23380,7 +23390,15 @@
         },
         {
           "owner": "CourierAttempt",
+          "signature": "fn post_ready_boundary (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
           "signature": "fn prepare_unsigned_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn sign_ready_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
         },
         {
           "owner": "CourierAttempt",
