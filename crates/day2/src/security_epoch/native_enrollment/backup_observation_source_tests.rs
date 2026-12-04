@@ -37,9 +37,14 @@ fn copy_creator_move_contract(service: &str) -> bool {
     let body = canonical(method.block.to_token_stream()).to_string();
     let expected: syn::Block = syn::parse_quote!({
         ensure!(
-            !entry.backup_spent && entry.backup_anchors.is_some() && entry.backup_intent.is_some()
-            && courier.copy_anchors.is_none() && courier.copy_intent.is_none()
-            && courier.copy_key.is_none() && courier.copy_controller.is_none() && courier.copy_runtime.is_none(),
+            !entry.backup_spent
+                && entry.backup_anchors.is_some()
+                && entry.backup_intent.is_some()
+                && courier.copy_anchors.is_none()
+                && courier.copy_intent.is_none()
+                && courier.copy_key.is_none()
+                && courier.copy_controller.is_none()
+                && courier.copy_runtime.is_none(),
             "backup_copy_creator_spent_or_occupied"
         );
         entry.backup_spent = true;
@@ -285,7 +290,12 @@ fn issuer_copy_pipeline_contract(service: &str, anchors: &str, reader: &str) -> 
     let page = selected_method(service, "CourierAttempt", "prepare_private_page_fixed");
     let closed = selected_method(service, "CourierAttempt", "serve_closed");
     let binding = selected_method(reader, "ValidatedContainerData", "binding_for_intent_data");
-    let exclusion = canonical(outer_selected_method(anchors, "ForwardedJobAnchors", "check_copy_exclusion").block.to_token_stream()).to_string();
+    let exclusion = canonical(
+        outer_selected_method(anchors, "ForwardedJobAnchors", "check_copy_exclusion")
+            .block
+            .to_token_stream(),
+    )
+    .to_string();
     let method = outer_selected_method(service, "CourierAttempt", "prepare_received_page_fixed");
     let guard_method = outer_selected_method(service, "CourierAttempt", "post_copy_boundary");
     let copied = method
@@ -586,10 +596,18 @@ fn actual_issuer_copy_guard_precedes_each_read_and_full_validation_precedes_priv
     ));
     // Inspect executable body tokens, not the doc attribute explaining why
     // flock/unlock are forbidden; actual mutating calls must still fail.
-    for effect in ["exclusion.try_lock()?;", "exclusion.unlock()?;",
-        "rustix::fs::flock(exclusion, rustix::fs::FlockOperation::LockExclusive)?;"] {
-        let changed = outer_mutate_method(anchors, "ForwardedJobAnchors", "check_copy_exclusion",
-            "let checked =", &format!("{effect} let checked ="));
+    for effect in [
+        "exclusion.try_lock()?;",
+        "exclusion.unlock()?;",
+        "rustix::fs::flock(exclusion, rustix::fs::FlockOperation::LockExclusive)?;",
+    ] {
+        let changed = outer_mutate_method(
+            anchors,
+            "ForwardedJobAnchors",
+            "check_copy_exclusion",
+            "let checked =",
+            &format!("{effect} let checked ="),
+        );
         assert!(!issuer_copy_pipeline_contract(service, &changed, reader));
     }
 }
@@ -750,12 +768,20 @@ fn actual_observer_anchor_moves_only_after_whole_root_posts_health_and_same_old_
         syn::Stmt::Local(local) if matches!(&local.pat, syn::Pat::Ident(p) if p.ident == "retained"))).unwrap();
     for replacement in ["!request_failed", "!health_failed", "true"] {
         let mut targets = 0;
-        let changed = outer_replace_tokens(retained.to_token_stream(),
+        let changed = outer_replace_tokens(
+            retained.to_token_stream(),
             &"!request_failed && !health_failed".parse().unwrap(),
-            &replacement.parse().unwrap(), &mut targets);
+            &replacement.parse().unwrap(),
+            &mut targets,
+        );
         assert_eq!(targets, 1);
-        let changed = outer_mutate_method(root, "IssuerRequestRoot < 'issuer >", "run_once",
-            &retained.to_token_stream().to_string(), &changed.to_string());
+        let changed = outer_mutate_method(
+            root,
+            "IssuerRequestRoot < 'issuer >",
+            "run_once",
+            &retained.to_token_stream().to_string(),
+            &changed.to_string(),
+        );
         assert!(!settled_observer_anchor_contract(service, &changed));
     }
     let call = selected.block.stmts.iter().find_map(|statement| match statement {
