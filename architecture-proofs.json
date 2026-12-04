@@ -10816,7 +10816,7 @@
         "fn posts (& mut self , costs : & Costs) -> std :: thread :: Result < Result < () > >",
         "fn refuse (& mut self)",
         "pub (in crate :: security_epoch :: native_enrollment) fn run_once (mut self , state : & mut IssuerState , recorder : & mut Recorder < std :: io :: Stderr >) -> Result < () >",
-        "fn serve_courier_closed (& mut self , costs : & Costs) -> Result < std :: convert :: Infallible >",
+        "fn serve_courier_closed (& mut self , state : & mut IssuerState , costs : & Costs) -> Result < std :: convert :: Infallible >",
         "fn serve_selected (& mut self , state : & mut IssuerState , costs : & Costs) -> Result < () >",
         "fn wait_select (& mut self) -> Result < Purpose >"
       ],
@@ -10857,7 +10857,7 @@
         },
         {
           "owner": "IssuerRequestRoot < 'issuer >",
-          "signature": "fn serve_courier_closed (& mut self , costs : & Costs) -> Result < std :: convert :: Infallible >"
+          "signature": "fn serve_courier_closed (& mut self , state : & mut IssuerState , costs : & Costs) -> Result < std :: convert :: Infallible >"
         },
         {
           "owner": "IssuerRequestRoot < 'issuer >",
@@ -23257,7 +23257,7 @@
         "pub (super) fn post_unsigned_original (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "fn prepare_unsigned_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn refuse (& mut self)",
-        "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >",
+        "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >",
         "fn sign_ready_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
         "fn check_copy_comparisons (& mut self , issuer : & IssuerOwner , original : & mut NativeAcquisition) -> Result < () >",
         "fn check_copy_pending_creator_data (& self , issuer : & IssuerOwner) -> Result < () >",
@@ -23321,7 +23321,7 @@
         },
         {
           "owner": "CourierAttempt",
-          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
         },
         {
           "owner": "CourierAttempt",
@@ -23487,7 +23487,7 @@
         },
         {
           "owner": "CourierAttempt",
-          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
         },
         {
           "owner": "IssuerConnectionAttempt",
@@ -23626,6 +23626,10 @@
         {
           "owner": "CourierAttempt",
           "signature": "fn sign_received_introduction_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
         },
         {
           "owner": "IssuerState",
