@@ -471,117 +471,6 @@ pub(super) struct IssuerState {
     refused: bool,
 }
 
-#[cfg(test)]
-mod courier_preparation_clock_tests {
-    use super::*;
-    use crate::security_epoch::native_clock::fixture_observe_at;
-    use std::time::Duration;
-
-    fn entered_clock_only() -> (NativeAcquisition, CourierAttempt) {
-        // Empty raw custody plus the EXISTING clock-model primitive only.
-        // No native process/namespace/role, IssuerOwner, key, socket, page,
-        // authenticated Ready or protected CREATE is fabricated here.
-        let mut original = NativeAcquisition::fixture(
-            day2_capabilities::Digest::new(b"courier-partial-clock-model"),
-            std::process::id(),
-            Duration::from_secs(100),
-            Duration::from_secs(5),
-        );
-        let mut attempt = CourierAttempt::empty();
-        attempt.preparation_attempted = true;
-        attempt.preparation_parent =
-            Some(super::super::owner::BackupSubmitOriginal::capture(&mut original).unwrap());
-        (original, attempt)
-    }
-
-    #[test]
-    fn actual_partial_courier_post_never_treats_no_returned_child_as_not_entered() {
-        let (mut original, mut attempt) = entered_clock_only();
-        let failure = attempt
-            .preparation_narrow
-            .enter(&mut original, None)
-            .unwrap();
-        assert!(attempt.preparation_child.is_none());
-        let error = attempt.post_unsigned_original(&mut original).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "native_issuer_courier_child_partial_or_missing"
-        );
-        assert!(original.remaining().is_err());
-        assert!(
-            attempt
-                .preparation_narrow
-                .enter(&mut original, None)
-                .is_err()
-        );
-        fixture_observe_at(&mut original, Duration::from_secs(101));
-        assert!(attempt.post_unsigned_original(&mut original).is_err());
-        assert!(original.remaining().is_err());
-        assert!(attempt.preparation_data.is_none() && attempt.preparation_nonce.is_none());
-        drop(failure);
-    }
-
-    #[test]
-    fn actual_partial_courier_post_refuses_a_retained_child_without_its_captured_guard() {
-        let (mut original, mut attempt) = entered_clock_only();
-        attempt.preparation_child = Some(
-            original
-                .narrow_retained(5, Duration::from_secs(103), &mut attempt.preparation_narrow)
-                .unwrap(),
-        );
-        assert!(attempt.preparation_child_guard.is_none());
-        let error = attempt.post_unsigned_original(&mut original).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "native_issuer_courier_child_guard_missing"
-        );
-        assert_eq!(
-            original.historical_interval_observation().2,
-            Duration::from_secs(105)
-        );
-        let child = attempt.preparation_child.as_mut().unwrap();
-        assert_eq!(
-            child.historical_interval_observation().2,
-            Duration::from_secs(103)
-        );
-        assert!(child.remaining().is_err());
-        assert!(original.remaining().is_err());
-        assert!(attempt.preparation_data.is_none());
-    }
-
-    #[test]
-    fn actual_partial_courier_post_samples_child_after_parent_failure_and_keeps_first_error() {
-        let (mut original, mut attempt) = entered_clock_only();
-        attempt.preparation_child = Some(
-            original
-                .narrow_retained(5, Duration::from_secs(103), &mut attempt.preparation_narrow)
-                .unwrap(),
-        );
-        attempt.preparation_parent = None;
-        fixture_observe_at(
-            attempt.preparation_child.as_mut().unwrap(),
-            Duration::from_secs(101),
-        );
-        let error = attempt.post_unsigned_original(&mut original).unwrap_err();
-        assert_eq!(error.to_string(), "native_issuer_courier_parent_missing");
-        // Refusal alone cannot advance this observation. It proves the actual
-        // child sample ran even after the independent parent post failed.
-        assert_eq!(
-            original.historical_interval_observation().3,
-            Duration::from_secs(101)
-        );
-        assert!(original.remaining().is_err());
-        assert!(
-            attempt
-                .preparation_child
-                .as_mut()
-                .unwrap()
-                .remaining()
-                .is_err()
-        );
-    }
-}
-
 impl IssuerState {
     fn capture(issuer: &IssuerOwner) -> Self {
         Self {
@@ -3330,3 +3219,115 @@ mod courier_clock_data_tests {
         assert!(compare_courier_clock_data(&job, &issuer).is_err());
     }
 }
+
+#[cfg(test)]
+mod courier_preparation_clock_tests {
+    use super::*;
+    use crate::security_epoch::native_clock::fixture_observe_at;
+    use std::time::Duration;
+
+    fn entered_clock_only() -> (NativeAcquisition, CourierAttempt) {
+        // Empty raw custody plus the EXISTING clock-model primitive only.
+        // No native process/namespace/role, IssuerOwner, key, socket, page,
+        // authenticated Ready or protected CREATE is fabricated here.
+        let mut original = NativeAcquisition::fixture(
+            day2_capabilities::Digest::new(b"courier-partial-clock-model"),
+            std::process::id(),
+            Duration::from_secs(100),
+            Duration::from_secs(5),
+        );
+        let mut attempt = CourierAttempt::empty();
+        attempt.preparation_attempted = true;
+        attempt.preparation_parent =
+            Some(super::super::owner::BackupSubmitOriginal::capture(&mut original).unwrap());
+        (original, attempt)
+    }
+
+    #[test]
+    fn actual_partial_courier_post_never_treats_no_returned_child_as_not_entered() {
+        let (mut original, mut attempt) = entered_clock_only();
+        let failure = attempt
+            .preparation_narrow
+            .enter(&mut original, None)
+            .unwrap();
+        assert!(attempt.preparation_child.is_none());
+        let error = attempt.post_unsigned_original(&mut original).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "native_issuer_courier_child_partial_or_missing"
+        );
+        assert!(original.remaining().is_err());
+        assert!(
+            attempt
+                .preparation_narrow
+                .enter(&mut original, None)
+                .is_err()
+        );
+        fixture_observe_at(&mut original, Duration::from_secs(101));
+        assert!(attempt.post_unsigned_original(&mut original).is_err());
+        assert!(original.remaining().is_err());
+        assert!(attempt.preparation_data.is_none() && attempt.preparation_nonce.is_none());
+        drop(failure);
+    }
+
+    #[test]
+    fn actual_partial_courier_post_refuses_a_retained_child_without_its_captured_guard() {
+        let (mut original, mut attempt) = entered_clock_only();
+        attempt.preparation_child = Some(
+            original
+                .narrow_retained(5, Duration::from_secs(103), &mut attempt.preparation_narrow)
+                .unwrap(),
+        );
+        assert!(attempt.preparation_child_guard.is_none());
+        let error = attempt.post_unsigned_original(&mut original).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "native_issuer_courier_child_guard_missing"
+        );
+        assert_eq!(
+            original.historical_interval_observation().2,
+            Duration::from_secs(105)
+        );
+        let child = attempt.preparation_child.as_mut().unwrap();
+        assert_eq!(
+            child.historical_interval_observation().2,
+            Duration::from_secs(103)
+        );
+        assert!(child.remaining().is_err());
+        assert!(original.remaining().is_err());
+        assert!(attempt.preparation_data.is_none());
+    }
+
+    #[test]
+    fn actual_partial_courier_post_samples_child_after_parent_failure_and_keeps_first_error() {
+        let (mut original, mut attempt) = entered_clock_only();
+        attempt.preparation_child = Some(
+            original
+                .narrow_retained(5, Duration::from_secs(103), &mut attempt.preparation_narrow)
+                .unwrap(),
+        );
+        attempt.preparation_parent = None;
+        fixture_observe_at(
+            attempt.preparation_child.as_mut().unwrap(),
+            Duration::from_secs(101),
+        );
+        let error = attempt.post_unsigned_original(&mut original).unwrap_err();
+        assert_eq!(error.to_string(), "native_issuer_courier_parent_missing");
+        // Refusal alone cannot advance this observation. It proves the actual
+        // child sample ran even after the independent parent post failed.
+        assert_eq!(
+            original.historical_interval_observation().3,
+            Duration::from_secs(101)
+        );
+        assert!(original.remaining().is_err());
+        assert!(
+            attempt
+                .preparation_child
+                .as_mut()
+                .unwrap()
+                .remaining()
+                .is_err()
+        );
+    }
+}
+
