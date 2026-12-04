@@ -623,15 +623,20 @@ fn issuer_challenge(f: &Fixture) -> Result<(Vec<u8>, SignedIssuerControllerChall
     // Matching public header commitments with a DISTINCT page identity; DATA
     // fixture only, never a native page/creator owner.
     let mut page = f.issuer_page.bytes_data()?;
-    page[..COMPLETION_HEADER_BYTES].copy_from_slice(&f.pending.data.envelope.bytes_data()?[..COMPLETION_HEADER_BYTES]);
+    page[..COMPLETION_HEADER_BYTES]
+        .copy_from_slice(&f.pending.data.envelope.bytes_data()?[..COMPLETION_HEADER_BYTES]);
     let issuer_page = EnvelopeData::from_bytes_data(page);
     let comparison_data = RecipientData {
-        issuer: f.certificate.digest()?, policy: f.policy.digest()?, pending: request.pending.clone(),
-        courier_request: courier_request_commitment_data(&wire)?, receiver_challenge: request.receiver_challenge.clone(),
+        issuer: f.certificate.digest()?,
+        policy: f.policy.digest()?,
+        pending: request.pending.clone(),
+        courier_request: courier_request_commitment_data(&wire)?,
+        receiver_challenge: request.receiver_challenge.clone(),
         issuer_page: issuer_page.issuer_reply_digest_data()?,
     };
     let comparison = SignedRecipientData {
-        signature: f.issuer.sign(COMPARISON_PURPOSE, &comparison_data)?, data: comparison_data,
+        signature: f.issuer.sign(COMPARISON_PURPOSE, &comparison_data)?,
+        data: comparison_data,
     };
     let data = IssuerControllerChallengeData {
         issuer: f.certificate.digest()?,
@@ -642,7 +647,8 @@ fn issuer_challenge(f: &Fixture) -> Result<(Vec<u8>, SignedIssuerControllerChall
         pending: request.pending,
         receiver_challenge: request.receiver_challenge,
         issuer_challenge: Digest::new(b"synthetic distinct issuer challenge"),
-        comparison, issuer_page,
+        comparison,
+        issuer_page,
     };
     let signature = f.issuer.sign(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &data)?;
     Ok((
@@ -695,7 +701,9 @@ fn live_issuer_challenge_separates_independent_local_bindings_from_authenticated
             let mut comparison = serde_json::to_value(&changed.data.comparison.data)?;
             comparison[field] = serde_json::to_value(Digest::new(field.as_bytes()))?;
             changed.data.comparison.data = serde_json::from_value(comparison)?;
-            changed.data.comparison.signature = f.issuer.sign(COMPARISON_PURPOSE, &changed.data.comparison.data)?;
+            changed.data.comparison.signature = f
+                .issuer
+                .sign(COMPARISON_PURPOSE, &changed.data.comparison.data)?;
         }
         changed.signature = f
             .issuer
@@ -765,23 +773,33 @@ fn live_issuer_introduction_is_one_exact_binary_record_with_private_errors() -> 
     for n in 0..wire.len() {
         assert!(decode_issuer_controller_challenge_data(&wire[..n]).is_err());
     }
-    let mut tail = wire.clone(); tail.push(0);
+    let mut tail = wire.clone();
+    tail.push(0);
     assert!(decode_issuer_controller_challenge_data(&tail).is_err());
     for i in 0..16 {
-        let mut changed = wire.clone(); changed[i] ^= 1;
+        let mut changed = wire.clone();
+        changed[i] ^= 1;
         assert!(decode_issuer_controller_challenge_data(&changed).is_err());
     }
     // The retired JSON record has no successful parser, including duplicate,
     // sequence, unknown/private-field and alternate-kind representations.
     let value = serde_json::to_value(&signed)?;
-    for json in [value.clone(), json!([]), json!(null), json!("synthetic private"),
-        json!({"kind":"live_issuer_controller_challenge_v1","data":value["data"],"signature":value["signature"]})] {
+    for json in [
+        value.clone(),
+        json!([]),
+        json!(null),
+        json!("synthetic private"),
+        json!({"kind":"live_issuer_controller_challenge_v1","data":value["data"],"signature":value["signature"]}),
+    ] {
         assert!(decode_issuer_controller_challenge_data(&serde_json::to_vec(&json)?).is_err());
     }
     let duplicate = b"{\"kind\":\"live_issuer_controller_challenge_v1\",\"kind\":\"live_issuer_controller_challenge_v1\"}";
     assert!(decode_issuer_controller_challenge_data(duplicate).is_err());
-    let mut private = value; private["private"] = json!("SYNTHETIC_PRIVATE_NEVER_FORMAT");
-    let error = decode_issuer_controller_challenge_data(&serde_json::to_vec(&private)?).err().unwrap();
+    let mut private = value;
+    private["private"] = json!("SYNTHETIC_PRIVATE_NEVER_FORMAT");
+    let error = decode_issuer_controller_challenge_data(&serde_json::to_vec(&private)?)
+        .err()
+        .unwrap();
     assert!(!error.to_string().contains("SYNTHETIC_PRIVATE"));
     assert!(decode_issuer_controller_challenge_data(&vec![0; 1025]).is_err());
     Ok(())
@@ -897,8 +915,21 @@ fn held_controller_descriptor_is_strict_and_binds_original_wire_and_distinct_cha
     let sorted_baseline = serde_json::to_string(&value)?;
     let sorted_data = serde_json::to_string(&value["data"])?;
     assert_eq!(sorted_baseline.matches(&sorted_data).count(), 1);
-    assert!(decode_controller_response_data(&controller_raw_frame(intent, &pending, sorted_baseline.as_bytes())).is_err());
-    assert!(decode_controller_response_data(&encode_controller_response_data(intent, &pending, &signed)?)?.signed == signed);
+    assert!(
+        decode_controller_response_data(&controller_raw_frame(
+            intent,
+            &pending,
+            sorted_baseline.as_bytes()
+        ))
+        .is_err()
+    );
+    assert!(
+        decode_controller_response_data(&encode_controller_response_data(
+            intent, &pending, &signed
+        )?)?
+        .signed
+            == signed
+    );
     for field in ["kind", "data", "signature"] {
         let mut missing = value.clone();
         missing.as_object_mut().unwrap().remove(field);
@@ -2974,103 +3005,194 @@ fn courier_ready_generated_shape_cases_replay_twice_against_independent_expectat
     Ok(())
 }
 
-
-fn resign_introduction(f: &Fixture, signed: &mut SignedIssuerControllerChallengeData) -> Result<()> {
-    signed.data.comparison.signature = f.issuer.sign(COMPARISON_PURPOSE, &signed.data.comparison.data)?;
-    signed.signature = f.issuer.sign(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &signed.data)?;
+fn resign_introduction(
+    f: &Fixture,
+    signed: &mut SignedIssuerControllerChallengeData,
+) -> Result<()> {
+    signed.data.comparison.signature = f
+        .issuer
+        .sign(COMPARISON_PURPOSE, &signed.data.comparison.data)?;
+    signed.signature = f
+        .issuer
+        .sign(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &signed.data)?;
     Ok(())
 }
 
 #[test]
-fn introduction_authenticates_every_fixed_byte_and_keeps_semantic_and_raw_commitments_distinct() -> Result<()> {
+fn introduction_authenticates_every_fixed_byte_and_keeps_semantic_and_raw_commitments_distinct()
+-> Result<()> {
     let f = fixture()?;
     let (request, signed) = issuer_challenge(&f)?;
-    let local = ControllerChallengeLocalData { controller_process: signed.data.controller_process.clone(),
-        intent: signed.data.intent.clone(), pending: signed.data.pending.clone() };
+    let local = ControllerChallengeLocalData {
+        controller_process: signed.data.controller_process.clone(),
+        intent: signed.data.intent.clone(),
+        pending: signed.data.pending.clone(),
+    };
     let wire = signed.encode_data()?;
     signed.verify_for_controller_data(&f.policy, &f.certificate, &local)?;
     signed.require_source_page_data(&f.pending.data.envelope)?;
     assert_eq!(&wire[16..48], &digest_wire_data(&signed.data.issuer)?);
     assert_eq!(digest_from_wire_data(&wire[16..48])?, signed.data.issuer);
     assert_ne!(Digest::new(&wire[16..48]), signed.data.issuer);
-    assert_eq!(&wire[464..528], &signature_wire_data(&signed.data.comparison.signature)?);
+    assert_eq!(
+        &wire[464..528],
+        &signature_wire_data(&signed.data.comparison.signature)?
+    );
     assert_eq!(&wire[528..896], &signed.data.issuer_page.bytes_data()?);
     assert_eq!(&wire[896..960], &signature_wire_data(&signed.signature)?);
     let commitment = issuer_introduction_commitment_data(&wire)?;
     assert_ne!(commitment, signed.data.comparison.digest_data()?);
-    assert_ne!(signed.data.comparison.digest_data()?, signed.data.comparison.data.issuer_page);
+    assert_ne!(
+        signed.data.comparison.digest_data()?,
+        signed.data.comparison.data.issuer_page
+    );
     // Every byte is either strict shape/coherence or covered by the full outer
     // signature, including the complete INNER signature and exact page.
     for index in 16..wire.len() {
-        let mut changed = wire.clone(); changed[index] ^= 1;
+        let mut changed = wire.clone();
+        changed[index] ^= 1;
         if let Ok(decoded) = decode_issuer_controller_challenge_data(&changed) {
-            assert!(decoded.verify_for_controller_data(&f.policy, &f.certificate, &local).is_err(), "unsigned byte {index}");
+            assert!(
+                decoded
+                    .verify_for_controller_data(&f.policy, &f.certificate, &local)
+                    .is_err(),
+                "unsigned byte {index}"
+            );
         }
     }
-    let mut changed = signed.clone(); changed.data.issuer_challenge = Digest::new(b"different introduced nonce");
+    let mut changed = signed.clone();
+    changed.data.issuer_challenge = Digest::new(b"different introduced nonce");
     resign_introduction(&f, &mut changed)?;
     changed.require_request_data(&request)?;
-    assert_ne!(issuer_introduction_commitment_data(&changed.encode_data()?)?, commitment);
+    assert_ne!(
+        issuer_introduction_commitment_data(&changed.encode_data()?)?,
+        commitment
+    );
     assert!(issuer_introduction_commitment_data(&serde_json::to_vec(&signed)?).is_err());
     Ok(())
 }
 
 #[test]
-fn correctly_resigned_introduction_cannot_change_actual_source_binding_or_reuse_its_page() -> Result<()> {
-    let f = fixture()?; let (_, signed) = issuer_challenge(&f)?;
-    let local = ControllerChallengeLocalData { controller_process: signed.data.controller_process.clone(),
-        intent: signed.data.intent.clone(), pending: signed.data.pending.clone() };
+fn correctly_resigned_introduction_cannot_change_actual_source_binding_or_reuse_its_page()
+-> Result<()> {
+    let f = fixture()?;
+    let (_, signed) = issuer_challenge(&f)?;
+    let local = ControllerChallengeLocalData {
+        controller_process: signed.data.controller_process.clone(),
+        intent: signed.data.intent.clone(),
+        pending: signed.data.pending.clone(),
+    };
     for index in 0..COMPLETION_HEADER_BYTES {
-        let mut changed = signed.clone(); let mut page = changed.data.issuer_page.bytes_data()?;
-        page[index] ^= 1; changed.data.issuer_page = EnvelopeData::from_bytes_data(page);
-        changed.data.comparison.data.issuer_page = changed.data.issuer_page.issuer_reply_digest_data()?;
+        let mut changed = signed.clone();
+        let mut page = changed.data.issuer_page.bytes_data()?;
+        page[index] ^= 1;
+        changed.data.issuer_page = EnvelopeData::from_bytes_data(page);
+        changed.data.comparison.data.issuer_page =
+            changed.data.issuer_page.issuer_reply_digest_data()?;
         resign_introduction(&f, &mut changed)?;
         changed.verify_for_controller_data(&f.policy, &f.certificate, &local)?;
-        assert!(changed.require_source_page_data(&f.pending.data.envelope).is_err(), "self-selected header {index}");
+        assert!(
+            changed
+                .require_source_page_data(&f.pending.data.envelope)
+                .is_err(),
+            "self-selected header {index}"
+        );
     }
-    let mut reused = signed.clone(); reused.data.issuer_page = f.pending.data.envelope.clone();
+    let mut reused = signed.clone();
+    reused.data.issuer_page = f.pending.data.envelope.clone();
     reused.data.comparison.data.issuer_page = reused.data.issuer_page.issuer_reply_digest_data()?;
     resign_introduction(&f, &mut reused)?;
     reused.verify_for_controller_data(&f.policy, &f.certificate, &local)?;
-    assert!(reused.require_source_page_data(&f.pending.data.envelope).is_err());
+    assert!(
+        reused
+            .require_source_page_data(&f.pending.data.envelope)
+            .is_err()
+    );
     // Re-signing only the outer statement cannot authenticate a foreign inner signer.
-    let mut foreign = signed.clone(); foreign.data.comparison.signature = f.controller.sign(COMPARISON_PURPOSE, &foreign.data.comparison.data)?;
-    foreign.signature = f.issuer.sign(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &foreign.data)?;
-    assert!(foreign.verify_for_controller_data(&f.policy, &f.certificate, &local).is_err());
+    let mut foreign = signed.clone();
+    foreign.data.comparison.signature = f
+        .controller
+        .sign(COMPARISON_PURPOSE, &foreign.data.comparison.data)?;
+    foreign.signature = f
+        .issuer
+        .sign(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &foreign.data)?;
+    assert!(
+        foreign
+            .verify_for_controller_data(&f.policy, &f.certificate, &local)
+            .is_err()
+    );
     Ok(())
 }
 
 #[test]
 fn fixed_controller_descriptor_covers_all_ten_fields_and_prior_exact_introduction() -> Result<()> {
-    let f = fixture()?; let (_, intro) = issuer_challenge(&f)?; let introduced = intro.encode_data()?;
-    let intent = b"synthetic raw source intent"; let pending = serde_json::to_vec(&f.pending)?;
+    let f = fixture()?;
+    let (_, intro) = issuer_challenge(&f)?;
+    let introduced = intro.encode_data()?;
+    let intent = b"synthetic raw source intent";
+    let pending = serde_json::to_vec(&f.pending)?;
     let mut signed = controller_descriptor(&f.controller, intent, &pending)?;
     signed.data.issuer_introduction = issuer_introduction_commitment_data(&introduced)?;
-    signed.signature = f.controller.sign(CONTROLLER_RESPONSE_PURPOSE, &signed.data)?;
+    signed.signature = f
+        .controller
+        .sign(CONTROLLER_RESPONSE_PURPOSE, &signed.data)?;
     let wire = encode_controller_response_data(intent, &pending, &signed)?;
     let received = decode_controller_response_data(&wire)?;
-    assert_eq!(received.signed.data.issuer_introduction, issuer_introduction_commitment_data(&introduced)?);
-    assert_ne!(received.signed.data.issuer_challenge, received.signed.data.issuer_introduction);
+    assert_eq!(
+        received.signed.data.issuer_introduction,
+        issuer_introduction_commitment_data(&introduced)?
+    );
+    assert_ne!(
+        received.signed.data.issuer_challenge,
+        received.signed.data.issuer_introduction
+    );
     let descriptor = encode_controller_descriptor_data(&signed)?;
     assert_eq!(descriptor.len(), 400);
     for index in 0..16 {
-        let mut changed = descriptor.clone(); changed[index] ^= 1;
+        let mut changed = descriptor.clone();
+        changed[index] ^= 1;
         assert!(decode_controller_descriptor_data(&changed).is_err());
     }
     for index in 0..10 {
-        let mut changed = descriptor.clone(); changed[16 + index*32] ^= 1;
+        let mut changed = descriptor.clone();
+        changed[16 + index * 32] ^= 1;
         let decoded = decode_controller_descriptor_data(&changed)?;
-        assert!(verify(&f.controller.public(), CONTROLLER_RESPONSE_PURPOSE, &decoded.data, &decoded.signature).is_err(), "unsigned descriptor field {index}");
+        assert!(
+            verify(
+                &f.controller.public(),
+                CONTROLLER_RESPONSE_PURPOSE,
+                &decoded.data,
+                &decoded.signature
+            )
+            .is_err(),
+            "unsigned descriptor field {index}"
+        );
         assert!(decoded.data != signed.data);
     }
-    let mut forged = signed.clone(); forged.data.issuer_introduction = Digest::new(b"another exact introduction");
-    forged.signature = f.controller.sign(CONTROLLER_RESPONSE_PURPOSE, &forged.data)?;
-    let well_formed = decode_controller_response_data(&encode_controller_response_data(intent, &pending, &forged)?)?;
-    verify(&f.controller.public(), CONTROLLER_RESPONSE_PURPOSE, &well_formed.signed.data, &well_formed.signed.signature)?;
-    assert_ne!(well_formed.signed.data.issuer_introduction, issuer_introduction_commitment_data(&introduced)?);
-    let mut padded = descriptor.clone(); padded.push(0);
+    let mut forged = signed.clone();
+    forged.data.issuer_introduction = Digest::new(b"another exact introduction");
+    forged.signature = f
+        .controller
+        .sign(CONTROLLER_RESPONSE_PURPOSE, &forged.data)?;
+    let well_formed = decode_controller_response_data(&encode_controller_response_data(
+        intent, &pending, &forged,
+    )?)?;
+    verify(
+        &f.controller.public(),
+        CONTROLLER_RESPONSE_PURPOSE,
+        &well_formed.signed.data,
+        &well_formed.signed.signature,
+    )?;
+    assert_ne!(
+        well_formed.signed.data.issuer_introduction,
+        issuer_introduction_commitment_data(&introduced)?
+    );
+    let mut padded = descriptor.clone();
+    padded.push(0);
     assert!(decode_controller_descriptor_data(&padded).is_err());
-    for n in 0..descriptor.len() { assert!(decode_controller_descriptor_data(&descriptor[..n]).is_err()); }
+    for n in 0..descriptor.len() {
+        assert!(decode_controller_descriptor_data(&descriptor[..n]).is_err());
+    }
     assert!(decode_controller_descriptor_data(&serde_json::to_vec(&signed)?).is_err());
     Ok(())
 }

@@ -289,11 +289,18 @@ const SOURCE_DESCRIPTOR_BYTES: usize = 400;
 const COMPLETION_HEADER_BYTES: usize = day2_completion_page::FRAME_BYTES - 16;
 
 fn digest_wire_data(value: &Digest) -> Result<[u8; 32]> {
-    let text = value.as_str().strip_prefix("sha256:").filter(|x| x.len() == 64)
+    let text = value
+        .as_str()
+        .strip_prefix("sha256:")
+        .filter(|x| x.len() == 64)
         .ok_or_else(|| anyhow::anyhow!("backup_fixed_digest_data"))?;
     let mut result = [0; 32];
     for (slot, pair) in result.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
-        ensure!(pair.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)), "backup_fixed_digest_data");
+        ensure!(
+            pair.iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)),
+            "backup_fixed_digest_data"
+        );
         *slot = u8::from_str_radix(std::str::from_utf8(pair)?, 16)
             .map_err(|_| anyhow::anyhow!("backup_fixed_digest_data"))?;
     }
@@ -313,14 +320,19 @@ fn digest_from_wire_data(bytes: &[u8]) -> Result<Digest> {
 
 fn signature_wire_data(value: &str) -> Result<[u8; 64]> {
     let mut signature = [0; 64];
-    ensure!(value.len() == 86
-        && URL_SAFE_NO_PAD.decode_slice(value, &mut signature).ok() == Some(64)
-        && URL_SAFE_NO_PAD.encode(signature) == value, "backup_fixed_signature_data");
+    ensure!(
+        value.len() == 86
+            && URL_SAFE_NO_PAD.decode_slice(value, &mut signature).ok() == Some(64)
+            && URL_SAFE_NO_PAD.encode(signature) == value,
+        "backup_fixed_signature_data"
+    );
     Ok(signature)
 }
 
 /// Exact received introduction bytes only; no re-encoding or owner witness.
-pub(in crate::security_epoch::native_enrollment) fn issuer_introduction_commitment_data(bytes: &[u8]) -> Result<Digest> {
+pub(in crate::security_epoch::native_enrollment) fn issuer_introduction_commitment_data(
+    bytes: &[u8],
+) -> Result<Digest> {
     decode_issuer_controller_challenge_data(bytes)?;
     Digest::of(&("day2-backup-issuer-introduction-wire-v1", bytes))
 }
@@ -375,11 +387,16 @@ impl SignedIssuerControllerChallengeData {
     fn require_shape_data(&self) -> Result<()> {
         let d = &self.data;
         let c = &d.comparison.data;
-        ensure!(d.issuer == c.issuer && d.policy == c.policy && d.pending == c.pending
-            && d.courier_request == c.courier_request && d.receiver_challenge == c.receiver_challenge
-            && d.receiver_challenge != d.issuer_challenge
-            && c.issuer_page == d.issuer_page.issuer_reply_digest_data()?,
-            "backup_issuer_introduction_changed");
+        ensure!(
+            d.issuer == c.issuer
+                && d.policy == c.policy
+                && d.pending == c.pending
+                && d.courier_request == c.courier_request
+                && d.receiver_challenge == c.receiver_challenge
+                && d.receiver_challenge != d.issuer_challenge
+                && c.issuer_page == d.issuer_page.issuer_reply_digest_data()?,
+            "backup_issuer_introduction_changed"
+        );
         signature_wire_data(&self.signature)?;
         signature_wire_data(&d.comparison.signature)?;
         // Same existing signing frame/purpose; no signature or size shortcut.
@@ -394,28 +411,48 @@ impl SignedIssuerControllerChallengeData {
         let c = &d.comparison.data;
         let mut bytes = Vec::with_capacity(ISSUER_INTRODUCTION_BYTES);
         bytes.extend_from_slice(&INTRODUCTION_HEADER);
-        for digest in [&d.issuer, &d.policy, &d.controller_process, &d.courier_request,
-            &d.intent, &d.pending, &d.receiver_challenge, &d.issuer_challenge,
-            &c.issuer, &c.policy, &c.pending, &c.courier_request, &c.receiver_challenge, &c.issuer_page] {
+        for digest in [
+            &d.issuer,
+            &d.policy,
+            &d.controller_process,
+            &d.courier_request,
+            &d.intent,
+            &d.pending,
+            &d.receiver_challenge,
+            &d.issuer_challenge,
+            &c.issuer,
+            &c.policy,
+            &c.pending,
+            &c.courier_request,
+            &c.receiver_challenge,
+            &c.issuer_page,
+        ] {
             bytes.extend_from_slice(&digest_wire_data(digest)?);
         }
         bytes.extend_from_slice(&signature_wire_data(&d.comparison.signature)?);
         bytes.extend_from_slice(&d.issuer_page.bytes_data()?);
         bytes.extend_from_slice(&signature_wire_data(&self.signature)?);
-        ensure!(bytes.len() == ISSUER_INTRODUCTION_BYTES && bytes.len() <= MAX_DATA_BYTES,
-            "backup_issuer_challenge_bound");
+        ensure!(
+            bytes.len() == ISSUER_INTRODUCTION_BYTES && bytes.len() <= MAX_DATA_BYTES,
+            "backup_issuer_challenge_bound"
+        );
         Ok(bytes)
     }
 
     /// Link introduced page DATA to the independently held actual Source
     /// envelope. This compares commitments/identity only, never creator or Known.
-    pub(in crate::security_epoch::native_enrollment) fn require_source_page_data(&self, source: &EnvelopeData) -> Result<()> {
+    pub(in crate::security_epoch::native_enrollment) fn require_source_page_data(
+        &self,
+        source: &EnvelopeData,
+    ) -> Result<()> {
         self.require_shape_data()?;
         let actual = self.data.issuer_page.bytes_data()?;
         let source = source.bytes_data()?;
-        ensure!(actual[..COMPLETION_HEADER_BYTES] == source[..COMPLETION_HEADER_BYTES]
-            && actual[COMPLETION_HEADER_BYTES..] != source[COMPLETION_HEADER_BYTES..],
-            "backup_issuer_introduction_source_page_changed");
+        ensure!(
+            actual[..COMPLETION_HEADER_BYTES] == source[..COMPLETION_HEADER_BYTES]
+                && actual[COMPLETION_HEADER_BYTES..] != source[COMPLETION_HEADER_BYTES..],
+            "backup_issuer_introduction_source_page_changed"
+        );
         Ok(())
     }
 
@@ -454,7 +491,12 @@ impl SignedIssuerControllerChallengeData {
             &self.data,
             &self.signature,
         )?;
-        verify(&held_certificate.data.public_key, COMPARISON_PURPOSE, &self.data.comparison.data, &self.data.comparison.signature)
+        verify(
+            &held_certificate.data.public_key,
+            COMPARISON_PURPOSE,
+            &self.data.comparison.data,
+            &self.data.comparison.signature,
+        )
     }
 
     pub(in crate::security_epoch::native_enrollment) fn require_request_data(
@@ -478,19 +520,37 @@ pub(in crate::security_epoch::native_enrollment) fn decode_issuer_controller_cha
     bytes: &[u8],
 ) -> Result<SignedIssuerControllerChallengeData> {
     // Exact total/header before allocation, indexing, signature/frame parsing.
-    ensure!(bytes.len() == ISSUER_INTRODUCTION_BYTES && bytes.starts_with(&INTRODUCTION_HEADER),
-        "backup_issuer_challenge_bound");
-    let digest = |i: usize| digest_from_wire_data(&bytes[16+i*32..16+(i+1)*32]);
+    ensure!(
+        bytes.len() == ISSUER_INTRODUCTION_BYTES && bytes.starts_with(&INTRODUCTION_HEADER),
+        "backup_issuer_challenge_bound"
+    );
+    let digest = |i: usize| digest_from_wire_data(&bytes[16 + i * 32..16 + (i + 1) * 32]);
     let comparison = SignedRecipientData {
-        data: RecipientData { issuer: digest(8)?, policy: digest(9)?, pending: digest(10)?,
-            courier_request: digest(11)?, receiver_challenge: digest(12)?, issuer_page: digest(13)? },
+        data: RecipientData {
+            issuer: digest(8)?,
+            policy: digest(9)?,
+            pending: digest(10)?,
+            courier_request: digest(11)?,
+            receiver_challenge: digest(12)?,
+            issuer_page: digest(13)?,
+        },
         signature: URL_SAFE_NO_PAD.encode(&bytes[464..528]),
     };
     let result = SignedIssuerControllerChallengeData {
-        data: IssuerControllerChallengeData { issuer: digest(0)?, policy: digest(1)?, controller_process: digest(2)?,
-            courier_request: digest(3)?, intent: digest(4)?, pending: digest(5)?,
-            receiver_challenge: digest(6)?, issuer_challenge: digest(7)?, comparison,
-            issuer_page: EnvelopeData::from_bytes_data(bytes[528..896].try_into().expect("fixed envelope width")) },
+        data: IssuerControllerChallengeData {
+            issuer: digest(0)?,
+            policy: digest(1)?,
+            controller_process: digest(2)?,
+            courier_request: digest(3)?,
+            intent: digest(4)?,
+            pending: digest(5)?,
+            receiver_challenge: digest(6)?,
+            issuer_challenge: digest(7)?,
+            comparison,
+            issuer_page: EnvelopeData::from_bytes_data(
+                bytes[528..896].try_into().expect("fixed envelope width"),
+            ),
+        },
         signature: URL_SAFE_NO_PAD.encode(&bytes[896..960]),
     };
     result.require_shape_data()?;
@@ -527,24 +587,47 @@ fn encode_controller_descriptor_data(signed: &SignedControllerSourceData) -> Res
     let d = &signed.data;
     let mut bytes = Vec::with_capacity(SOURCE_DESCRIPTOR_BYTES);
     bytes.extend_from_slice(&SOURCE_DESCRIPTOR_HEADER);
-    for digest in [&d.issuer, &d.policy, &d.action, &d.original, &d.courier_request,
-        &d.receiver_challenge, &d.issuer_challenge, &d.intent_wire, &d.pending_wire, &d.issuer_introduction] {
+    for digest in [
+        &d.issuer,
+        &d.policy,
+        &d.action,
+        &d.original,
+        &d.courier_request,
+        &d.receiver_challenge,
+        &d.issuer_challenge,
+        &d.intent_wire,
+        &d.pending_wire,
+        &d.issuer_introduction,
+    ] {
         bytes.extend_from_slice(&digest_wire_data(digest)?);
     }
     bytes.extend_from_slice(&signature_wire_data(&signed.signature)?);
-    ensure!(bytes.len() == SOURCE_DESCRIPTOR_BYTES && bytes.len() <= MAX_DATA_BYTES,
-        "backup_controller_response_bound");
+    ensure!(
+        bytes.len() == SOURCE_DESCRIPTOR_BYTES && bytes.len() <= MAX_DATA_BYTES,
+        "backup_controller_response_bound"
+    );
     Ok(bytes)
 }
 
 fn decode_controller_descriptor_data(bytes: &[u8]) -> Result<SignedControllerSourceData> {
-    ensure!(bytes.len() == SOURCE_DESCRIPTOR_BYTES && bytes.starts_with(&SOURCE_DESCRIPTOR_HEADER),
-        "backup_controller_response_bound");
-    let digest = |i: usize| digest_from_wire_data(&bytes[16+i*32..16+(i+1)*32]);
+    ensure!(
+        bytes.len() == SOURCE_DESCRIPTOR_BYTES && bytes.starts_with(&SOURCE_DESCRIPTOR_HEADER),
+        "backup_controller_response_bound"
+    );
+    let digest = |i: usize| digest_from_wire_data(&bytes[16 + i * 32..16 + (i + 1) * 32]);
     Ok(SignedControllerSourceData {
-        data: ControllerSourceDescriptorData { issuer: digest(0)?, policy: digest(1)?, action: digest(2)?,
-            original: digest(3)?, courier_request: digest(4)?, receiver_challenge: digest(5)?,
-            issuer_challenge: digest(6)?, intent_wire: digest(7)?, pending_wire: digest(8)?, issuer_introduction: digest(9)? },
+        data: ControllerSourceDescriptorData {
+            issuer: digest(0)?,
+            policy: digest(1)?,
+            action: digest(2)?,
+            original: digest(3)?,
+            courier_request: digest(4)?,
+            receiver_challenge: digest(5)?,
+            issuer_challenge: digest(6)?,
+            intent_wire: digest(7)?,
+            pending_wire: digest(8)?,
+            issuer_introduction: digest(9)?,
+        },
         signature: URL_SAFE_NO_PAD.encode(&bytes[336..400]),
     })
 }
