@@ -2038,13 +2038,13 @@ fn actual_pre_observation_and_full_intent_share_one_fixed_workload_collector() -
     let full: syn::Block = syn::parse_quote!({
         selected.validate_data()?;
         let intent = Intent::decode_data(intent_bytes)?;
-        let data = collect_workload_observation_data(selected, runtime_subject, responses)?;
+        let data = collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)?;
         require_workload_intent(selected, &intent, &data)?;
         Ok(data)
     });
     let pre: syn::Block = syn::parse_quote!({
         selected.validate_data()?;
-        collect_workload_observation_data(selected, runtime_subject, responses)
+        collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)
     });
     let expected = vec![
         (
@@ -2060,9 +2060,11 @@ fn actual_pre_observation_and_full_intent_share_one_fixed_workload_collector() -
     assert_eq!(bodies(source), expected);
     for (from, to) in [
         (
-            "collect_workload_observation_data(selected, runtime_subject, responses)",
-            "different_collector(selected, runtime_subject, responses)",
+            "collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)",
+            "different_collector(selected, policy_revision, runtime_subject, responses)",
         ),
+        ("collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)",
+         "collect_workload_observation_data(selected, foreign_revision, runtime_subject, responses)"),
         ("require_workload_intent(selected, &intent, &data)?;", ""),
     ] {
         let changed = source.replace(from, to);
