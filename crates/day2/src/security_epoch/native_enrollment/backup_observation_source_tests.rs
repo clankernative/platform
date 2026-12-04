@@ -10151,6 +10151,7 @@ fn issuer_courier_closed_contract(root: &str, source: &str) -> bool {
             .context("native_issuer_courier_sender_missing")?
             .observe_before_source_borrowed(packet, &issuer.policy, original, costs)?;
         self.prepare_unsigned_fixed(issuer, native, original)?;
+        self.sign_ready_fixed(issuer, native, original, costs)?;
         anyhow::bail!("native_backup_issuer_ready_unavailable")
     });
     let output: syn::ReturnType = syn::parse_quote!(-> Result<std::convert::Infallible>);
@@ -10653,10 +10654,12 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
         "post_greeting",
         "post_greeting_actual",
         "post_greeting_sender",
+        "post_ready_boundary",
         "post_unsigned_original",
         "prepare_unsigned_fixed",
         "refuse",
         "serve_closed",
+        "sign_ready_fixed",
     ];
     let unique = names
         .iter()
@@ -10682,6 +10685,10 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
             preparation_child_guard: None,
             preparation_nonce: None,
             preparation_data: None,
+            ready_signing_attempted: false,
+            ready_statement: None,
+            ready_signature: None,
+            ready_wire: None,
             capture_attempted: false,
             capture_receive: net::PidfdReceiveAttempt::new(),
             capture_packet: None,
@@ -10705,6 +10712,7 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
                 && self.capture_sender.is_none()
                 && !self.greeting_attempted
                 && !self.preparation_attempted
+                && !self.ready_signing_attempted
                 && !self.capture_attempted,
             "native_issuer_courier_socket_occupied"
         );
@@ -11154,4 +11162,149 @@ fn actual_unsigned_courier_preparation_uses_only_held_native_data_and_retains_bo
         "other.post_unsigned_original",
     );
     assert!(!courier_unsigned_bound_contract(service, &changed));
+}
+
+fn courier_ready_signing_contract(service: &str, root: &str, codec: &str) -> bool {
+    let sign = outer_selected_method(service, "CourierAttempt", "sign_ready_fixed");
+    let signature: syn::Signature = syn::parse_quote!(
+        fn sign_ready_fixed(&mut self, issuer: &mut IssuerOwner,
+            native: &mut IssuerConnectionAttempt, original: &mut NativeAcquisition, costs: &Costs) -> Result<()>
+    );
+    if !matches!(sign.vis, syn::Visibility::Inherited)
+        || canonical(sign.sig.to_token_stream()).to_string()
+            != canonical(signature.to_token_stream()).to_string()
+    {
+        return false;
+    }
+    let body = canonical(sign.block.to_token_stream()).to_string();
+    let posts = canonical(outer_selected_method(service, "CourierAttempt", "post_ready_boundary").block.to_token_stream()).to_string();
+    let shape = canonical(outer_selected_method(codec, "SignedCourierReadyData", "validate_signing_data").block.to_token_stream()).to_string();
+    let full = canonical(outer_selected_method(codec, "SignedCourierReadyData", "validate_data").block.to_token_stream()).to_string();
+    let encode = canonical(outer_selected_method(codec, "SignedCourierReadyData", "encode_data").block.to_token_stream()).to_string();
+    let ordered = |source: &str, required: &[&str]| {
+        let mut tail = source;
+        for item in required {
+            let item = fragment(item);
+            let Some(at) = tail.find(&item) else { return false; };
+            tail = &tail[at + item.len()..];
+        }
+        true
+    };
+    courier_unsigned_bound_contract(service, root)
+        && ordered(&body, &[
+            "let requested=std::panic::catch_unwind",
+            "!std::mem::replace(&mut self.ready_signing_attempted,true)",
+            "self.preparation_attempted",
+            "self.ready_statement.is_none()",
+            "self.ready_signature.is_none()",
+            "self.ready_wire.is_none()",
+            "self.ready_statement=Some(backup_handoff::SignedCourierReadyData",
+            "certificate:issuer.certificate.clone()",
+            "data:self.preparation_data.as_ref().context(\"native_issuer_courier_preparation_missing\")?.clone()",
+            "signature:String::new()",
+            "self.post_ready_boundary(issuer,native,original,costs)?;",
+            "let statement=self.ready_statement.as_ref().expect(\"installed payload\");",
+            "statement.validate_signing_data()?;",
+            "self.ready_signature=Some(issuer.key.sign(backup_handoff::COURIER_READY_PURPOSE,&statement.data)?);",
+            "self.ready_statement.as_mut().expect(\"retained actual payload\").signature=self.ready_signature.as_ref().expect(\"retained actual signature\").clone();",
+            "self.ready_wire=Some(self.ready_statement.as_ref().expect(\"retained actual signed payload\").encode_data()?);",
+            "let posts=std::panic::catch_unwind",
+            "self.post_ready_boundary(issuer,native,original,costs)",
+            "self.refuse();native.refuse_exchange(None,original);",
+            "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested,posts])",
+        ])
+        && body.matches(&fragment("issuer.key.sign")).count() == 1
+        && body.matches(&fragment("self.post_ready_boundary")).count() == 2
+        && ordered(&posts, &[
+            "let policy=std::panic::catch_unwind",
+            "birth::load_policy(original)?==issuer.policy",
+            "let parent=std::panic::catch_unwind",
+            "issuer.parent.check_identity(original,&costs.hashes(Subject::ParentBefore))",
+            "let identity=std::panic::catch_unwind",
+            "statement.certificate==issuer.certificate",
+            "Some(&statement.data)==self.preparation_data.as_ref()",
+            "issuer.key.public()==issuer.certificate.data.public_key",
+            "Some(signature)=>&statement.signature==signature",
+            "None=>statement.signature.is_empty()&&self.ready_wire.is_none()",
+            "issuer.certificate.verify(&issuer.policy)?;",
+            "statement.validate_signing_data()",
+            "let process=std::panic::catch_unwind",
+            "native.post_process(original)",
+            "let namespace=std::panic::catch_unwind",
+            "native.post_namespace(original)",
+            "let self_root=std::panic::catch_unwind",
+            "native.post_courier_self_root(original)",
+            "let message=std::panic::catch_unwind",
+            "self.post_greeting_actual(original)",
+            "let sender=std::panic::catch_unwind",
+            "self.greeting_sender.as_mut().context(\"native_issuer_courier_sender_missing\")?.post_retained(original)",
+            "let clocks=std::panic::catch_unwind",
+            "self.post_unsigned_original(original)",
+            "let posts=crate::security_epoch::bootstrap::settle_scheduled_backup_posts([policy,parent,identity,process,namespace,self_root,message,sender,clocks])",
+            "self.refuse();native.refuse_exchange(None,original);",
+            "posts.unwrap_or_else(|panic|std::panic::resume_unwind(panic))",
+        ])
+        && posts.matches(&fragment("std::panic::catch_unwind")).count() == 9
+        && ordered(&shape, &[
+            "self.data.validate_data()?;",
+            "courier_signature_shape_data(&self.certificate.signature)?;",
+            "courier_certificate_process_shape_data(&self.certificate.data.process)?;",
+            "courier_certificate_process_shape_data(&self.certificate.data.provisioner)?;",
+            "self.data.policy==self.certificate.data.policy",
+            "self.data.issuer_generation==self.certificate.digest()?",
+            "courier_ready_signature_frame_data(&self.data)?;",
+        ])
+        && full == fragment("{self.validate_signing_data()?;courier_signature_shape_data(&self.signature)}")
+        && ordered(&encode, &["self.validate_data()?;", "let bytes=serde_json::to_vec(self)?;", "bytes.len()<=MAX_COURIER_READY_BYTES", "Ok(bytes)"])
+        && !["NativeAcquisition::begin", "NativeAcquisition::fixture", "FourRights", "net::send", ".send", ".retire", "Known"].iter().any(|x| body.contains(&fragment(x)) || posts.contains(&fragment(x)))
+}
+
+#[test]
+fn actual_ready_signer_retains_exact_payload_and_signature_before_encoding_and_all_posts() {
+    let service = include_str!("service.rs");
+    let root = include_str!("channel/issuer_request.rs");
+    let codec = include_str!("protocol/backup_handoff.rs");
+    assert!(courier_ready_signing_contract(service, root, codec));
+    for (method, from, to) in [
+        ("sign_ready_fixed", "!std::mem::replace(&mut self.ready_signing_attempted,true)", "true"),
+        ("sign_ready_fixed", "self.preparation_attempted", "true"),
+        ("sign_ready_fixed", "certificate:issuer.certificate.clone()", "certificate:foreign.clone()"),
+        ("sign_ready_fixed", "self.preparation_data.as_ref()", "other.as_ref()"),
+        ("sign_ready_fixed", "self.post_ready_boundary(issuer,native,original,costs)?;", ""),
+        ("sign_ready_fixed", "statement.validate_signing_data()?;", ""),
+        ("sign_ready_fixed", "backup_handoff::COURIER_READY_PURPOSE", "\"other-purpose\""),
+        ("sign_ready_fixed", "&statement.data", "&other"),
+        ("sign_ready_fixed", "self.ready_signature=Some", "let signature=Some"),
+        ("sign_ready_fixed", "self.ready_signature.as_ref()", "other.as_ref()"),
+        ("sign_ready_fixed", "self.ready_wire=Some", "let wire=Some"),
+        ("sign_ready_fixed", "let posts=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{self.post_ready_boundary(issuer,native,original,costs)}));", "let posts=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{self.post_ready_boundary(issuer,native,other,costs)}));"),
+        ("sign_ready_fixed", "[requested,posts]", "[requested]"),
+        ("post_ready_boundary", "birth::load_policy(original)?==issuer.policy", "true"),
+        ("post_ready_boundary", "issuer.parent.check_identity(original,&costs.hashes(Subject::ParentBefore))", "Ok(())"),
+        ("post_ready_boundary", "statement.certificate==issuer.certificate", "true"),
+        ("post_ready_boundary", "Some(&statement.data)==self.preparation_data.as_ref()", "true"),
+        ("post_ready_boundary", "issuer.key.public()==issuer.certificate.data.public_key", "true"),
+        ("post_ready_boundary", "issuer.certificate.verify(&issuer.policy)?;", ""),
+        ("post_ready_boundary", "native.post_process(original)", "Ok(())"),
+        ("post_ready_boundary", "native.post_namespace(original)", "Ok(())"),
+        ("post_ready_boundary", "native.post_courier_self_root(original)", "Ok(())"),
+        ("post_ready_boundary", "self.post_greeting_actual(original)", "Ok(())"),
+        ("post_ready_boundary", ".post_retained(original)", ".post_retained(other)"),
+        ("post_ready_boundary", "self.post_unsigned_original(original)", "Ok(())"),
+        ("post_ready_boundary", "[policy,parent,identity,process,namespace,self_root,message,sender,clocks]", "[policy,parent,identity,process,namespace,self_root,message,sender]"),
+    ] {
+        let changed = outer_mutate_method(service, "CourierAttempt", method, from, to);
+        assert!(!courier_ready_signing_contract(&changed, root, codec), "ready signing mutation escaped {method}: {from}");
+    }
+    for (method, from, to) in [
+        ("validate_signing_data", "courier_ready_signature_frame_data(&self.data)?;", ""),
+        ("validate_signing_data", "self.data.validate_data()?;", ""),
+        ("validate_data", "self.validate_signing_data()?;", ""),
+        ("validate_data", "courier_signature_shape_data(&self.signature)", "Ok(())"),
+        ("encode_data", "self.validate_data()?;", ""),
+        ("encode_data", "bytes.len()<=MAX_COURIER_READY_BYTES", "true"),
+    ] {
+        let changed = outer_mutate_method(codec, "SignedCourierReadyData", method, from, to);
+        assert!(!courier_ready_signing_contract(service, root, &changed), "ready codec mutation escaped {method}: {from}");
+    }
 }

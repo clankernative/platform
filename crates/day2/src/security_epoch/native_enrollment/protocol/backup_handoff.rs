@@ -1652,9 +1652,10 @@ fn courier_ready_signature_frame_data(data: &CourierReadyData) -> Result<Vec<u8>
 }
 
 impl SignedCourierReadyData {
-    fn validate_data(&self) -> Result<()> {
+    /// Pure shape and canonical-frame bound before the fixed native signer.
+    /// An absent signature remains invalid for every encoder/receiver.
+    pub(in crate::security_epoch::native_enrollment) fn validate_signing_data(&self) -> Result<()> {
         self.data.validate_data()?;
-        courier_signature_shape_data(&self.signature)?;
         courier_signature_shape_data(&self.certificate.signature)?;
         courier_certificate_process_shape_data(&self.certificate.data.process)?;
         courier_certificate_process_shape_data(&self.certificate.data.provisioner)?;
@@ -1675,12 +1676,17 @@ impl SignedCourierReadyData {
                     .matches_process_data(&self.certificate.data.process),
             "backup_courier_ready_certificate_changed"
         );
+        courier_ready_signature_frame_data(&self.data)?;
         Ok(())
+    }
+
+    fn validate_data(&self) -> Result<()> {
+        self.validate_signing_data()?;
+        courier_signature_shape_data(&self.signature)
     }
 
     pub(in crate::security_epoch::native_enrollment) fn encode_data(&self) -> Result<Vec<u8>> {
         self.validate_data()?;
-        courier_ready_signature_frame_data(&self.data)?;
         let bytes = serde_json::to_vec(self)?;
         ensure!(
             bytes.len() <= MAX_COURIER_READY_BYTES,

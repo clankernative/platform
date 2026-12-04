@@ -36,6 +36,10 @@ pub(super) struct CourierAttempt {
     preparation_child_guard: Option<super::owner::BackupSubmitOriginal>,
     preparation_nonce: Option<day2_capabilities::Digest>,
     preparation_data: Option<backup_handoff::CourierReadyData>,
+    ready_signing_attempted: bool,
+    ready_statement: Option<backup_handoff::SignedCourierReadyData>,
+    ready_signature: Option<String>,
+    ready_wire: Option<Vec<u8>>,
     capture_attempted: bool,
     capture_receive: net::PidfdReceiveAttempt,
     capture_packet: Option<net::ReceivedPidfdTransferPacket>,
@@ -63,6 +67,10 @@ impl CourierAttempt {
             preparation_child_guard: None,
             preparation_nonce: None,
             preparation_data: None,
+            ready_signing_attempted: false,
+            ready_statement: None,
+            ready_signature: None,
+            ready_wire: None,
             capture_attempted: false,
             capture_receive: net::PidfdReceiveAttempt::new(),
             capture_packet: None,
@@ -80,6 +88,7 @@ impl CourierAttempt {
                 && self.capture_sender.is_none()
                 && !self.greeting_attempted
                 && !self.preparation_attempted
+                && !self.ready_signing_attempted
                 && !self.capture_attempted,
             "native_issuer_courier_socket_occupied"
         );
@@ -149,10 +158,148 @@ impl CourierAttempt {
             .context("native_issuer_courier_sender_missing")?
             .observe_before_source_borrowed(packet, &issuer.policy, original, costs)?;
         self.prepare_unsigned_fixed(issuer, native, original)?;
-        // The retained unsigned DATA and negative child are NOT the missing
-        // protected Job/CREATE or authenticated Ready. No signer/send/private
-        // capture is reachable. Both actual clocks remain held until disposal.
+        self.sign_ready_fixed(issuer, native, original, costs)?;
+        // This retained signature is comparison DATA, not protected CREATE,
+        // authenticated Ready or permission to transfer. Transmission and
+        // private capture stay closed; both originals survive whole disposal.
         anyhow::bail!("native_backup_issuer_ready_unavailable")
+    }
+
+    /// One fixed signing operation over this SAME retained native request.
+    /// Complete payload and signature custody precede all later fallible work.
+    /// Nothing can extract the result, send it or use it as source authority.
+    fn sign_ready_fixed(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.ready_signing_attempted, true)
+                    && self.preparation_attempted
+                    && self.ready_statement.is_none()
+                    && self.ready_signature.is_none()
+                    && self.ready_wire.is_none(),
+                "native_issuer_courier_ready_signing_spent"
+            );
+            self.ready_statement = Some(backup_handoff::SignedCourierReadyData {
+                certificate: issuer.certificate.clone(),
+                data: self
+                    .preparation_data
+                    .as_ref()
+                    .context("native_issuer_courier_preparation_missing")?
+                    .clone(),
+                signature: String::new(),
+            });
+            self.post_ready_boundary(issuer, native, original, costs)?;
+            // The shared validator checks actual payload shape and canonical
+            // signing-frame size BEFORE the existing key owner is invoked.
+            let statement = self.ready_statement.as_ref().expect("installed payload");
+            statement.validate_signing_data()?;
+            self.ready_signature = Some(
+                issuer
+                    .key
+                    .sign(backup_handoff::COURIER_READY_PURPOSE, &statement.data)?,
+            );
+            // Retain the actual returned signature separately BEFORE this
+            // allocation or encoding. Failure cannot lose its whole custody.
+            self.ready_statement
+                .as_mut()
+                .expect("retained actual payload")
+                .signature = self
+                .ready_signature
+                .as_ref()
+                .expect("retained actual signature")
+                .clone();
+            self.ready_wire = Some(
+                self.ready_statement
+                    .as_ref()
+                    .expect("retained actual signed payload")
+                    .encode_data()?,
+            );
+            Ok(())
+        }));
+        let posts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_ready_boundary(issuer, native, original, costs)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            native.refuse_exchange(None, original);
+        }
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts])
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// Independent checks of actual issuer, both actual sender anchors, and
+    /// BOTH originals. A failed parent/identity check never skips its siblings.
+    fn post_ready_boundary(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        let policy = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                birth::load_policy(original)? == issuer.policy,
+                "native_issuer_courier_ready_policy_changed"
+            );
+            Ok(())
+        }));
+        let parent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            issuer
+                .parent
+                .check_identity(original, &costs.hashes(Subject::ParentBefore))
+        }));
+        let identity = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let statement = self
+                .ready_statement
+                .as_ref()
+                .context("native_issuer_courier_ready_payload_missing")?;
+            ensure!(
+                statement.certificate == issuer.certificate
+                    && Some(&statement.data) == self.preparation_data.as_ref()
+                    && issuer.key.public() == issuer.certificate.data.public_key
+                    && match &self.ready_signature {
+                        Some(signature) => &statement.signature == signature,
+                        None => statement.signature.is_empty() && self.ready_wire.is_none(),
+                    },
+                "native_issuer_courier_ready_payload_changed"
+            );
+            issuer.certificate.verify(&issuer.policy)?;
+            statement.validate_signing_data()
+        }));
+        let process = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            native.post_process(original)
+        }));
+        let namespace = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            native.post_namespace(original)
+        }));
+        let self_root = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            native.post_courier_self_root(original)
+        }));
+        let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_greeting_actual(original)
+        }));
+        let sender = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.greeting_sender
+                .as_mut()
+                .context("native_issuer_courier_sender_missing")?
+                .post_retained(original)
+        }));
+        let clocks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_unsigned_original(original)
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            policy, parent, identity, process, namespace, self_root, message, sender, clocks,
+        ]);
+        if !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            native.refuse_exchange(None, original);
+        }
+        posts.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     /// Fixed public comparison preparation only. No DATA/resource/key/clock
