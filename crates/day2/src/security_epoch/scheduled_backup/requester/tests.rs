@@ -7,7 +7,7 @@ fn completion_frame_data(
     let mut bytes = [0; day2_completion_page::FRAME_BYTES];
     bytes[..16].copy_from_slice(b"DAY2COMPLETEPAGE");
     bytes[16] = 1;
-    for (slot, value) in bytes[32..352].chunks_exact_mut(32).zip([
+    for (slot, value) in bytes[32..352].as_chunks_mut::<32>().0.iter_mut().zip([
         binding.controller,
         binding.requester,
         binding.connection,
