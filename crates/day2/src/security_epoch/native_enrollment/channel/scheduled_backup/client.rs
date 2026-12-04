@@ -212,9 +212,7 @@ impl UnadmittedScheduledBackupClient {
     /// Closed continuation on THIS Job resource root. The missing genuine
     /// frozen Submit/capture supplier refuses before any Ready wait, parsing
     /// or handoff. A received header/Offer cannot construct that prerequisite.
-    pub(super) fn receive_ready_and_handoff_closed(
-        &mut self,
-    ) -> Result<std::convert::Infallible> {
+    pub(super) fn receive_ready_and_handoff_closed(&mut self) -> Result<std::convert::Infallible> {
         let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             require_frozen_courier_submit_closed()?;
             self.require_courier_context()?;
@@ -223,20 +221,46 @@ impl UnadmittedScheduledBackupClient {
         }));
         // Every actual partial resource remains in this SAME client while
         // each independent post is attempted, including Err and unwind.
-        let controller_socket = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_socket()));
-        let controller_message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_offer_packet()));
-        let controller_connection = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_connection_root()));
-        let capture_packets = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_courier_capture_packets()));
-        let own_root = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_self_root()));
+        let controller_socket =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_socket()));
+        let controller_message =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_offer_packet()));
+        let controller_connection = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_connection_root()
+        }));
+        let capture_packets = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_courier_capture_packets()
+        }));
+        let own_root =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.check_self_root()));
         let native_self = self.post_reviewed_self();
-        let courier_socket = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_courier_socket()));
-        let courier_message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_courier_message()));
-        let courier_connector = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_courier_connector()));
-        let courier_job = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_courier_ready_job()));
-        let originals = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_courier_originals()));
-        let results = [requested, controller_socket, controller_message, controller_connection,
-            capture_packets, own_root, native_self, courier_socket, courier_message,
-            courier_connector, courier_job, originals];
+        let courier_socket =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_courier_socket()));
+        let courier_message =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.post_courier_message()));
+        let courier_connector = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_courier_connector()
+        }));
+        let courier_job = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_courier_ready_job()
+        }));
+        let originals = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_courier_originals()
+        }));
+        let results = [
+            requested,
+            controller_socket,
+            controller_message,
+            controller_connection,
+            capture_packets,
+            own_root,
+            native_self,
+            courier_socket,
+            courier_message,
+            courier_connector,
+            courier_job,
+            originals,
+        ];
         if results.iter().any(|r| !matches!(r, Ok(Ok(())))) {
             self.refuse();
         }
@@ -249,50 +273,94 @@ impl UnadmittedScheduledBackupClient {
         self.check_window()?;
         self.check_offer_packet()?;
         self.check_connection_root()?;
-        let policy = self.policy.as_ref().context("backup_client_policy_missing")?;
+        let policy = self
+            .policy
+            .as_ref()
+            .context("backup_client_policy_missing")?;
         let offer = self.offer.as_ref().context("backup_client_offer_missing")?;
-        offer.verify_key_lineage_data(policy, self.requester_nonce.as_ref()
-            .context("backup_client_requester_nonce_missing")?)?;
-        let intent = self.courier_intent.as_ref().context("backup_courier_frozen_intent_missing")?;
+        offer.verify_key_lineage_data(
+            policy,
+            self.requester_nonce
+                .as_ref()
+                .context("backup_client_requester_nonce_missing")?,
+        )?;
+        let intent = self
+            .courier_intent
+            .as_ref()
+            .context("backup_courier_frozen_intent_missing")?;
         requester::require_submit_offer_data(intent, &offer.data.offer)?;
         requester::require_issuer_cohort_data(intent, &offer.data.certificate.digest()?)?;
         let request = backup_handoff::decode_courier_request_data(
-            self.courier_request_wire.as_ref().context("backup_courier_request_missing")?)?;
-        ensure!(request.intent == Digest::new(intent), "backup_courier_frozen_intent_changed");
+            self.courier_request_wire
+                .as_ref()
+                .context("backup_courier_request_missing")?,
+        )?;
+        ensure!(
+            request.intent == Digest::new(intent),
+            "backup_courier_frozen_intent_changed"
+        );
         // Native roots for BOTH existing Controller packets remain required;
         // incoming capture/header DATA never fills the frozen intent above.
         self.post_courier_capture_packets()?;
-        ensure!(self.courier_capture.is_some() && self.courier_source_page.is_some(),
-            "backup_courier_capture_context_missing");
+        ensure!(
+            self.courier_capture.is_some() && self.courier_source_page.is_some(),
+            "backup_courier_capture_context_missing"
+        );
         Ok(())
     }
 
     fn receive_courier_ready_once(&mut self) -> Result<()> {
         require_frozen_courier_submit_closed()?;
-        ensure!(!std::mem::replace(&mut self.courier_receive_attempted, true)
-            && self.courier_packet.is_none() && self.courier_ready.is_none()
-            && self.courier_parent.is_none(), "backup_courier_ready_spent");
+        ensure!(
+            !std::mem::replace(&mut self.courier_receive_attempted, true)
+                && self.courier_packet.is_none()
+                && self.courier_ready.is_none()
+                && self.courier_parent.is_none(),
+            "backup_courier_ready_spent"
+        );
         self.courier_parent = Some(BackupSubmitOriginal::capture(&mut self.original)?);
         self.require_courier_context()?;
         self.post_courier_socket()?;
         self.post_courier_connector()?;
         receive_ready_packet_once_data(
-            self.courier_socket.as_ref().context("backup_courier_socket_missing")?,
-            &mut self.courier_receive, &mut self.courier_packet, &mut self.courier_wire,
+            self.courier_socket
+                .as_ref()
+                .context("backup_courier_socket_missing")?,
+            &mut self.courier_receive,
+            &mut self.courier_packet,
+            &mut self.courier_wire,
             &mut self.original,
         )?;
         let count = match self.courier_packet.as_ref() {
             Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => packet.bytes,
             _ => anyhow::bail!("backup_courier_ready_profile"),
         };
-        self.courier_ready = Some(backup_handoff::decode_courier_ready_data(&self.courier_wire[..count])?);
+        self.courier_ready = Some(backup_handoff::decode_courier_ready_data(
+            &self.courier_wire[..count],
+        )?);
         let policy = self.policy.as_ref().expect("same protected policy");
         let offer = self.offer.as_ref().expect("same verified Offer");
-        let ready = self.courier_ready.as_ref().expect("retained complete Ready DATA");
-        ready.verify_data(policy, &offer.data.certificate.digest()?,
-            self.courier_request_wire.as_ref().expect("same frozen request"))?;
-        ensure!(ready.data.job.matches_process_data(&self.self_current.as_ref()
-            .context("backup_courier_self_missing")?.data), "backup_courier_ready_job_changed");
+        let ready = self
+            .courier_ready
+            .as_ref()
+            .expect("retained complete Ready DATA");
+        ready.verify_data(
+            policy,
+            &offer.data.certificate.digest()?,
+            self.courier_request_wire
+                .as_ref()
+                .expect("same frozen request"),
+        )?;
+        ensure!(
+            ready.data.job.matches_process_data(
+                &self
+                    .self_current
+                    .as_ref()
+                    .context("backup_courier_self_missing")?
+                    .data
+            ),
+            "backup_courier_ready_job_changed"
+        );
         self.post_courier_message()?;
         self.post_courier_connector()?;
         self.check_self_root()?;
@@ -306,65 +374,99 @@ impl UnadmittedScheduledBackupClient {
 
     fn narrow_ready_original(&mut self) -> Result<()> {
         require_courier_clock_qualification_closed()?;
-        let ready = self.courier_ready.as_ref().context("backup_courier_ready_missing")?;
+        let ready = self
+            .courier_ready
+            .as_ref()
+            .context("backup_courier_ready_missing")?;
         let sample = self.original.sample()?;
-        ensure!(std::time::Duration::from_nanos(ready.data.issuer_original.sample_ns) <= sample.elapsed,
-            "backup_courier_ready_future_sample");
-        ensure!(!std::mem::replace(&mut self.courier_narrow_attempted, true)
-            && self.courier_child.is_none() && self.courier_child_guard.is_none(),
-            "backup_courier_ready_narrow_spent");
-        self.courier_child = Some(self.original.narrow_retained(5,
+        ensure!(
+            std::time::Duration::from_nanos(ready.data.issuer_original.sample_ns) <= sample.elapsed,
+            "backup_courier_ready_future_sample"
+        );
+        ensure!(
+            !std::mem::replace(&mut self.courier_narrow_attempted, true)
+                && self.courier_child.is_none()
+                && self.courier_child_guard.is_none(),
+            "backup_courier_ready_narrow_spent"
+        );
+        self.courier_child = Some(self.original.narrow_retained(
+            5,
             std::time::Duration::from_nanos(ready.data.issuer_original.deadline_ns),
-            &mut self.courier_narrow)?);
+            &mut self.courier_narrow,
+        )?);
         self.courier_child_guard = Some(BackupSubmitOriginal::capture(
-            self.courier_child.as_mut().expect("retained actual negative child"))?);
+            self.courier_child
+                .as_mut()
+                .expect("retained actual negative child"),
+        )?);
         self.post_courier_originals()
     }
 
     fn post_courier_originals(&mut self) -> Result<()> {
         let parent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if let Some(parent) = &mut self.courier_parent { parent.check(&mut self.original) }
-            else if !self.courier_receive_attempted { self.original.remaining().map(|_| ()) }
-            else {
-                let clock = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.original.remaining().map(|_| ())));
+            if let Some(parent) = &mut self.courier_parent {
+                parent.check(&mut self.original)
+            } else if !self.courier_receive_attempted {
+                self.original.remaining().map(|_| ())
+            } else {
+                let clock = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.original.remaining().map(|_| ())
+                }));
                 crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-                    Ok(Err(anyhow::anyhow!("backup_courier_parent_guard_missing"))), clock,
-                ]).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    Ok(Err(anyhow::anyhow!("backup_courier_parent_guard_missing"))),
+                    clock,
+                ])
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             }
         }));
         let child = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match (&mut self.courier_child, &mut self.courier_child_guard) {
                 (Some(child), Some(guard)) => guard.check(child),
                 (Some(child), None) => {
-                    let sampled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| child.remaining().map(|_| ())));
+                    let sampled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        child.remaining().map(|_| ())
+                    }));
                     crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-                        Ok(Err(anyhow::anyhow!("backup_courier_child_guard_missing"))), sampled,
-                    ]).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                },
+                        Ok(Err(anyhow::anyhow!("backup_courier_child_guard_missing"))),
+                        sampled,
+                    ])
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                }
                 (None, None) if !self.courier_narrow_attempted => Ok(()),
                 (None, None) => {
                     self.courier_narrow.refuse();
                     self.original.refuse();
                     anyhow::bail!("backup_courier_child_partial_or_missing")
-                },
+                }
                 (None, Some(_)) => anyhow::bail!("backup_courier_child_missing"),
             }
         }));
-        let actual_parent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.original.remaining().map(|_| ())));
-        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([parent, child, actual_parent])
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        let actual_parent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.original.remaining().map(|_| ())
+        }));
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            parent,
+            child,
+            actual_parent,
+        ])
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     fn post_courier_socket(&mut self) -> Result<()> {
         if let Some(socket) = &self.courier_socket {
             self.original.remaining()?;
             require_idle_socket_profile(socket)?;
-            ensure!(rustix::fs::fcntl_getfl(socket)?.contains(OFlags::NONBLOCK),
-                "backup_courier_socket_blocking");
+            ensure!(
+                rustix::fs::fcntl_getfl(socket)?.contains(OFlags::NONBLOCK),
+                "backup_courier_socket_blocking"
+            );
             idle_open(socket)?;
             self.original.remaining()?;
         } else {
-            ensure!(!self.courier_receive_attempted, "backup_courier_socket_missing");
+            ensure!(
+                !self.courier_receive_attempted,
+                "backup_courier_socket_missing"
+            );
         }
         Ok(())
     }
@@ -376,10 +478,16 @@ impl UnadmittedScheduledBackupClient {
             };
             let actual = root_data(packet.process.as_fd(), &mut self.original)?;
             if let Some(ready) = &self.courier_ready {
-                ensure!(actual == ready.data.issuer_self, "backup_courier_ready_message_changed");
+                ensure!(
+                    actual == ready.data.issuer_self,
+                    "backup_courier_ready_message_changed"
+                );
             }
         } else {
-            ensure!(!self.courier_receive_attempted, "backup_courier_ready_packet_missing");
+            ensure!(
+                !self.courier_receive_attempted,
+                "backup_courier_ready_packet_missing"
+            );
         }
         Ok(())
     }
@@ -388,47 +496,80 @@ impl UnadmittedScheduledBackupClient {
         if let Some(connector) = &self.courier_connector {
             let actual = root_data(connector.as_fd(), &mut self.original)?;
             if let Some(ready) = &self.courier_ready {
-                ensure!(actual == ready.data.issuer_self, "backup_courier_ready_connector_changed");
+                ensure!(
+                    actual == ready.data.issuer_self,
+                    "backup_courier_ready_connector_changed"
+                );
             }
         } else {
-            ensure!(!self.courier_receive_attempted, "backup_courier_connector_missing");
+            ensure!(
+                !self.courier_receive_attempted,
+                "backup_courier_connector_missing"
+            );
         }
         Ok(())
     }
 
     fn post_courier_ready_job(&mut self) -> Result<()> {
         if let Some(ready) = &self.courier_ready {
-            let root = self.self_root.as_ref().context("backup_courier_self_root_missing")?;
+            let root = self
+                .self_root
+                .as_ref()
+                .context("backup_courier_self_root_missing")?;
             let actual = root_data(root.as_fd(), &mut self.original)?;
-            ensure!(ready.data.job_message == actual && ready.data.job_connection == actual,
-                "backup_courier_ready_job_roots_changed");
-            ensure!(ready.data.job.matches_process_data(&self.self_current.as_ref()
-                .context("backup_courier_self_missing")?.data), "backup_courier_ready_job_changed");
+            ensure!(
+                ready.data.job_message == actual && ready.data.job_connection == actual,
+                "backup_courier_ready_job_roots_changed"
+            );
+            ensure!(
+                ready.data.job.matches_process_data(
+                    &self
+                        .self_current
+                        .as_ref()
+                        .context("backup_courier_self_missing")?
+                        .data
+                ),
+                "backup_courier_ready_job_changed"
+            );
         }
         Ok(())
     }
 
     fn post_courier_capture_packets(&mut self) -> Result<()> {
         let capture = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let Some(packet) = &self.courier_capture else { return Ok(()); };
+            let Some(packet) = &self.courier_capture else {
+                return Ok(());
+            };
             let net::ReceivedPidfdTransferPacket::Rights(received) = packet else {
                 anyhow::bail!("backup_courier_capture_profile");
             };
-            ensure!(matches!(&received.rights, net::ReceivedPidfdRights::Two(_)),
-                "backup_courier_capture_profile");
+            ensure!(
+                matches!(&received.rights, net::ReceivedPidfdRights::Two(_)),
+                "backup_courier_capture_profile"
+            );
             let actual = root_data(received.packet.process.as_fd(), &mut self.original)?;
-            ensure!(self.connection_root_data.as_ref() == Some(&actual), "backup_courier_capture_actor_changed");
+            ensure!(
+                self.connection_root_data.as_ref() == Some(&actual),
+                "backup_courier_capture_actor_changed"
+            );
             Ok(())
         }));
         let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let Some(packet) = &self.courier_source_page else { return Ok(()); };
+            let Some(packet) = &self.courier_source_page else {
+                return Ok(());
+            };
             let net::ReceivedPidfdTransferPacket::Rights(received) = packet else {
                 anyhow::bail!("backup_courier_source_page_profile");
             };
-            ensure!(matches!(&received.rights, net::ReceivedPidfdRights::One(_)),
-                "backup_courier_source_page_profile");
+            ensure!(
+                matches!(&received.rights, net::ReceivedPidfdRights::One(_)),
+                "backup_courier_source_page_profile"
+            );
             let actual = root_data(received.packet.process.as_fd(), &mut self.original)?;
-            ensure!(self.connection_root_data.as_ref() == Some(&actual), "backup_courier_source_page_actor_changed");
+            ensure!(
+                self.connection_root_data.as_ref() == Some(&actual),
+                "backup_courier_source_page_actor_changed"
+            );
             Ok(())
         }));
         crate::security_epoch::bootstrap::settle_scheduled_backup_posts([capture, page])
@@ -815,7 +956,9 @@ impl UnadmittedScheduledBackupClient {
         self.progress = Progress::Refused;
         self.courier_receive.refuse();
         self.courier_narrow.refuse();
-        if let Some(child) = &mut self.courier_child { child.refuse(); }
+        if let Some(child) = &mut self.courier_child {
+            child.refuse();
+        }
         self.original.refuse();
     }
 }
@@ -840,12 +983,19 @@ fn receive_ready_packet_once_data(
     ensure!(packet.is_none(), "backup_courier_ready_packet_occupied");
     wait(socket, PollFlags::IN, original)?;
     original.remaining()?;
-    receive.receive_once(socket, &mut [IoSliceMut::new(wire)], net::PidfdReceiveProfile::NoRights)?;
+    receive.receive_once(
+        socket,
+        &mut [IoSliceMut::new(wire)],
+        net::PidfdReceiveProfile::NoRights,
+    )?;
     *packet = receive.take_validated_data();
     let Some(net::ReceivedPidfdTransferPacket::NoRights(actual)) = packet else {
         anyhow::bail!("backup_courier_ready_profile");
     };
-    ensure!(actual.bytes > 0 && actual.bytes <= wire.len(), "backup_courier_ready_bound");
+    ensure!(
+        actual.bytes > 0 && actual.bytes <= wire.len(),
+        "backup_courier_ready_bound"
+    );
     original.remaining().map(|_| ())
 }
 
@@ -885,8 +1035,12 @@ mod courier_ready_mechanical_tests {
     use super::*;
 
     fn pair_data() -> Result<(File, File)> {
-        let (left, right) = net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
+        let (left, right) = net::socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )?;
         configure(&left)?;
         configure(&right)?;
         Ok((File::from(left), File::from(right)))
@@ -897,26 +1051,59 @@ mod courier_ready_mechanical_tests {
     -> Result<()> {
         let (send, receive_socket) = pair_data()?;
         let payload = b"mechanical Ready comparison DATA";
-        assert_eq!(net::send(&send, payload, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?, payload.len());
+        assert_eq!(
+            net::send(&send, payload, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?,
+            payload.len()
+        );
         let mut original = NativeAcquisition::begin(5)?;
         let mut attempt = net::PidfdReceiveAttempt::new();
         let mut packet = None;
         let mut wire = [0; backup_handoff::MAX_COURIER_READY_BYTES];
-        receive_ready_packet_once_data(&receive_socket, &mut attempt, &mut packet, &mut wire, &mut original)?;
-        let Some(net::ReceivedPidfdTransferPacket::NoRights(actual)) = &packet else { panic!("strict NoRights packet"); };
+        receive_ready_packet_once_data(
+            &receive_socket,
+            &mut attempt,
+            &mut packet,
+            &mut wire,
+            &mut original,
+        )?;
+        let Some(net::ReceivedPidfdTransferPacket::NoRights(actual)) = &packet else {
+            panic!("strict NoRights packet");
+        };
         assert_eq!(&wire[..actual.bytes], payload);
         let actual_root = root_data(actual.process.as_fd(), &mut original)?;
-        let self_root = rustix::process::pidfd_open(rustix::process::getpid(), rustix::process::PidfdFlags::empty())?;
+        let self_root = rustix::process::pidfd_open(
+            rustix::process::getpid(),
+            rustix::process::PidfdFlags::empty(),
+        )?;
         assert!(actual_root == root_data(self_root.as_fd(), &mut original)?);
-        assert!(backup_handoff::decode_courier_ready_data(&wire[..actual.bytes]).is_err(),
-            "a genuine kernel receipt is not a signed Ready transcript");
+        assert!(
+            backup_handoff::decode_courier_ready_data(&wire[..actual.bytes]).is_err(),
+            "a genuine kernel receipt is not a signed Ready transcript"
+        );
         let next = b"next mechanical packet";
         net::send(&send, next, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?;
-        assert!(receive_ready_packet_once_data(&receive_socket, &mut attempt, &mut packet, &mut wire, &mut original).is_err());
+        assert!(
+            receive_ready_packet_once_data(
+                &receive_socket,
+                &mut attempt,
+                &mut packet,
+                &mut wire,
+                &mut original
+            )
+            .is_err()
+        );
         let mut next_attempt = net::PidfdReceiveAttempt::new();
         let mut next_packet = None;
-        receive_ready_packet_once_data(&receive_socket, &mut next_attempt, &mut next_packet, &mut wire, &mut original)?;
-        let Some(net::ReceivedPidfdTransferPacket::NoRights(actual)) = next_packet else { panic!("second strict packet"); };
+        receive_ready_packet_once_data(
+            &receive_socket,
+            &mut next_attempt,
+            &mut next_packet,
+            &mut wire,
+            &mut original,
+        )?;
+        let Some(net::ReceivedPidfdTransferPacket::NoRights(actual)) = next_packet else {
+            panic!("second strict packet");
+        };
         assert_eq!(&wire[..actual.bytes], next);
         Ok(())
     }
@@ -932,41 +1119,77 @@ mod courier_ready_mechanical_tests {
         let mut storage = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut ancillary = SendAncillaryBuffer::new(&mut storage);
         assert!(ancillary.push(SendAncillaryMessage::ScmRights(&fds)));
-        net::sendmsg(&send, &[IoSlice::new(b"unexpected right")], &mut ancillary,
-            SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?;
+        net::sendmsg(
+            &send,
+            &[IoSlice::new(b"unexpected right")],
+            &mut ancillary,
+            SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+        )?;
         let mut original = NativeAcquisition::begin(5)?;
         let mut attempt = net::PidfdReceiveAttempt::new();
         let mut packet = None;
         let mut wire = [0; backup_handoff::MAX_COURIER_READY_BYTES];
-        assert!(receive_ready_packet_once_data(&receive_socket, &mut attempt, &mut packet, &mut wire, &mut original).is_err());
+        assert!(
+            receive_ready_packet_once_data(
+                &receive_socket,
+                &mut attempt,
+                &mut packet,
+                &mut wire,
+                &mut original
+            )
+            .is_err()
+        );
         assert!(packet.is_none());
         // The whole refused attempt is still held. It cannot become fresh even
         // when a later packet has the right ancillary shape.
         net::send(&send, b"later", SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?;
-        assert!(receive_ready_packet_once_data(&receive_socket, &mut attempt, &mut packet, &mut wire, &mut original).is_err());
+        assert!(
+            receive_ready_packet_once_data(
+                &receive_socket,
+                &mut attempt,
+                &mut packet,
+                &mut wire,
+                &mut original
+            )
+            .is_err()
+        );
         assert!(packet.is_none());
         Ok(())
     }
 
     #[test]
-    fn real_ready_receive_preserves_exact_cap_and_refuses_oversize_without_clipping()
-    -> Result<()> {
+    fn real_ready_receive_preserves_exact_cap_and_refuses_oversize_without_clipping() -> Result<()>
+    {
         for extra in [0, 1] {
             let (send, receive_socket) = pair_data()?;
             let payload = vec![b'x'; backup_handoff::MAX_COURIER_READY_BYTES + extra];
-            assert_eq!(net::send(&send, &payload, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?, payload.len());
+            assert_eq!(
+                net::send(&send, &payload, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)?,
+                payload.len()
+            );
             let mut original = NativeAcquisition::begin(5)?;
             let mut attempt = net::PidfdReceiveAttempt::new();
             let mut packet = None;
             let mut wire = [0; backup_handoff::MAX_COURIER_READY_BYTES];
-            let result = receive_ready_packet_once_data(&receive_socket, &mut attempt, &mut packet, &mut wire, &mut original);
+            let result = receive_ready_packet_once_data(
+                &receive_socket,
+                &mut attempt,
+                &mut packet,
+                &mut wire,
+                &mut original,
+            );
             assert_eq!(result.is_ok(), extra == 0);
             if extra == 0 {
-                let Some(net::ReceivedPidfdTransferPacket::NoRights(actual)) = packet else { panic!("exact packet"); };
+                let Some(net::ReceivedPidfdTransferPacket::NoRights(actual)) = packet else {
+                    panic!("exact packet");
+                };
                 assert_eq!(actual.bytes, wire.len());
                 assert_eq!(wire.as_slice(), payload.as_slice());
             } else {
-                assert!(packet.is_none(), "truncation cannot supply an accepted prefix");
+                assert!(
+                    packet.is_none(),
+                    "truncation cannot supply an accepted prefix"
+                );
             }
         }
         Ok(())

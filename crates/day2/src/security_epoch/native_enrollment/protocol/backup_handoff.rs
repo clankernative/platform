@@ -1755,7 +1755,10 @@ impl CourierActorData {
 
     /// Subject projection only. Numeric PIDs are deliberately NOT compared
     /// across host/private views; live PIDFS/process joins remain native duties.
-    pub(in crate::security_epoch::native_enrollment) fn matches_process_data(&self, process: &super::ProcessData) -> bool {
+    pub(in crate::security_epoch::native_enrollment) fn matches_process_data(
+        &self,
+        process: &super::ProcessData,
+    ) -> bool {
         self.code == process.code
             && self.start_ticks == process.start_ticks
             && self.boot == process.boot
