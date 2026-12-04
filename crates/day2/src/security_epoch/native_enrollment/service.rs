@@ -1633,12 +1633,13 @@ impl IssuerState {
                 && courier.copy_runtime.is_none(),
             "backup_copy_creator_spent_or_occupied"
         );
-        // All allocating copies precede the first take. A failed/uncertain
-        // later native check cannot recreate this context in the entry.
+        // Spend the selected entry before allocation or any move. An unwind
+        // retains the old anchors here, but can never rearm this context.
+        entry.backup_spent = true;
+        // All allocating copies still precede the first inert whole take.
         let key = entry.public_key.clone();
         let controller = entry.process.clone();
         let runtime = entry.runtime.clone();
-        entry.backup_spent = true;
         courier.copy_key = Some(key);
         courier.copy_controller = Some(controller);
         courier.copy_runtime = Some(runtime);
