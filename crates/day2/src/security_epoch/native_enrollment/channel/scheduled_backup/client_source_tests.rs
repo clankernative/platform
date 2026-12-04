@@ -38,6 +38,7 @@ fn mutation_fragment(source: &str) -> String {
 
 fn closed_courier_receiver_contract(source: &str) -> bool {
     for (name, error) in [
+        ("require_submit_send_closed", "backup_client_submit_send_unavailable"),
         (
             "require_frozen_courier_submit_closed",
             "backup_courier_frozen_submit_unavailable",
@@ -70,7 +71,7 @@ fn closed_courier_receiver_contract(source: &str) -> bool {
     let Some(handoff) = method(source, "handoff_capture_closed") else {
         return false;
     };
-    let expected_requested = "{require_frozen_courier_submit_closed()?;self.require_courier_context()?;self.receive_courier_ready_once()?;self.handoff_capture_closed()}";
+    let expected_requested = "{self.prepare_submit_data()?;require_submit_send_closed()?;require_frozen_courier_submit_closed()?;self.require_courier_context()?;self.receive_courier_ready_once()?;self.handoff_capture_closed()}";
     if caught_producer(&root, "requested", expected_requested).is_none() {
         return false;
     }
@@ -80,6 +81,7 @@ fn closed_courier_receiver_contract(source: &str) -> bool {
         ("controller_connection", "self.check_connection_root()"),
         ("capture_packets", "self.post_courier_capture_packets()"),
         ("own_root", "self.check_self_root()"),
+        ("job_inputs", "self.post_job_inputs()"),
         ("courier_socket", "self.post_courier_socket()"),
         ("courier_message", "self.post_courier_message()"),
         ("courier_connector", "self.post_courier_connector()"),
@@ -95,7 +97,7 @@ fn closed_courier_receiver_contract(source: &str) -> bool {
     let root_body = root_tokens(root.block.to_token_stream());
     let parse = |text: &str| root_tokens(text.parse().unwrap());
     let expected_results = parse(
-        "let results=[requested,controller_socket,controller_message,controller_connection,capture_packets,own_root,native_self,courier_socket,courier_message,courier_connector,courier_job,originals];",
+        "let results=[requested,controller_socket,controller_message,controller_connection,capture_packets,own_root,native_self,job_inputs,courier_socket,courier_message,courier_connector,courier_job,originals];",
     );
     if !root_body.contains(&expected_results)
         || !root_body.contains(&parse("let native_self=self.post_reviewed_self();"))
@@ -201,6 +203,175 @@ fn courier_packet_receive_contract(source: &str) -> bool {
         && root_tokens(actual.sig.to_token_stream()) == root_tokens(expected.sig.to_token_stream())
         && root_tokens(actual.block.to_token_stream())
             == root_tokens(expected.block.to_token_stream())
+}
+
+fn submit_preparation_contract(source: &str) -> bool {
+    let Some(once) = method(source, "prepare_submit_once") else { return false; };
+    let Some(outer) = method(source, "prepare_submit_data") else { return false; };
+    let Some(posts) = method(source, "post_job_inputs") else { return false; };
+    let signature: syn::ImplItemFn = syn::parse_quote! { fn prepare_submit_once(&mut self) -> Result<()> { Ok(()) } };
+    if root_tokens(once.sig.to_token_stream()) != root_tokens(signature.sig.to_token_stream()) { return false; }
+    let spent: syn::Stmt = syn::parse_quote! {
+        ensure!(!std::mem::replace(&mut self.submit_attempted, true)
+            && !self.submit_checked && self.submit_wire.is_none() && self.courier_intent.is_none(),
+            "backup_client_submit_preparation_spent");
+    };
+    if once.block.stmts.first().map(|s| root_tokens(s.to_token_stream())) != Some(root_tokens(spent.to_token_stream())) { return false; }
+    let body = root_tokens(once.block.to_token_stream());
+    let pieces = [
+        "self.check_window()?;",
+        "ensure!(self.progress==Progress::OfferReceived,\"backup_client_submit_before_offer\");",
+        "self.check_offer_packet()?;", "self.check_connection_root()?;", "self.check_self_root()?;",
+        "offer.verify_key_lineage_data(policy,self.requester_nonce.as_ref().context(\"backup_client_requester_nonce_missing\")?)?;",
+        "self.capture_job_inputs()?;",
+        "self.courier_intent=Some(requester::complete_offer_intent_data(selected,&policy.store,std::str::from_utf8(&self.job_input_bytes[0]).map_err(|_|anyhow::anyhow!(\"backup_job_input_encoding\"))?,std::str::from_utf8(&self.job_input_bytes[1]).map_err(|_|anyhow::anyhow!(\"backup_job_input_encoding\"))?,std::str::from_utf8(&self.job_input_bytes[2]).map_err(|_|anyhow::anyhow!(\"backup_job_input_encoding\"))?,&offer.data.offer,)?);",
+        "self.submit_wire=Some(requester::encode_submit_data(self.courier_intent.as_ref().expect(\"same retained Intent\"))?);",
+        "self.require_frozen_submit_data()",
+    ];
+    let mut tail = body.as_str();
+    for piece in pieces {
+        let piece = root_tokens(piece.parse().unwrap());
+        let Some((_, rest)) = tail.split_once(&piece) else { return false; };
+        tail = rest;
+    }
+    for (name, call) in [("requested", "self.prepare_submit_once()"), ("socket", "self.check_socket()"),
+        ("message", "self.check_offer_packet()"), ("connection", "self.check_connection_root()"),
+        ("self_root", "self.check_self_root()"), ("inputs", "self.post_job_inputs()"),
+        ("original", "self.original.remaining().map(|_|())")] {
+        if caught_producer(&outer,name,call).is_none() { return false; }
+    }
+    let outer_body=root_tokens(outer.block.to_token_stream());
+    let array=root_tokens("let results=[requested,socket,message,connection,self_root,inputs,native_self,original];".parse().unwrap());
+    let settle=root_tokens("crate::security_epoch::bootstrap::settle_scheduled_backup_posts(results).unwrap_or_else(|panic|std::panic::resume_unwind(panic))?;".parse().unwrap());
+    let checked=root_tokens("self.submit_checked=true;".parse().unwrap());
+    let Some(array_at)=outer_body.find(&array) else {return false;};
+    let Some(settle_at)=outer_body.find(&settle) else {return false;};
+    let Some(checked_at)=outer_body.find(&checked) else {return false;};
+    if !(array_at<settle_at && settle_at<checked_at)
+        || !outer_body.contains(&root_tokens("let native_self=self.post_reviewed_self();".parse().unwrap()))
+        || !outer_body.contains(&root_tokens("self.refuse();".parse().unwrap())) {return false;}
+    for (name,call) in [("name","self.post_job_input(0)"),("job","self.post_job_input(1)"),("pod","self.post_job_input(2)")] {
+        if caught_producer(&posts,name,call).is_none() {return false;}
+    }
+    root_tokens(posts.block.to_token_stream()).contains(&root_tokens(
+        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([name,job,pod])".parse().unwrap()))
+}
+
+#[test]
+fn actual_submit_freeze_spends_before_inputs_and_retains_exact_wire_until_all_posts() {
+    assert!(submit_preparation_contract(SOURCE));
+    for (method_name,from,to) in [
+        ("prepare_submit_once","self.capture_job_inputs()?;",""),
+        ("prepare_submit_once","self.check_offer_packet()?;",""),
+        ("prepare_submit_once","self.check_connection_root()?;",""),
+        ("prepare_submit_once","self.check_self_root()?;",""),
+        ("prepare_submit_once","&policy.store","&foreign_store"),
+        ("prepare_submit_once","&self.job_input_bytes[0]","&foreign_name"),
+        ("prepare_submit_once","&offer.data.offer","&foreign_offer"),
+        ("prepare_submit_once","requester::encode_submit_data","unrelated_encoder"),
+        ("prepare_submit_data","self.post_job_inputs()","Ok(())"),
+        ("prepare_submit_data","self.check_offer_packet()","Ok(())"),
+        ("post_job_inputs","self.post_job_input(1)","self.post_job_input(0)"),
+    ] {
+        let actual=method(SOURCE,method_name).unwrap().block.to_token_stream().to_string();
+        let from=mutation_fragment(from); let to=mutation_fragment(to);
+        assert_eq!(actual.matches(&from).count(),1,"{method_name}: {from}");
+        assert!(!submit_preparation_contract(&replace_body(SOURCE,method_name,&actual.replacen(&from,&to,1))),"{method_name}: {from}");
+    }
+    let mut once=method(SOURCE,"prepare_submit_once").unwrap();
+    let spent=once.block.stmts.remove(0);
+    once.block.stmts.push(spent);
+    assert!(!submit_preparation_contract(&replace_body(SOURCE,"prepare_submit_once",&once.block.to_token_stream().to_string())));
+    let mut outer=method(SOURCE,"prepare_submit_data").unwrap();
+    let checked=outer.block.stmts.remove(outer.block.stmts.len()-2);
+    outer.block.stmts.insert(0,checked);
+    assert!(!submit_preparation_contract(&replace_body(SOURCE,"prepare_submit_data",&outer.block.to_token_stream().to_string())));
+}
+
+fn projected_input_contract(source: &str) -> bool {
+    let Some(capture) = method(source, "capture_job_inputs") else { return false; };
+    let Some(stamp) = courier_free_function(source, "job_input_stamp_data") else { return false; };
+    let capture_body = root_tokens(capture.block.to_token_stream());
+    let pieces = [
+        "ensure!(self.job_inputs.iter().all(Option::is_none)&&self.job_input_stamps.iter().all(Option::is_none)&&self.job_input_bytes.iter().all(Vec::is_empty),\"backup_job_input_occupied\");",
+        "self.original.remaining()?;",
+        "self.job_inputs[index]=Some(File::from(rustix::fs::openat2(rustix::fs::CWD,*path,OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::CLOEXEC|OFlags::NONBLOCK,rustix::fs::Mode::empty(),rustix::fs::ResolveFlags::NO_SYMLINKS|rustix::fs::ResolveFlags::NO_MAGICLINKS,)?));",
+        "let file=self.job_inputs[index].as_ref().expect(\"installed actual projected file\");",
+        "self.job_input_stamps[index]=Some(job_input_stamp_data(file,&mut self.original)?);",
+        "file.take(MAX_JOB_INPUT_BYTES+1).read_to_end(&mut self.job_input_bytes[index])?;",
+        "ensure!(self.job_input_bytes[index].len() as u64==self.job_input_stamps[index].as_ref().expect(\"same stamp\").length,\"backup_job_input_length_changed\");",
+        "self.post_job_input(index)?;",
+    ];
+    let mut tail=capture_body.as_str();
+    for piece in pieces {
+        let piece=root_tokens(piece.parse().unwrap());
+        let Some((_,rest))=tail.split_once(&piece) else {return false;}; tail=rest;
+    }
+    let expected: syn::Block = syn::parse_quote!({
+        original.remaining()?;
+        let meta=file.metadata()?;
+        ensure!(meta.is_file() && meta.uid()==0 && meta.gid()==0 && meta.mode() & 0o7777 == 0o444
+            && meta.len()>0 && meta.len()<=MAX_JOB_INPUT_BYTES,"backup_job_input_profile");
+        ensure!(rustix::fs::fstatvfs(file)?.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY),"backup_job_input_writable_mount");
+        let mounted=rustix::fs::statx(file,"",rustix::fs::AtFlags::EMPTY_PATH,rustix::fs::StatxFlags::INO|rustix::fs::StatxFlags::MNT_ID)?;
+        let mask=rustix::fs::StatxFlags::INO|rustix::fs::StatxFlags::MNT_ID;
+        ensure!(mounted.stx_mask & mask.bits()==mask.bits() && mounted.stx_ino==meta.ino()
+            && mounted.stx_ino!=0 && mounted.stx_mnt_id!=0,"backup_job_input_mount");
+        original.remaining()?;
+        Ok(JobInputStamp {device:meta.dev(),inode:meta.ino(),mount:mounted.stx_mnt_id,length:meta.len(),
+            modified:(meta.mtime(),meta.mtime_nsec()),changed:(meta.ctime(),meta.ctime_nsec())})
+    });
+    let Some(post)=method(source,"post_job_input") else{return false;};
+    let expected_post: syn::Block = syn::parse_quote!({
+        if let Some(file)=&self.job_inputs[index] {
+            let actual=job_input_stamp_data(file,&mut self.original)?;
+            ensure!(self.job_input_stamps[index].as_ref()==Some(&actual),"backup_job_input_changed");
+            let named=rustix::fs::statx(rustix::fs::CWD,JOB_INPUT_PATHS[index],rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+                rustix::fs::StatxFlags::INO|rustix::fs::StatxFlags::MNT_ID)?;
+            ensure!(named.stx_mask & (rustix::fs::StatxFlags::INO|rustix::fs::StatxFlags::MNT_ID).bits()
+                ==(rustix::fs::StatxFlags::INO|rustix::fs::StatxFlags::MNT_ID).bits()
+                && named.stx_ino==actual.inode && named.stx_mnt_id==actual.mount,"backup_job_input_name_changed");
+        } else {
+            ensure!(self.job_input_stamps[index].is_none()&&self.job_input_bytes[index].is_empty(),"backup_job_input_missing");
+        }
+        self.original.remaining().map(|_|())
+    });
+    root_tokens(stamp.block.to_token_stream())==root_tokens(expected.to_token_stream())
+        && root_tokens(post.block.to_token_stream())==root_tokens(expected_post.to_token_stream())
+}
+
+#[test]
+fn actual_projected_inputs_are_fixed_readonly_bounded_and_owned_before_metadata_or_reads() {
+    assert!(projected_input_contract(SOURCE));
+    for (name,from,to) in [
+        ("capture_job_inputs","OFlags::RDONLY","OFlags::RDWR"),
+        ("capture_job_inputs","rustix::fs::ResolveFlags::NO_SYMLINKS|rustix::fs::ResolveFlags::NO_MAGICLINKS","rustix::fs::ResolveFlags::empty()"),
+        ("capture_job_inputs","file.take(MAX_JOB_INPUT_BYTES+1)","file.take(8192)"),
+        ("capture_job_inputs","&mut self.job_input_bytes[index]","&mut foreign_bytes"),
+        ("capture_job_inputs","self.post_job_input(index)?;",""),
+        ("post_job_input","&self.job_inputs[index]","&foreign_file"),
+        ("post_job_input","JOB_INPUT_PATHS[index]","foreign_path"),
+        ("post_job_input","Some(&actual)","Some(&foreign_stamp)"),
+    ] {
+        let body=method(SOURCE,name).unwrap().block.to_token_stream().to_string();
+        let from=mutation_fragment(from); let to=mutation_fragment(to);
+        assert_eq!(body.matches(&from).count(),1,"{name}: {from}");
+        assert!(!projected_input_contract(&replace_body(SOURCE,name,&body.replacen(&from,&to,1))),"{name}: {from}");
+    }
+    let actual=courier_free_function(SOURCE,"job_input_stamp_data").unwrap();
+    for (from,to) in [("meta.uid()==0","true"),("meta.gid()==0","true"),
+        ("meta.mode()&0o7777==0o444","true"),("meta.len()<=MAX_JOB_INPUT_BYTES","true"),
+        ("rustix::fs::StatVfsMountFlags::RDONLY","rustix::fs::StatVfsMountFlags::empty()"),
+        ("mounted.stx_ino==meta.ino()","true"),("original.remaining()?;","")] {
+        let body=actual.block.to_token_stream().to_string();
+        let from=mutation_fragment(from); let to=mutation_fragment(to);
+        assert!(body.contains(&from),"{from}");
+        let mut file=syn::parse_file(SOURCE).unwrap();
+        for item in &mut file.items { if let syn::Item::Fn(item)=item && item.sig.ident=="job_input_stamp_data" {
+            item.block=syn::parse_str(&body.replacen(&from,&to,1)).unwrap();
+        }}
+        assert!(!projected_input_contract(&file.to_token_stream().to_string()),"{from}");
+    }
 }
 
 #[test]
@@ -802,6 +973,7 @@ fn retained_factory(source: &str) -> bool {
                 "NativeAcquisition :: begin",
                 "net :: PidfdReceiveAttempt :: new",
                 "PendingNativeNarrow :: empty",
+                "Vec :: new",
                 "std :: process :: id",
                 "std :: thread :: current",
                 "std :: panic :: catch_unwind",
@@ -831,6 +1003,11 @@ fn retained_factory(source: &str) -> bool {
             .methods
             .iter()
             .any(|m| ["take", "replace", "clear"].contains(&m.as_str()))
+        && e.functions
+            .iter()
+            .filter(|f| *f == "Vec :: new")
+            .count()
+            == 3
         && e.functions
             .iter()
             .filter(|f| *f == "NativeAcquisition :: begin")
@@ -1688,6 +1865,12 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
             offer_packet: Option<net::ReceivedPidfdPacket>,
             offer_root_data: Option<PidfsComparisonData>,
             offer: Option<backup_handoff::SignedControllerOfferData>,
+            submit_attempted: bool,
+            submit_checked: bool,
+            submit_wire: Option<Vec<u8>>,
+            job_inputs: [Option<File>; 3],
+            job_input_stamps: [Option<JobInputStamp>; 3],
+            job_input_bytes: [Vec<u8>; 3],
             courier_intent: Option<Vec<u8>>,
             courier_request_wire: Option<Vec<u8>>,
             courier_socket: Option<File>,
@@ -1739,6 +1922,12 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
             "connect_hello",
             "receive_offer_data",
             "receive_ready_and_handoff_closed",
+            "prepare_submit_data",
+            "prepare_submit_once",
+            "require_frozen_submit_data",
+            "capture_job_inputs",
+            "post_job_input",
+            "post_job_inputs",
             "require_courier_context",
             "receive_courier_ready_once",
             "narrow_ready_original",

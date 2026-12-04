@@ -135,13 +135,22 @@ run "native_backup_is_suspended_without_source_storage_or_role_mounts" {
   }
   assert {
     condition = (
-      toset([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume.name]) == toset(["instance", "scheduled-backup-peer", "tmp", "backup"]) &&
+      toset([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume.name]) == toset(["instance", "native-policy", "backup-job-inputs", "scheduled-backup-peer", "tmp", "backup"]) &&
       one([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume if volume.name == "scheduled-backup-peer"]).host_path[0].path == "/run/day2-native-enrollment/scheduled-backup" &&
       one([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume if volume.name == "scheduled-backup-peer"]).host_path[0].type == "Directory" &&
-      toset([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount.mount_path]) == toset(["/srv/day2/instance.json", "/run/day2-native-enrollment/scheduled-backup", "/tmp", "/backup"]) &&
+      toset([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount.mount_path]) == toset(["/srv/day2/instance.json", "/etc/day2/native-enrollment.json", "/etc/day2/backup-job/job-name", "/etc/day2/backup-job/job-uid", "/etc/day2/backup-job/pod-uid", "/run/day2-native-enrollment/scheduled-backup", "/tmp", "/backup"]) &&
+      one([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume if volume.name == "native-policy"]).config_map[0].name == kubernetes_config_map_v1.native_policy[0].metadata[0].name &&
+      one([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount if mount.name == "native-policy"]).read_only &&
+      alltrue([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount.read_only if mount.name == "backup-job-inputs"]) &&
+      length([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount if mount.name == "backup-job-inputs"]) == 3 &&
+      { for item in one([for volume in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : volume if volume.name == "backup-job-inputs"]).downward_api[0].items : item.path => item.field_ref[0].field_path } == {
+        "job-name" = "metadata.labels['batch.kubernetes.io/job-name']"
+        "job-uid"  = "metadata.labels['batch.kubernetes.io/controller-uid']"
+        "pod-uid"  = "metadata.uid"
+      } &&
       one([for mount in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].container[0].volume_mount : mount if mount.name == "scheduled-backup-peer"]).read_only
     )
-    error_message = "The native Job gets exactly public instance config, scratch and the existing read-only dedicated child; never a database PVC, storage child, enrollment parent, device or auto-created directory."
+    error_message = "The native Job gets only the same read-only public policy, three downward metadata files, public instance config, scratch and dedicated socket child; no state, token, storage/enrollment parent, device or directory creation."
   }
   assert {
     condition = (

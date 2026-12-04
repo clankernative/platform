@@ -1118,6 +1118,12 @@ resource "kubernetes_cron_job_v1" "backup" {
       condition     = !local.native_enabled || var.backup_operation_lock
       error_message = "Native scheduled backup cannot opt out of shared backup/release exclusion, even while suspended."
     }
+    precondition {
+      condition = !local.native_enabled || try(local.native_enrollment.scheduled_backup, null) == null || try(
+        local.native_enrollment.scheduled_backup.request.bucket == var.backup_bucket, false
+      )
+      error_message = "The protected native request must select this app's existing private backup bucket."
+    }
   }
   metadata {
     name      = local.backup_name
@@ -1264,6 +1270,26 @@ resource "kubernetes_cron_job_v1" "backup" {
                 }
               }
 
+              dynamic "volume_mount" {
+                for_each = local.native_enabled ? [true] : []
+                content {
+                  name       = "native-policy"
+                  mount_path = "/etc/day2/native-enrollment.json"
+                  sub_path   = "native-enrollment.json"
+                  read_only  = true
+                }
+              }
+
+              dynamic "volume_mount" {
+                for_each = local.native_enabled ? toset(["job-name", "job-uid", "pod-uid"]) : toset([])
+                content {
+                  name       = "backup-job-inputs"
+                  mount_path = "/etc/day2/backup-job/${volume_mount.value}"
+                  sub_path   = volume_mount.value
+                  read_only  = true
+                }
+              }
+
               volume_mount {
                 name       = "tmp"
                 mount_path = "/tmp"
@@ -1306,6 +1332,43 @@ resource "kubernetes_cron_job_v1" "backup" {
                 host_path {
                   path = "/run/day2-native-enrollment/scheduled-backup"
                   type = "Directory"
+                }
+              }
+            }
+
+            dynamic "volume" {
+              for_each = local.native_enabled ? [true] : []
+              content {
+                name = "native-policy"
+                config_map {
+                  name         = kubernetes_config_map_v1.native_policy[0].metadata[0].name
+                  default_mode = "0444"
+                  items {
+                    key  = "native-enrollment.json"
+                    path = "native-enrollment.json"
+                  }
+                }
+              }
+            }
+
+            dynamic "volume" {
+              for_each = local.native_enabled ? [true] : []
+              content {
+                name = "backup-job-inputs"
+                downward_api {
+                  default_mode = "0444"
+                  items {
+                    path = "job-name"
+                    field_ref { field_path = "metadata.labels['batch.kubernetes.io/job-name']" }
+                  }
+                  items {
+                    path = "job-uid"
+                    field_ref { field_path = "metadata.labels['batch.kubernetes.io/controller-uid']" }
+                  }
+                  items {
+                    path = "pod-uid"
+                    field_ref { field_path = "metadata.uid" }
+                  }
                 }
               }
             }

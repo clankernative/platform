@@ -2329,6 +2329,16 @@ fn finish_checked<T>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn canonical_looking_manual_job_data_cannot_supply_protected_scheduled_create() {
+        // Includes a manual --from=cronjob Job whose caller deliberately chose
+        // the canonical minute suffix. Standard labels/name confer no origin.
+        let parsed = crate::security_epoch::scheduled_backup::requester::slot_from_job_name_data(
+            "calendar-backup", "calendar-backup-29922780",
+        ).unwrap();
+        assert_eq!(String::from(parsed), "2026-11-22T17:00:00Z");
+        assert!(super::ProtectedScheduledCreate::acquire().is_err());
+    }
     use super::finish_checked;
     use std::sync::Arc;
 
