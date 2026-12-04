@@ -988,12 +988,13 @@ fails, `git restore -- ui/ui.lock.json` restores the previously committed source
 lock; select its matching Platform release before rebuilding. This procedure
 changes source inputs, not application data or the active installation.
 
-## Three Asset Owners
+## Asset Owners
 
 | Owner | Inputs | Runtime URLs |
 | --- | --- | --- |
 | Platform | Embedded Datastar and security-page/audit assets | `/assets/platform/...` |
 | App | Its own `assets/` directory, bundled in its immutable artifact | `/assets/app/<scope>/<artifact>/<key>/<digest>.png` |
+| App and installation operator | The app's `private-images.json` and a separately provisioned PNG pack | `/assets/private/<digest>.png` |
 | App | Its `ui/` browser modules and styles | `/assets/ui/<scope>/<artifact>/<relative-path>` |
 | Company instance | Independently built branding bundle | `/assets/instance/<scope>/<brand>/<key>/<digest>.png` |
 
@@ -1003,6 +1004,23 @@ assets require an authorized session; company branding is public to its local
 origin so the sign-in page can use it. CORP, no-sniff and same-origin CSP apply.
 Wrong scopes, unregistered assets and changed bytes fail closed. The same app
 artifact can run unchanged under entirely different companies and brands.
+
+For a library of reviewed, non-executable PNG images, an app can commit
+`private-images.json` containing format `1`, a `page_operation`, and an
+`images` array of `{"digest":"sha256:…","bytes":…}` entries strictly
+sorted by digest. The operation must serve a declared app page. A request
+requires a current session authorized for that operation. All images in
+the pack share this permission.
+
+Before serving an artifact that pins the manifest, place the exact manifest
+and its PNGs beside the instance file in
+`private-images/<app-id>/<manifest-digest>/`. Directory and file names use
+bare lowercase hex digests, with `.png` appended for images. The installation
+operator supplies the pack on a read-only mount. Startup verifies the manifest
+and every declared PNG. A pack is bounded to 2,048 images, 4 MiB per image
+and 256 MiB total, with bounded PNG dimensions. Requests recheck image bytes
+against the digest before serving or returning a 304. The responses use
+`private, no-cache` so cached images require revalidation.
 
 Asset GET and HEAD responses carry a strong content-derived `ETag`. Public
 branding images and theme CSS use their bundle/content-addressed URLs with

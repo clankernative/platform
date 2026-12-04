@@ -442,6 +442,13 @@ fn publish(root: &Path, prepared: &mut Prepared, bound: &Bound) -> Result<PathBu
     let raw_manifest = worker.exchange(b"manifest")?;
     fs::write(stage.join("manifest.json"), &raw_manifest)?;
     let manifest: Manifest = serde_json::from_slice(&raw_manifest)?;
+    if hashes.contains_key(day2::private_images::SOURCE_KEY) {
+        let image_manifest = stage.join("sources").join(day2::private_images::SOURCE_KEY);
+        day2::private_images::validate_manifest(
+            &day2_assets::read_regular(&image_manifest, day2::private_images::MANIFEST_BYTES)?,
+            &manifest.pages,
+        )?;
+    }
     ensure!(
         manifest.namespace == prepared.namespace,
         "App.definition namespace differs from its static literal"

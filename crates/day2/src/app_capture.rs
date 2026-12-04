@@ -102,6 +102,10 @@ pub fn classify(prefix: &str, name: &str, kind: Kind) -> Result<Capture> {
     if prefix == ROOT && ["assets", "ui", "public-downloads", "prototype"].contains(&name) {
         ensure!(kind == Kind::Directory, "{name} must be a directory");
     }
+    if prefix == ROOT && name == crate::private_images::MANIFEST_FILE {
+        ensure!(kind == Kind::File, "{name} must be a regular file");
+        return Ok(Capture::File { resource: true });
+    }
     if prefix == "app/prototype" {
         ensure!(
             kind == Kind::File && ["App.roc", "index.html", "page.json"].contains(&name),
@@ -170,5 +174,10 @@ mod tests {
         assert!(classify(ROOT, "ui", file).is_err());
         assert!(classify(ROOT, "Linked.roc", Kind::Symlink).is_err());
         assert!(classify(ROOT, "Data.roc", file).is_err());
+        assert_eq!(
+            classify(ROOT, crate::private_images::MANIFEST_FILE, file).unwrap(),
+            Capture::File { resource: true }
+        );
+        assert!(classify(ROOT, crate::private_images::MANIFEST_FILE, Kind::Directory).is_err());
     }
 }
