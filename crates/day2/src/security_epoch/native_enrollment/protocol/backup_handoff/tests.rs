@@ -3174,9 +3174,8 @@ fn fixed_controller_descriptor_covers_all_ten_fields_and_prior_exact_introductio
     forged.signature = f
         .controller
         .sign(CONTROLLER_RESPONSE_PURPOSE, &forged.data)?;
-    let well_formed = decode_controller_response_data(&encode_controller_response_data(
-        intent, &pending, &forged,
-    )?)?;
+    let forged_wire = encode_controller_response_data(intent, &pending, &forged)?;
+    let well_formed = decode_controller_response_data(&forged_wire)?;
     verify(
         &f.controller.public(),
         CONTROLLER_RESPONSE_PURPOSE,
