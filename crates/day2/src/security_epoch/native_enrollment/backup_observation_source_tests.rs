@@ -32,6 +32,68 @@ fn copy_post_inputs(method: &syn::ImplItemFn, name: &str) -> Option<Vec<String>>
     })
 }
 
+fn copy_creator_move_contract(service: &str) -> bool {
+    let method = outer_selected_method(service, "IssuerState", "move_copy_creator_into");
+    let body = canonical(method.block.to_token_stream()).to_string();
+    let expected: Vec<syn::Stmt> = vec![
+        syn::parse_quote!(ensure!(
+            !entry.backup_spent && entry.backup_anchors.is_some() && entry.backup_intent.is_some()
+            && courier.copy_anchors.is_none() && courier.copy_intent.is_none()
+            && courier.copy_key.is_none() && courier.copy_controller.is_none() && courier.copy_runtime.is_none(),
+            "backup_copy_creator_spent_or_occupied"
+        );),
+        syn::parse_quote!(entry.backup_spent = true;),
+        syn::parse_quote!(let key = entry.public_key.clone();),
+        syn::parse_quote!(let controller = entry.process.clone();),
+        syn::parse_quote!(let runtime = entry.runtime.clone();),
+        syn::parse_quote!(courier.copy_key = Some(key);),
+        syn::parse_quote!(courier.copy_controller = Some(controller);),
+        syn::parse_quote!(courier.copy_runtime = Some(runtime);),
+        syn::parse_quote!(courier.copy_intent = entry.backup_intent.take();),
+        syn::parse_quote!(courier.copy_anchors = entry.backup_anchors.take();),
+        syn::parse_quote!(Ok(())),
+    ];
+    method.block.stmts.len() >= expected.len()
+        && method.block.stmts[method.block.stmts.len() - expected.len()..].iter()
+            .zip(expected).all(|(a,b)| canonical(a.to_token_stream()).to_string() == canonical(b.to_token_stream()).to_string())
+        && body.contains(&fragment("self.require_issuer(issuer)?; self.issuance.require_open()?;"))
+        && body.contains(&fragment("nix::sys::socket::getsockopt(endpoint, nix::sys::socket::sockopt::PeerCredentials)?"))
+        && body.contains(&fragment("let pid = u32::try_from(credentials.pid())?;"))
+        && body.contains(&fragment(".filter(|(process, _, role)| *process == pid && *role == NativeRole::EpochController)"))
+        && body.contains(&fragment("identities.next().is_none()"))
+        && body.contains(&fragment("self.enrolled.get_mut(&identity)"))
+        && !body.contains(&fragment("entry.backup_spent = false"))
+}
+
+#[test]
+fn actual_creator_move_spends_before_allocations_and_keeps_old_owners_until_inert_moves() {
+    let source = include_str!("service.rs");
+    assert!(copy_creator_move_contract(source));
+    for (from,to) in [
+        ("entry.backup_spent = true;", ""),
+        ("entry.backup_spent = true;", "entry.backup_spent = false;"),
+        ("!entry.backup_spent", "true"),
+        ("entry.backup_anchors.is_some()", "true"),
+        ("entry.backup_intent.is_some()", "true"),
+        ("courier.copy_anchors.is_none()", "true"),
+        ("courier.copy_intent.is_none()", "true"),
+        ("courier.copy_key.is_none()", "true"),
+        ("courier.copy_controller.is_none()", "true"),
+        ("courier.copy_runtime.is_none()", "true"),
+        ("entry.public_key.clone()", "unrelated.public_key.clone()"),
+        ("entry.backup_anchors.take()", "unrelated.backup_anchors.take()"),
+        ("u32::try_from(credentials.pid())?", "courier.copy_controller.as_ref().unwrap().process"),
+        ("identities.next().is_none()", "true"),
+    ] {
+        let changed = outer_mutate_method(source, "IssuerState", "move_copy_creator_into", from, to);
+        assert!(!copy_creator_move_contract(&changed), "{from}");
+    }
+    let changed = outer_mutate_method(source, "IssuerState", "move_copy_creator_into",
+        "entry.backup_spent = true; let key = entry.public_key.clone();",
+        "let key = entry.public_key.clone(); entry.backup_spent = true;");
+    assert!(!copy_creator_move_contract(&changed));
+}
+
 fn copy_boundary_calls(method: &syn::ImplItemFn) -> bool {
     let expected: [(&str, syn::Expr); 6] = [
         (
