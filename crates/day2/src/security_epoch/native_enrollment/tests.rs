@@ -6046,14 +6046,29 @@ fn scheduled_observation_signature_binds_actual_comparison_inputs_and_expiry() -
         signature: root.sign("issuer-birth", &data)?,
         data,
     };
-    let offer=requester::SubmitOfferData::new_data(
-        Digest::of(&("day2-scheduled-backup-controller-v1",&controller_key,&controller))?,
-        certificate.digest()?,Digest::of(&("day2-scheduled-backup-process-v1",&job))?,57,
-        (Digest::new(b"synthetic-hello"),Digest::new(b"synthetic-offer")),
+    let offer = requester::SubmitOfferData::new_data(
+        Digest::of(&(
+            "day2-scheduled-backup-controller-v1",
+            &controller_key,
+            &controller,
+        ))?,
+        certificate.digest()?,
+        Digest::of(&("day2-scheduled-backup-process-v1", &job))?,
+        57,
+        (
+            Digest::new(b"synthetic-hello"),
+            Digest::new(b"synthetic-offer"),
+        ),
         Digest::new(b"synthetic-controller-original"),
     )?;
-    let bytes=requester::complete_offer_intent_data(&selected,&policy.store,&workload.job_name,
-        &workload.job_uid,&workload.pod_uid,&offer)?;
+    let bytes = requester::complete_offer_intent_data(
+        &selected,
+        &policy.store,
+        &workload.job_name,
+        &workload.job_uid,
+        &workload.pod_uid,
+        &offer,
+    )?;
     let request = Digest::new(b"actual-request");
     let challenge = Digest::new(b"actual-challenge");
     let data = BackupObservationData {
