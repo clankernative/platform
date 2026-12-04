@@ -655,10 +655,6 @@ fn actual_frozen_submit_rechecks_entire_wire_intent_same_offer_nonce_and_cohort(
         ("self.offer.as_ref()", "foreign_offer.as_ref()"),
         ("self.requester_nonce.as_ref()", "foreign_nonce.as_ref()"),
         (
-            "offer.verify_key_lineage_data(policy,self.requester_nonce.as_ref().context(\"backup_client_requester_nonce_missing\")?)?;",
-            "",
-        ),
-        (
             "requester::require_submit_offer_data(intent,&offer.data.offer)?;",
             "",
         ),
@@ -679,6 +675,17 @@ fn actual_frozen_submit_rechecks_entire_wire_intent_same_offer_nonce_and_cohort(
             "{from}"
         );
     }
+    // Select the actual complete statement, preserving its parsed argument
+    // commas rather than depending on formatter layout in a text fragment.
+    let mut actual=method(SOURCE,"require_frozen_submit_data").unwrap();
+    let targets=actual.block.stmts.iter().enumerate().filter_map(|(index,statement)| {
+        let syn::Stmt::Expr(syn::Expr::Try(tried),Some(_))=statement else {return None;};
+        let syn::Expr::MethodCall(call)=&*tried.expr else {return None;};
+        (call.method=="verify_key_lineage_data").then_some(index)
+    }).collect::<Vec<_>>();
+    let [target]=targets.as_slice() else {panic!("one actual lineage verification statement");};
+    actual.block.stmts.remove(*target);
+    assert!(!frozen_submit_contract(&replace_body(SOURCE,"require_frozen_submit_data",&actual.block.to_token_stream().to_string())));
 }
 
 #[test]
