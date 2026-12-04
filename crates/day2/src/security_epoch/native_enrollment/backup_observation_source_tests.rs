@@ -11291,7 +11291,7 @@ fn actual_ready_signer_retains_exact_payload_and_signature_before_encoding_and_a
         ("post_ready_boundary", "self.post_greeting_actual(original)", "Ok(())"),
         ("post_ready_boundary", ".post_retained(original)", ".post_retained(other)"),
         ("post_ready_boundary", "self.post_unsigned_original(original)", "Ok(())"),
-        ("post_ready_boundary", "[policy,parent,identity,process,namespace,self_root,message,sender,clocks]", "[policy,parent,identity,process,namespace,self_root,message,sender]"),
+        ("post_ready_boundary", "[policy,parent,identity,process,namespace,self_root,message,sender,clocks,]", "[policy,parent,identity,process,namespace,self_root,message,sender,]"),
     ] {
         let changed = outer_mutate_method(service, "CourierAttempt", method, from, to);
         assert!(!courier_ready_signing_contract(&changed, root, codec), "ready signing mutation escaped {method}: {from}");
