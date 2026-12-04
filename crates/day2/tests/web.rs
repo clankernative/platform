@@ -3301,6 +3301,94 @@ fn asset_cache_policies_and_conditional_get_and_head() -> Result<()> {
 }
 
 #[test]
+fn private_image_pack_requires_current_page_access_and_exact_bytes() -> Result<()> {
+    let original = World::new()?;
+    let root = tempfile::tempdir()?;
+    let staging = root.path().join("staging");
+    copy_artifact(original.runtime.artifact().directory(), &staging)?;
+    let mut contract: Value = serde_json::from_slice(&fs::read(staging.join("artifact.json"))?)?;
+    let image = &original.runtime.artifact().contract().assets["directory_logo"];
+    let png = day2_assets::read_blob(original.runtime.artifact().directory(), image)?;
+    let filename = format!("{}.png", day2_assets::hash_part(&image.digest)?);
+    let manifest = serde_json::to_vec(&json!({
+        "format": 1,
+        "page_operation": "links.list",
+        "images": [{"digest": image.digest, "bytes": png.len()}],
+    }))?;
+    let pin = day2::digest(&manifest);
+    contract["sources"]["app/private-images.json"] = json!(pin);
+    let bytes = serde_json::to_vec(&contract)?;
+    let artifact = root
+        .path()
+        .join(day2_assets::hash_part(&day2::digest(&bytes))?);
+    fs::write(staging.join("artifact.json"), &bytes)?;
+    fs::rename(staging, &artifact)?;
+    let world = World::named_artifact("imagesco", &artifact)?;
+
+    let pack = world
+        .directory
+        .path()
+        .join("private-images/links")
+        .join(day2_assets::hash_part(&pin)?);
+    fs::create_dir_all(&pack)?;
+    fs::write(pack.join("private-images.json"), &manifest)?;
+    let path = pack.join(&filename);
+    fs::write(&path, &png)?;
+    let server = Server::start(world.runtime.clone(), "alice", 0)?;
+    let client = server.client()?;
+    let url = format!("{}/assets/private/{filename}", server.origin);
+
+    let response = client.get(&url).send()?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert_eq!(response.headers()["cache-control"], "private, no-cache");
+    let etag = response.headers()["etag"].to_str()?.to_owned();
+    assert_eq!(response.bytes()?.as_ref(), png);
+    let head = client.head(&url).send()?;
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(head.headers()["etag"], etag);
+    assert!(head.bytes()?.is_empty());
+    assert_eq!(
+        client
+            .get(&url)
+            .header("If-None-Match", &etag)
+            .send()?
+            .status(),
+        StatusCode::NOT_MODIFIED
+    );
+    let missing = format!("{}/assets/private/{}.png", server.origin, "0".repeat(64));
+    assert_eq!(client.get(missing).send()?.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        client.get(format!("{url}?v=1")).send()?.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let anonymous = Client::new()
+        .head(&url)
+        .header("If-None-Match", &etag)
+        .send()?;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    assert!(!anonymous.headers().contains_key("etag"));
+    fs::write(&path, b"corrupted image")?;
+    let corrupt = client.get(&url).header("If-None-Match", &etag).send()?;
+    assert!(corrupt.status().is_server_error());
+    assert!(!corrupt.headers().contains_key("etag"));
+    fs::write(&path, &png)?;
+
+    let mut instance = Instance::load(world.runtime.instance_path())?;
+    instance.apps.get_mut("links").unwrap().writers.clear();
+    fs::write(
+        world.runtime.instance_path(),
+        serde_json::to_vec(&instance)?,
+    )?;
+    apply_desired_authority(&world.runtime)?;
+    let revoked = client.get(&url).header("If-None-Match", &etag).send()?;
+    assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
+    assert!(!revoked.headers().contains_key("etag"));
+    Ok(())
+}
+
+#[test]
 fn asset_cache_revalidation_requires_current_authority_and_session() -> Result<()> {
     let world = World::new()?;
     let server = Server::start(world.runtime.clone(), "alice", 0)?;

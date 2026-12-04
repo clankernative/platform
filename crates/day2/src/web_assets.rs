@@ -1,5 +1,6 @@
 use crate::{
-    artifact::Instance, branding::LoadedBrand, digest, store::Runtime, web_security::Session,
+    artifact::Instance, branding::LoadedBrand, digest, private_images, store::Runtime,
+    web_security::Session,
 };
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -16,6 +17,7 @@ pub(crate) struct Appearance {
     name: String,
     binding: Option<String>,
     brand: Option<LoadedBrand>,
+    private_images: Option<private_images::Pack>,
     module_preloads: Vec<String>,
 }
 impl Appearance {
@@ -27,6 +29,7 @@ impl Appearance {
             name: instance.installation,
             binding: instance.branding,
             brand: LoadedBrand::for_instance(runtime.instance_path())?,
+            private_images: private_images::Pack::load(runtime)?,
             module_preloads: Vec::new(),
         };
         let prefix = appearance.resource_prefix();
@@ -186,6 +189,12 @@ impl Appearance {
             return platform(path, query, headers);
         }
         ensure!(query.is_none(), crate::error::Failure::InvalidInput);
+        if let Some(filename) = path.strip_prefix(private_images::PREFIX) {
+            return match &self.private_images {
+                Some(pack) => pack.serve(runtime, filename, session, headers),
+                None => Ok(StatusCode::NOT_FOUND.into_response()),
+            };
+        }
         if path.starts_with("/assets/app/") || path.starts_with("/assets/ui/") {
             let pieces: Vec<_> = path.split('/').collect();
             if pieces.len() >= 6 && pieces[3] == self.scope && pieces[4] != self.artifact {
