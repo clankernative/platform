@@ -280,6 +280,51 @@ pub(in crate::security_epoch::native_enrollment) const CONTROLLER_RESPONSE_PURPO
 pub(in crate::security_epoch::native_enrollment) const ISSUER_CONTROLLER_CHALLENGE_PURPOSE: &str =
     "scheduled-backup-live-issuer-controller-challenge-v1";
 
+// One private fixed-width family replaces the two JSON wire records in place.
+// DATA conversion is not a native owner/creator/signing or receiving grant.
+const INTRODUCTION_HEADER: [u8; 16] = *b"DAY2BKUPWIRE\x01\x01\0\0";
+const SOURCE_DESCRIPTOR_HEADER: [u8; 16] = *b"DAY2BKUPWIRE\x01\x02\0\0";
+const ISSUER_INTRODUCTION_BYTES: usize = 960;
+const SOURCE_DESCRIPTOR_BYTES: usize = 400;
+const COMPLETION_HEADER_BYTES: usize = day2_completion_page::FRAME_BYTES - 16;
+
+fn digest_wire_data(value: &Digest) -> Result<[u8; 32]> {
+    let text = value.as_str().strip_prefix("sha256:").filter(|x| x.len() == 64)
+        .ok_or_else(|| anyhow::anyhow!("backup_fixed_digest_data"))?;
+    let mut result = [0; 32];
+    for (slot, pair) in result.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
+        ensure!(pair.iter().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)), "backup_fixed_digest_data");
+        *slot = u8::from_str_radix(std::str::from_utf8(pair)?, 16)
+            .map_err(|_| anyhow::anyhow!("backup_fixed_digest_data"))?;
+    }
+    Ok(result)
+}
+
+fn digest_from_wire_data(bytes: &[u8]) -> Result<Digest> {
+    ensure!(bytes.len() == 32, "backup_fixed_digest_data");
+    let mut text = String::from("sha256:");
+    for byte in bytes {
+        use std::fmt::Write as _;
+        write!(&mut text, "{byte:02x}")?;
+    }
+    // These are the digest's bytes, NOT input to another SHA256 operation.
+    Digest::try_from(text).map_err(|_| anyhow::anyhow!("backup_fixed_digest_data"))
+}
+
+fn signature_wire_data(value: &str) -> Result<[u8; 64]> {
+    let mut signature = [0; 64];
+    ensure!(value.len() == 86
+        && URL_SAFE_NO_PAD.decode_slice(value, &mut signature).ok() == Some(64)
+        && URL_SAFE_NO_PAD.encode(signature) == value, "backup_fixed_signature_data");
+    Ok(signature)
+}
+
+/// Exact received introduction bytes only; no re-encoding or owner witness.
+pub(in crate::security_epoch::native_enrollment) fn issuer_introduction_commitment_data(bytes: &[u8]) -> Result<Digest> {
+    decode_issuer_controller_challenge_data(bytes)?;
+    Digest::of(&("day2-backup-issuer-introduction-wire-v1", bytes))
+}
+
 /// Comparison shape for the future fixed native issuer signing entry. That
 /// entry must derive these values from its SAME live attempt, original, held
 /// cohort, frozen request and real socket-derived Controller. The saved
@@ -296,6 +341,8 @@ pub(in crate::security_epoch::native_enrollment) struct IssuerControllerChalleng
     pub pending: Digest,
     pub receiver_challenge: Digest,
     pub issuer_challenge: Digest,
+    pub comparison: SignedRecipientData,
+    pub issuer_page: EnvelopeData,
 }
 
 /// The existing scheduled-Controller commitment, shared by the live challenge
@@ -318,51 +365,58 @@ pub(in crate::security_epoch::native_enrollment) struct ControllerChallengeLocal
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    from = "IssuerControllerChallengeWire",
-    into = "IssuerControllerChallengeWire"
-)]
+#[serde(deny_unknown_fields)]
 pub(in crate::security_epoch::native_enrollment) struct SignedIssuerControllerChallengeData {
     pub data: IssuerControllerChallengeData,
     pub signature: String,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
-enum IssuerControllerChallengeWire {
-    #[serde(rename = "live_issuer_controller_challenge_v1")]
-    Challenge {
-        data: IssuerControllerChallengeData,
-        signature: String,
-    },
-}
-
-impl From<SignedIssuerControllerChallengeData> for IssuerControllerChallengeWire {
-    fn from(value: SignedIssuerControllerChallengeData) -> Self {
-        let SignedIssuerControllerChallengeData { data, signature } = value;
-        Self::Challenge { data, signature }
-    }
-}
-
-impl From<IssuerControllerChallengeWire> for SignedIssuerControllerChallengeData {
-    fn from(value: IssuerControllerChallengeWire) -> Self {
-        let IssuerControllerChallengeWire::Challenge { data, signature } = value;
-        Self { data, signature }
-    }
-}
-
 impl SignedIssuerControllerChallengeData {
+    fn require_shape_data(&self) -> Result<()> {
+        let d = &self.data;
+        let c = &d.comparison.data;
+        ensure!(d.issuer == c.issuer && d.policy == c.policy && d.pending == c.pending
+            && d.courier_request == c.courier_request && d.receiver_challenge == c.receiver_challenge
+            && d.receiver_challenge != d.issuer_challenge
+            && c.issuer_page == d.issuer_page.issuer_reply_digest_data()?,
+            "backup_issuer_introduction_changed");
+        signature_wire_data(&self.signature)?;
+        signature_wire_data(&d.comparison.signature)?;
+        // Same existing signing frame/purpose; no signature or size shortcut.
+        super::frame(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, d)?;
+        super::frame(COMPARISON_PURPOSE, c)?;
+        Ok(())
+    }
+
     pub(in crate::security_epoch::native_enrollment) fn encode_data(&self) -> Result<Vec<u8>> {
-        ensure!(
-            self.signature.len() == 86,
-            "backup_issuer_challenge_signature_data"
-        );
-        let bytes = serde_json::to_vec(self)?;
-        ensure!(
-            bytes.len() <= MAX_DATA_BYTES,
-            "backup_issuer_challenge_bound"
-        );
+        self.require_shape_data()?;
+        let d = &self.data;
+        let c = &d.comparison.data;
+        let mut bytes = Vec::with_capacity(ISSUER_INTRODUCTION_BYTES);
+        bytes.extend_from_slice(&INTRODUCTION_HEADER);
+        for digest in [&d.issuer, &d.policy, &d.controller_process, &d.courier_request,
+            &d.intent, &d.pending, &d.receiver_challenge, &d.issuer_challenge,
+            &c.issuer, &c.policy, &c.pending, &c.courier_request, &c.receiver_challenge, &c.issuer_page] {
+            bytes.extend_from_slice(&digest_wire_data(digest)?);
+        }
+        bytes.extend_from_slice(&signature_wire_data(&d.comparison.signature)?);
+        bytes.extend_from_slice(&d.issuer_page.bytes_data()?);
+        bytes.extend_from_slice(&signature_wire_data(&self.signature)?);
+        ensure!(bytes.len() == ISSUER_INTRODUCTION_BYTES && bytes.len() <= MAX_DATA_BYTES,
+            "backup_issuer_challenge_bound");
         Ok(bytes)
+    }
+
+    /// Link introduced page DATA to the independently held actual Source
+    /// envelope. This compares commitments/identity only, never creator or Known.
+    pub(in crate::security_epoch::native_enrollment) fn require_source_page_data(&self, source: &EnvelopeData) -> Result<()> {
+        self.require_shape_data()?;
+        let actual = self.data.issuer_page.bytes_data()?;
+        let source = source.bytes_data()?;
+        ensure!(actual[..COMPLETION_HEADER_BYTES] == source[..COMPLETION_HEADER_BYTES]
+            && actual[COMPLETION_HEADER_BYTES..] != source[COMPLETION_HEADER_BYTES..],
+            "backup_issuer_introduction_source_page_changed");
+        Ok(())
     }
 
     /// Signature/DATA comparison only. Trust and local bindings come from the
@@ -379,6 +433,7 @@ impl SignedIssuerControllerChallengeData {
         held_certificate: &IssuerCertificate,
         expected_local: &ControllerChallengeLocalData,
     ) -> Result<()> {
+        self.require_shape_data()?;
         held_certificate.verify(policy)?;
         ensure!(
             policy.scheduled_backup.is_some(),
@@ -398,7 +453,8 @@ impl SignedIssuerControllerChallengeData {
             ISSUER_CONTROLLER_CHALLENGE_PURPOSE,
             &self.data,
             &self.signature,
-        )
+        )?;
+        verify(&held_certificate.data.public_key, COMPARISON_PURPOSE, &self.data.comparison.data, &self.data.comparison.signature)
     }
 
     pub(in crate::security_epoch::native_enrollment) fn require_request_data(
@@ -421,17 +477,24 @@ impl SignedIssuerControllerChallengeData {
 pub(in crate::security_epoch::native_enrollment) fn decode_issuer_controller_challenge_data(
     bytes: &[u8],
 ) -> Result<SignedIssuerControllerChallengeData> {
-    ensure!(
-        !bytes.is_empty() && bytes.len() <= MAX_DATA_BYTES,
-        "backup_issuer_challenge_bound"
-    );
-    let value: serde_json::Value =
-        crate::json::decode(bytes).map_err(|_| anyhow::anyhow!("backup_issuer_challenge_wire"))?;
-    ensure!(
-        value.is_object() && value.get("data").is_some_and(serde_json::Value::is_object),
-        "backup_issuer_challenge_map"
-    );
-    serde_json::from_value(value).map_err(|_| anyhow::anyhow!("backup_issuer_challenge_wire"))
+    // Exact total/header before allocation, indexing, signature/frame parsing.
+    ensure!(bytes.len() == ISSUER_INTRODUCTION_BYTES && bytes.starts_with(&INTRODUCTION_HEADER),
+        "backup_issuer_challenge_bound");
+    let digest = |i: usize| digest_from_wire_data(&bytes[16+i*32..16+(i+1)*32]);
+    let comparison = SignedRecipientData {
+        data: RecipientData { issuer: digest(8)?, policy: digest(9)?, pending: digest(10)?,
+            courier_request: digest(11)?, receiver_challenge: digest(12)?, issuer_page: digest(13)? },
+        signature: URL_SAFE_NO_PAD.encode(&bytes[464..528]),
+    };
+    let result = SignedIssuerControllerChallengeData {
+        data: IssuerControllerChallengeData { issuer: digest(0)?, policy: digest(1)?, controller_process: digest(2)?,
+            courier_request: digest(3)?, intent: digest(4)?, pending: digest(5)?,
+            receiver_challenge: digest(6)?, issuer_challenge: digest(7)?, comparison,
+            issuer_page: EnvelopeData::from_bytes_data(bytes[528..896].try_into().expect("fixed envelope width")) },
+        signature: URL_SAFE_NO_PAD.encode(&bytes[896..960]),
+    };
+    result.require_shape_data()?;
+    Ok(result)
 }
 
 /// Point-in-time comparison DATA only. The native caller must derive ALL
@@ -449,37 +512,41 @@ pub(in crate::security_epoch::native_enrollment) struct ControllerSourceDescript
     pub issuer_challenge: Digest,
     pub intent_wire: Digest,
     pub pending_wire: Digest,
+    pub issuer_introduction: Digest,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "ControllerSourceWire", into = "ControllerSourceWire")]
+#[serde(deny_unknown_fields)]
 pub(in crate::security_epoch::native_enrollment) struct SignedControllerSourceData {
     pub data: ControllerSourceDescriptorData,
     pub signature: String,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields)]
-enum ControllerSourceWire {
-    #[serde(rename = "held_controller_response_v1")]
-    Response {
-        data: ControllerSourceDescriptorData,
-        signature: String,
-    },
+fn encode_controller_descriptor_data(signed: &SignedControllerSourceData) -> Result<Vec<u8>> {
+    super::frame(CONTROLLER_RESPONSE_PURPOSE, &signed.data)?;
+    let d = &signed.data;
+    let mut bytes = Vec::with_capacity(SOURCE_DESCRIPTOR_BYTES);
+    bytes.extend_from_slice(&SOURCE_DESCRIPTOR_HEADER);
+    for digest in [&d.issuer, &d.policy, &d.action, &d.original, &d.courier_request,
+        &d.receiver_challenge, &d.issuer_challenge, &d.intent_wire, &d.pending_wire, &d.issuer_introduction] {
+        bytes.extend_from_slice(&digest_wire_data(digest)?);
+    }
+    bytes.extend_from_slice(&signature_wire_data(&signed.signature)?);
+    ensure!(bytes.len() == SOURCE_DESCRIPTOR_BYTES && bytes.len() <= MAX_DATA_BYTES,
+        "backup_controller_response_bound");
+    Ok(bytes)
 }
 
-impl From<SignedControllerSourceData> for ControllerSourceWire {
-    fn from(value: SignedControllerSourceData) -> Self {
-        let SignedControllerSourceData { data, signature } = value;
-        Self::Response { data, signature }
-    }
-}
-
-impl From<ControllerSourceWire> for SignedControllerSourceData {
-    fn from(value: ControllerSourceWire) -> Self {
-        let ControllerSourceWire::Response { data, signature } = value;
-        Self { data, signature }
-    }
+fn decode_controller_descriptor_data(bytes: &[u8]) -> Result<SignedControllerSourceData> {
+    ensure!(bytes.len() == SOURCE_DESCRIPTOR_BYTES && bytes.starts_with(&SOURCE_DESCRIPTOR_HEADER),
+        "backup_controller_response_bound");
+    let digest = |i: usize| digest_from_wire_data(&bytes[16+i*32..16+(i+1)*32]);
+    Ok(SignedControllerSourceData {
+        data: ControllerSourceDescriptorData { issuer: digest(0)?, policy: digest(1)?, action: digest(2)?,
+            original: digest(3)?, courier_request: digest(4)?, receiver_challenge: digest(5)?,
+            issuer_challenge: digest(6)?, intent_wire: digest(7)?, pending_wire: digest(8)?, issuer_introduction: digest(9)? },
+        signature: URL_SAFE_NO_PAD.encode(&bytes[336..400]),
+    })
 }
 
 /// Untrusted slices of one complete response. Successful framing and digest
@@ -558,7 +625,7 @@ pub(in crate::security_epoch::native_enrollment) fn encode_controller_response_d
     // Bounds precede descriptor serialization and full-response allocation.
     controller_response_size(intent.len(), pending.len(), 1)?;
     require_controller_response_data(intent, pending, signed)?;
-    let descriptor = serde_json::to_vec(signed)?;
+    let descriptor = encode_controller_descriptor_data(signed)?;
     let total = controller_response_size(intent.len(), pending.len(), descriptor.len())?;
     let mut bytes = Vec::with_capacity(total);
     bytes.extend_from_slice(CONTROLLER_RESPONSE_MAGIC);
@@ -599,14 +666,7 @@ pub(in crate::security_epoch::native_enrollment) fn decode_controller_response_d
     );
     let (intent, rest) = bytes[CONTROLLER_RESPONSE_PREFIX..].split_at(intent_len);
     let (pending, descriptor) = rest.split_at(pending_len);
-    let value: serde_json::Value = crate::json::decode(descriptor)
-        .map_err(|_| anyhow::anyhow!("backup_controller_response_wire"))?;
-    ensure!(
-        value.is_object() && value.get("data").is_some_and(serde_json::Value::is_object),
-        "backup_controller_response_map"
-    );
-    let signed: SignedControllerSourceData = serde_json::from_value(value)
-        .map_err(|_| anyhow::anyhow!("backup_controller_response_wire"))?;
+    let signed = decode_controller_descriptor_data(descriptor)?;
     require_controller_response_data(intent, pending, &signed)?;
     Ok(ControllerSourceResponseData {
         intent,

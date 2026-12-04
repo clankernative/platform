@@ -8379,6 +8379,7 @@ fn fixed_issuer_challenge_receive_contract(source: &str) -> bool {
         "intent:day2_capabilities::Digest::new(&self.observation.submit.intent)",
         "pending:pending.digest_data()?",
         ".verify_for_controller_data(&identity.policy,&identity.certificate,&local)?;",
+        ".require_source_page_data(&super::super::protocol::backup_handoff::EnvelopeData::from_bytes_data(envelope))?;",
         "self.check(stage,original)",
         "let actor_post=",
         "let requester_post=",
@@ -8422,6 +8423,10 @@ fn fixed_issuer_challenge_receive_contract(source: &str) -> bool {
 fn actual_issuer_challenge_receive_roots_whole_packet_before_checks_and_never_renews_or_repairs() {
     let source = include_str!("channel/scheduled_backup.rs");
     assert!(fixed_issuer_challenge_receive_contract(source));
+    let source_page = outer_actual_call_target(source, "AdmittedScheduledBackupRequest", "receive_issuer_challenge_fixed",
+        "super::super::protocol::backup_handoff::EnvelopeData::from_bytes_data");
+    let wrong_page = outer_mutate_method(source, "AdmittedScheduledBackupRequest", "receive_issuer_challenge_fixed", &source_page, "foreign.clone()");
+    assert!(!fixed_issuer_challenge_receive_contract(&wrong_page));
     let actual_call = outer_actual_call_target(
         source,
         "AdmittedScheduledBackupRequest",
@@ -8656,6 +8661,11 @@ fn controller_source_signing_contract(channel: &str, owner: &str) -> bool {
             "self.check_issuer_challenge_actor(original)?;",
             "stage.require_scheduled_backup_pending_data(pending,envelope)?;",
             "challenge.verify_for_controller_data",
+            "challenge.require_source_page_data(&super::super::protocol::backup_handoff::EnvelopeData::from_bytes_data(envelope))?;",
+            "let introduction_bytes=match self.issuer_packet.as_ref()",
+            "introduction_bytes <= self.issuer_wire.len()",
+            "let introduction=&self.issuer_wire[..introduction_bytes];",
+            "super::super::protocol::backup_handoff::decode_issuer_controller_challenge_data(introduction)? == *challenge",
             "issuer:identity.certificate.digest()?",
             "policy:identity.policy.digest()?",
             "action:crate::security_epoch::scheduled_backup::requester::source_action_data(intent,&self.observation.submit.offer)?",
@@ -8665,6 +8675,7 @@ fn controller_source_signing_contract(channel: &str, owner: &str) -> bool {
             "issuer_challenge:challenge.data.issuer_challenge.clone()",
             "intent_wire:day2_capabilities::Digest::new(intent)",
             "pending_wire:day2_capabilities::Digest::new(pending_wire)",
+            "issuer_introduction:super::super::protocol::backup_handoff::issuer_introduction_commitment_data(introduction)?",
             "self.response_expected=Some(data.clone());",
             "let actor_post=",
             "let requester_post=",
@@ -8718,6 +8729,14 @@ fn actual_controller_response_signer_binds_same_source_original_challenges_and_r
     let channel = include_str!("channel/scheduled_backup.rs");
     let owner = include_str!("owner.rs");
     assert!(controller_source_signing_contract(channel, owner));
+    for (function, replacement) in [
+        ("super::super::protocol::backup_handoff::EnvelopeData::from_bytes_data", "foreign.clone()"),
+        ("super::super::protocol::backup_handoff::issuer_introduction_commitment_data", "super::super::protocol::backup_handoff::issuer_introduction_commitment_data(&challenge.encode_data()?)"),
+    ] {
+        let actual = outer_actual_call_target(channel, "AdmittedScheduledBackupRequest", "prepare_controller_source_data", function);
+        let changed = outer_mutate_method(channel, "AdmittedScheduledBackupRequest", "prepare_controller_source_data", &actual, replacement);
+        assert!(!controller_source_signing_contract(&changed, owner), "{function}");
+    }
     for (method, from, to) in [
         (
             "prepare_controller_source_data",
@@ -8744,6 +8763,9 @@ fn actual_controller_response_signer_binds_same_source_original_challenges_and_r
             "Digest::new(pending_wire)",
             "Digest::new(&[])",
         ),
+        ("prepare_controller_source_data", "let introduction=&self.issuer_wire[..introduction_bytes];", "let introduction=foreign;"),
+        ("prepare_controller_source_data", "decode_issuer_controller_challenge_data(introduction)? == *challenge", "true"),
+        ("prepare_controller_source_data", "introduction_bytes <= self.issuer_wire.len()", "true"),
         (
             "retain_controller_source_data",
             "self.response_signed=Some(signed);",
