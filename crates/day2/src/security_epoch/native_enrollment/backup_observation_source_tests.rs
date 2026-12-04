@@ -111,7 +111,7 @@ fn copy_signature_custody_contract(service: &str) -> bool {
         "CourierAttempt",
         "sign_received_introduction_fixed",
     );
-    let method: syn::ImplItemFn = syn::parse_str(&code).unwrap();
+    let method = outer_selected_method(service, "CourierAttempt", "sign_received_introduction_fixed");
     let Some(syn::Expr::Block(requested)) = method
         .block
         .stmts
@@ -195,11 +195,11 @@ fn actual_copy_signer_retains_payload_and_signatures_before_fallible_work_and_in
 fn issuer_copy_pipeline_contract(service: &str, anchors: &str, reader: &str) -> bool {
     let prepare = selected_method(service, "CourierAttempt", "prepare_received_page_fixed");
     let page = selected_method(service, "CourierAttempt", "prepare_private_page_fixed");
-    let guard = selected_method(service, "CourierAttempt", "post_copy_boundary");
     let closed = selected_method(service, "CourierAttempt", "serve_closed");
     let binding = selected_method(reader, "ValidatedContainerData", "binding_for_intent_data");
     let exclusion = selected_method(anchors, "ForwardedJobAnchors", "check_copy_exclusion");
-    let method: syn::ImplItemFn = syn::parse_str(&prepare).unwrap();
+    let method = outer_selected_method(service, "CourierAttempt", "prepare_received_page_fixed");
+    let guard_method = outer_selected_method(service, "CourierAttempt", "post_copy_boundary");
     let copied = method
         .block
         .stmts
@@ -306,7 +306,7 @@ fn issuer_copy_pipeline_contract(service: &str, anchors: &str, reader: &str) -> 
         && binding.contains(&fragment(
             "if checked.is_err() { self.owner.refuse_data(); }",
         ))
-        && copy_post_inputs(&syn::parse_str(&guard).unwrap(), "result").as_deref()
+        && copy_post_inputs(&guard_method, "result").as_deref()
             == Some(
                 [
                     "issuer_post",
@@ -319,7 +319,7 @@ fn issuer_copy_pipeline_contract(service: &str, anchors: &str, reader: &str) -> 
                 .map(str::to_owned)
                 .as_slice(),
             )
-        && copy_boundary_calls(&syn::parse_str(&guard).unwrap())
+        && copy_boundary_calls(&guard_method)
         && [
             "issuer_post",
             "generation",
@@ -330,8 +330,7 @@ fn issuer_copy_pipeline_contract(service: &str, anchors: &str, reader: &str) -> 
         ]
         .iter()
         .all(|name| {
-            let method: syn::ImplItemFn = syn::parse_str(&guard).unwrap();
-            method
+            guard_method
                 .block
                 .stmts
                 .iter()
@@ -587,7 +586,7 @@ fn settled_observer_anchor_contract(service: &str, root: &str) -> bool {
         && run.contains(&fragment(
             "let request_failed = request_failed || !matches!(&retained, Ok(Ok(())));",
         ))
-        && copy_post_inputs(&syn::parse_str(&run).unwrap(), "settled").as_deref()
+        && copy_post_inputs(&outer_selected_method(root, "IssuerRequestRoot < 'issuer >", "run_once"), "settled").as_deref()
             == Some(
                 ["served", "posts", "checked", "retained"]
                     .map(str::to_owned)
@@ -6955,7 +6954,7 @@ fn forwarded_anchor_custody_contract(
                 "require_process_views",
                 "let cookie = rustix::net::sockopt::socket_cookie",
                 "ensure!(cookie != 0, \"backup_forwarded_socket_cookie\");",
-                "self.anchors = Some(ForwardedJobAnchors { forwarder, process, connector, socket, proc, cookie, user: credentials.uid(), group: credentials.gid(), refused: false });",
+                "self.anchors = Some(ForwardedJobAnchors { forwarder, process, connector, socket, proc, cookie, user: credentials.uid(), group: credentials.gid(), copy_root: None, copy_volume: None, copy_directory: None, copy_directory_identity: None, copy_name: None, copy_exclusion_identity: None, copy_exclusion_attempted: false, refused: false });",
                 "self.anchors.as_mut().expect(\"installed actual whole anchors\").check(original, costs)?;",
                 "self.checked = true;",
             ],
@@ -7414,8 +7413,11 @@ fn issuer_custody_contract(methods: &std::collections::BTreeMap<&str, String>) -
         "self.issuer.parent.check_identity(&mut health, &costs.hashes(Subject::ParentAfter))",
         "let health_failed = !matches!(&checked, Ok(Ok(())));",
         "let request_failed = !matches!(&served, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(())));",
+        "let retained = if !request_failed && !health_failed",
+        "state.retain_backup_observer_after_posts(self.issuer, &mut self.native, self.original.as_mut().expect(\"same request original\"))",
+        "let request_failed = request_failed || !matches!(&retained, Ok(Ok(())));",
         "if health_failed || request_failed { self.refuse(); }",
-        "let settled = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([served, posts, checked]);",
+        "let settled = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([served, posts, checked, retained]);",
         "drop(self);", "let exported = recorder.emit(&costs, outcome);",
         "let primary = match settled { Err(panic) => std::panic::resume_unwind(panic), Ok(result) => result, };",
         "finish_request(if health_failed { LoopControl::Stop } else { LoopControl::Continue }, primary, exported)",
@@ -11375,18 +11377,26 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
         .collect::<Vec<_>>();
     let expected = [
         "capture_socket",
+        "check_copy_comparisons",
+        "check_copy_pending_creator_data",
         "empty",
         "post_capture",
         "post_capture_sender",
+        "post_copy_boundary",
+        "post_copy_resources",
         "post_greeting",
         "post_greeting_actual",
         "post_greeting_sender",
         "post_ready_boundary",
         "post_unsigned_original",
+        "prepare_private_page_fixed",
+        "prepare_received_page_fixed",
         "prepare_unsigned_fixed",
+        "receive_copy_capture_once",
         "refuse",
         "serve_closed",
         "sign_ready_fixed",
+        "sign_received_introduction_fixed",
     ];
     let unique = names
         .iter()
@@ -11419,8 +11429,39 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
             capture_attempted: false,
             capture_receive: net::PidfdReceiveAttempt::new(),
             capture_packet: None,
-            _capture_wire: [0; backup_handoff::MAX_DATA_BYTES],
+            _capture_wire: [0; backup_handoff::MAX_CAPTURE_BYTES],
             capture_sender: None,
+            copy_attempted: false,
+            copy_context_checked: false,
+            copy_anchors: None,
+            copy_intent: None,
+            copy_key: None,
+            copy_controller: None,
+            copy_runtime: None,
+            copy_endpoint: None,
+            copy_endpoint_root: None,
+            copy_endpoint_cookie: None,
+            copy_exclusion: None,
+            copy_source_page: None,
+            copy_source_envelope: None,
+            copy_packet_data: None,
+            copy_expected_image: None,
+            copy_reader: None,
+            copy_validated: None,
+            copy_binding: None,
+            copy_page_attempted: false,
+            #[cfg(all(target_arch = "x86_64", target_has_atomic = "8"))]
+            copy_page: None,
+            #[cfg(all(target_arch = "x86_64", target_has_atomic = "8"))]
+            copy_source_received: None,
+            copy_page_envelope: None,
+            copy_signing_attempted: false,
+            copy_comparison: None,
+            copy_comparison_signature: None,
+            copy_introduction_nonce: None,
+            copy_introduction: None,
+            copy_introduction_signature: None,
+            copy_introduction_wire: None,
         }
     });
     let actual_empty = outer_selected_method(service, "CourierAttempt", "empty");
@@ -11496,6 +11537,19 @@ fn courier_holder_contract(root: &str, service: &str) -> bool {
         anyhow::bail!("native_issuer_courier_capture_unavailable")
     });
     let refuse: syn::Block = syn::parse_quote!({
+        self.copy_context_checked = false;
+        if let Some(anchors) = &mut self.copy_anchors {
+            anchors.refuse_copy();
+        }
+        if let Some(reader) = &mut self.copy_reader {
+            reader.refuse_data();
+        }
+        if let Some(whole) = &mut self.copy_validated {
+            match whole {
+                Ok(reader) => reader.refuse_data(),
+                Err(reader) => reader.refuse_data(),
+            }
+        }
         self.greeting_receive.refuse();
         self.capture_receive.refuse();
         self.preparation_narrow.refuse();
@@ -11562,6 +11616,13 @@ fn actual_issuer_courier_holder_keeps_closed_resources_and_all_independent_posts
             "capture_attempted: true",
         ),
         ("empty", "socket: None", "socket: Some(unrelated())"),
+        ("empty", "copy_attempted: false", "copy_attempted: true"),
+        ("empty", "copy_context_checked: false", "copy_context_checked: true"),
+        ("empty", "copy_anchors: None", "copy_anchors: Some(unrelated())"),
+        ("empty", "copy_reader: None", "copy_reader: Some(unrelated())"),
+        ("empty", "copy_validated: None", "copy_validated: Some(unrelated())"),
+        ("empty", "copy_introduction_wire: None", "copy_introduction_wire: Some(unrelated())"),
+        ("empty", "backup_handoff::MAX_CAPTURE_BYTES", "backup_handoff::MAX_DATA_BYTES"),
         ("capture_socket", "self.socket.is_none()", "true"),
         ("capture_socket", "self.socket=Some(socket);", ""),
         (
@@ -11606,6 +11667,10 @@ fn actual_issuer_courier_holder_keeps_closed_resources_and_all_independent_posts
         ),
         ("refuse", "self.greeting_receive.refuse();", ""),
         ("refuse", "self.capture_receive.refuse();", ""),
+        ("refuse", "self.copy_context_checked = false;", ""),
+        ("refuse", "anchors.refuse_copy();", ""),
+        ("refuse", "if let Some(reader) = &mut self.copy_reader { reader.refuse_data(); }", ""),
+        ("refuse", "Err(reader) => reader.refuse_data(),", "Err(_) => (),"),
     ] {
         let changed = outer_mutate_method(service, "CourierAttempt", method, from, to);
         assert!(
