@@ -203,14 +203,24 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
                 self.native.capture_courier_self_root(
                     self.original.as_mut().expect("same request original"),
                 )?;
-                self.serve_courier_closed(costs).map(|never| match never {})
+                self.serve_courier_closed(state, costs)
+                    .map(|never| match never {})
             }
         }
     }
 
-    fn serve_courier_closed(&mut self, costs: &Costs) -> Result<std::convert::Infallible> {
-        self.courier
-            .serve_closed(self.issuer, &mut self.native, &mut self.original, costs)
+    fn serve_courier_closed(
+        &mut self,
+        state: &mut IssuerState,
+        costs: &Costs,
+    ) -> Result<std::convert::Infallible> {
+        self.courier.serve_closed(
+            self.issuer,
+            state,
+            &mut self.native,
+            &mut self.original,
+            costs,
+        )
     }
 
     fn post_greeting(&mut self) -> Result<()> {
@@ -393,6 +403,22 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
         }));
         let health_failed = !matches!(&checked, Ok(Ok(())));
         let request_failed = !matches!(&served, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(())));
+        // Whole observer native custody stays in this root through EVERY
+        // existing post and parent health. Only then may the SAME generation
+        // retain its actual actors and bounded historical Intent for a later
+        // fixed received-copy verification. No source/CREATE grant follows.
+        let retained = if !request_failed && !health_failed {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                state.retain_backup_observer_after_posts(
+                    self.issuer,
+                    &mut self.native,
+                    self.original.as_mut().expect("same request original"),
+                )
+            }))
+        } else {
+            Ok(Ok(()))
+        };
+        let request_failed = request_failed || !matches!(&retained, Ok(Ok(())));
         if health_failed || request_failed {
             self.refuse();
         }
@@ -405,7 +431,7 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
             Outcome::Completed
         };
         let settled = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
-            served, posts, checked,
+            served, posts, checked, retained,
         ]);
         drop(self);
         let exported = recorder.emit(&costs, outcome);

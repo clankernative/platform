@@ -17,6 +17,8 @@ use super::restore_staging::{
 };
 
 mod archive;
+#[cfg(target_os = "linux")]
+pub(in crate::security_epoch) use archive::{ReceivedContainerData, ValidatedContainerData};
 mod files;
 mod source;
 mod standalone;

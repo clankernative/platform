@@ -9671,7 +9671,7 @@
       "factories": [
         {
           "owner": "ReceivedContainerData",
-          "signature": "pub (super) fn begin_data (& mut self , expected : Digest) -> Result < () >"
+          "signature": "pub (in crate :: security_epoch) fn begin_data (& mut self , expected : Digest) -> Result < () >"
         }
       ],
       "material_uses": [
@@ -9701,43 +9701,43 @@
       "kind": "private_material",
       "consuming_methods": [],
       "methods": [
-        "pub (super) fn begin_data (& mut self , expected : Digest) -> Result < () >",
-        "pub (super) fn capture_data (file : File) -> Self",
-        "pub (super) fn into_validated_data (mut self) -> std :: result :: Result < ValidatedContainerData , Self >",
-        "pub (super) fn refuse_data (& mut self)",
-        "pub (super) fn step_data (& mut self) -> Result < bool >",
-        "pub (super) fn validate_complete_data (& mut self) -> Result < () >"
+        "pub (in crate :: security_epoch) fn begin_data (& mut self , expected : Digest) -> Result < () >",
+        "pub (in crate :: security_epoch) fn capture_data (file : File) -> Self",
+        "pub (in crate :: security_epoch) fn into_validated_data (mut self) -> std :: result :: Result < ValidatedContainerData , Self >",
+        "pub (in crate :: security_epoch) fn refuse_data (& mut self)",
+        "pub (in crate :: security_epoch) fn step_data (& mut self) -> Result < bool >",
+        "pub (in crate :: security_epoch) fn validate_complete_data (& mut self) -> Result < () >"
       ],
       "factories": [
         {
           "owner": "ReceivedContainerData",
-          "signature": "pub (super) fn capture_data (file : File) -> Self"
+          "signature": "pub (in crate :: security_epoch) fn capture_data (file : File) -> Self"
         },
         {
           "owner": "ReceivedContainerData",
-          "signature": "pub (super) fn into_validated_data (mut self) -> std :: result :: Result < ValidatedContainerData , Self >"
+          "signature": "pub (in crate :: security_epoch) fn into_validated_data (mut self) -> std :: result :: Result < ValidatedContainerData , Self >"
         }
       ],
       "material_uses": [
         {
           "owner": "ReceivedContainerData",
-          "signature": "pub (super) fn begin_data (& mut self , expected : Digest) -> Result < () >"
+          "signature": "pub (in crate :: security_epoch) fn begin_data (& mut self , expected : Digest) -> Result < () >"
         },
         {
           "owner": "ReceivedContainerData",
-          "signature": "pub (super) fn into_validated_data (mut self) -> std :: result :: Result < ValidatedContainerData , Self >"
+          "signature": "pub (in crate :: security_epoch) fn into_validated_data (mut self) -> std :: result :: Result < ValidatedContainerData , Self >"
         },
         {
           "owner": "ReceivedContainerData",
-          "signature": "pub (super) fn refuse_data (& mut self)"
+          "signature": "pub (in crate :: security_epoch) fn refuse_data (& mut self)"
         },
         {
           "owner": "ReceivedContainerData",
-          "signature": "pub (super) fn step_data (& mut self) -> Result < bool >"
+          "signature": "pub (in crate :: security_epoch) fn step_data (& mut self) -> Result < bool >"
         },
         {
           "owner": "ReceivedContainerData",
-          "signature": "pub (super) fn validate_complete_data (& mut self) -> Result < () >"
+          "signature": "pub (in crate :: security_epoch) fn validate_complete_data (& mut self) -> Result < () >"
         }
       ],
       "owning_children": [],
@@ -9748,14 +9748,26 @@
       "type_name": "ValidatedContainerData",
       "kind": "private_material",
       "consuming_methods": [],
-      "methods": [],
+      "methods": [
+        "pub (in crate :: security_epoch) fn binding_for_intent_data (& mut self , intent : & [u8]) -> Result < day2_completion_page :: Binding >",
+        "pub (in crate :: security_epoch) fn refuse_data (& mut self)"
+      ],
       "factories": [
         {
           "owner": "ReceivedContainerData",
-          "signature": "pub (super) fn into_validated_data (mut self) -> std :: result :: Result < ValidatedContainerData , Self >"
+          "signature": "pub (in crate :: security_epoch) fn into_validated_data (mut self) -> std :: result :: Result < ValidatedContainerData , Self >"
         }
       ],
-      "material_uses": [],
+      "material_uses": [
+        {
+          "owner": "ValidatedContainerData",
+          "signature": "pub (in crate :: security_epoch) fn binding_for_intent_data (& mut self , intent : & [u8]) -> Result < day2_completion_page :: Binding >"
+        },
+        {
+          "owner": "ValidatedContainerData",
+          "signature": "pub (in crate :: security_epoch) fn refuse_data (& mut self)"
+        }
+      ],
       "owning_children": [],
       "proof_uses": []
     },
@@ -10804,7 +10816,7 @@
         "fn posts (& mut self , costs : & Costs) -> std :: thread :: Result < Result < () > >",
         "fn refuse (& mut self)",
         "pub (in crate :: security_epoch :: native_enrollment) fn run_once (mut self , state : & mut IssuerState , recorder : & mut Recorder < std :: io :: Stderr >) -> Result < () >",
-        "fn serve_courier_closed (& mut self , costs : & Costs) -> Result < std :: convert :: Infallible >",
+        "fn serve_courier_closed (& mut self , state : & mut IssuerState , costs : & Costs) -> Result < std :: convert :: Infallible >",
         "fn serve_selected (& mut self , state : & mut IssuerState , costs : & Costs) -> Result < () >",
         "fn wait_select (& mut self) -> Result < Purpose >"
       ],
@@ -10845,7 +10857,7 @@
         },
         {
           "owner": "IssuerRequestRoot < 'issuer >",
-          "signature": "fn serve_courier_closed (& mut self , costs : & Costs) -> Result < std :: convert :: Infallible >"
+          "signature": "fn serve_courier_closed (& mut self , state : & mut IssuerState , costs : & Costs) -> Result < std :: convert :: Infallible >"
         },
         {
           "owner": "IssuerRequestRoot < 'issuer >",
@@ -11486,10 +11498,21 @@
         "fn check_window (& mut self) -> Result < () >",
         "fn connect_and_send_hello (& mut self) -> Result < () >",
         "pub (super) fn connect_hello () -> Result < Self >",
+        "fn handoff_capture_closed (& mut self) -> Result < () >",
+        "fn narrow_ready_original (& mut self) -> Result < () >",
+        "fn post_courier_capture_packets (& mut self) -> Result < () >",
+        "fn post_courier_connector (& mut self) -> Result < () >",
+        "fn post_courier_message (& mut self) -> Result < () >",
+        "fn post_courier_originals (& mut self) -> Result < () >",
+        "fn post_courier_ready_job (& mut self) -> Result < () >",
+        "fn post_courier_socket (& mut self) -> Result < () >",
         "fn post_reviewed_self (& mut self) -> std :: thread :: Result < Result < () > >",
+        "fn receive_courier_ready_once (& mut self) -> Result < () >",
         "pub (super) fn receive_offer_data (& mut self) -> Result < () >",
         "fn receive_offer_once (& mut self) -> Result < () >",
-        "fn refuse (& mut self)"
+        "pub (super) fn receive_ready_and_handoff_closed (& mut self) -> Result < std :: convert :: Infallible >",
+        "fn refuse (& mut self)",
+        "fn require_courier_context (& mut self) -> Result < () >"
       ],
       "factories": [
         {
@@ -11528,7 +11551,43 @@
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn handoff_capture_closed (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn narrow_ready_original (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_capture_packets (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_connector (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_message (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_originals (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_ready_job (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_socket (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
           "signature": "fn post_reviewed_self (& mut self) -> std :: thread :: Result < Result < () > >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn receive_courier_ready_once (& mut self) -> Result < () >"
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
@@ -11540,7 +11599,15 @@
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn require_courier_context (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
           "signature": "pub (super) fn receive_offer_data (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "pub (super) fn receive_ready_and_handoff_closed (& mut self) -> Result < std :: convert :: Infallible >"
         }
       ],
       "proof_uses": [],
@@ -17815,7 +17882,12 @@
         "pub (in crate :: security_epoch :: native_enrollment) fn observe_runtime (& mut self , policy : & EnrollmentPolicy , intent : & [u8] , original : & mut NativeAcquisition , costs : & Costs) -> Result < ScheduledRuntimeData >",
         "pub (in crate :: security_epoch :: native_enrollment) fn process_data (& self) -> & ProcessData",
         "pub (in crate :: security_epoch :: native_enrollment) fn receive (received : ReceivedPidfdRightsPacket , admitted_forwarder : & mut MessageProcess , expected_job_code : & Digest , original : & mut NativeAcquisition , costs : & HashCosts) -> Result < Self >",
-        "pub (in crate :: security_epoch :: native_enrollment) fn observe_before_source (& mut self , policy : & EnrollmentPolicy , original : & mut NativeAcquisition , costs : & Costs) -> Result < ScheduledRuntimeData >"
+        "pub (in crate :: security_epoch :: native_enrollment) fn observe_before_source (& mut self , policy : & EnrollmentPolicy , original : & mut NativeAcquisition , costs : & Costs) -> Result < ScheduledRuntimeData >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn admit_copy_controller (& mut self , expected : (& ProcessData , & super :: super :: runtime :: RuntimeBinding) , policy : & EnrollmentPolicy , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn check_copy_actors (& mut self , sender : & mut PendingJobSender , endpoint : (& File , & File) , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn check_copy_exclusion (& mut self , exclusion : & File , scope : & day2_capabilities :: security_epoch :: AuthorityScope , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn prepare_copy_exclusion (& mut self , exclusion : & File , scope : & day2_capabilities :: security_epoch :: AuthorityScope , original : & mut NativeAcquisition) -> Result < () >",
+        "pub (in crate :: security_epoch :: native_enrollment) fn refuse_copy (& mut self)"
       ],
       "factories": [
         {
@@ -17847,6 +17919,26 @@
         {
           "owner": "ForwardedJobAnchors",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn observe_before_source (& mut self , policy : & EnrollmentPolicy , original : & mut NativeAcquisition , costs : & Costs) -> Result < ScheduledRuntimeData >"
+        },
+        {
+          "owner": "ForwardedJobAnchors",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn admit_copy_controller (& mut self , expected : (& ProcessData , & super :: super :: runtime :: RuntimeBinding) , policy : & EnrollmentPolicy , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "ForwardedJobAnchors",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check_copy_actors (& mut self , sender : & mut PendingJobSender , endpoint : (& File , & File) , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "ForwardedJobAnchors",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check_copy_exclusion (& mut self , exclusion : & File , scope : & day2_capabilities :: security_epoch :: AuthorityScope , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "ForwardedJobAnchors",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn prepare_copy_exclusion (& mut self , exclusion : & File , scope : & day2_capabilities :: security_epoch :: AuthorityScope , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "ForwardedJobAnchors",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn refuse_copy (& mut self)"
         }
       ],
       "proof_uses": []
@@ -18030,6 +18122,10 @@
         {
           "owner": "ScheduledJobSender",
           "signature": "pub (in crate :: security_epoch :: native_enrollment) fn receive (received : rustix :: net :: ReceivedPidfdPacket , expected_code : & Digest , original : & mut NativeAcquisition , pending : & mut PendingJobSender) -> Result < Self >"
+        },
+        {
+          "owner": "ForwardedJobAnchors",
+          "signature": "pub (in crate :: security_epoch :: native_enrollment) fn check_copy_actors (& mut self , sender : & mut PendingJobSender , endpoint : (& File , & File) , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
         }
       ],
       "proof_uses": [],
@@ -23212,10 +23308,20 @@
         "pub (super) fn post_greeting (& mut self , original : & mut Option < NativeAcquisition >) -> Result < () >",
         "fn post_greeting_actual (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn post_greeting_sender (& mut self , original : & mut Option < NativeAcquisition >) -> Result < () >",
+        "fn post_ready_boundary (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
         "pub (super) fn post_unsigned_original (& mut self , original : & mut NativeAcquisition) -> Result < () >",
         "fn prepare_unsigned_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition) -> Result < () >",
         "pub (super) fn refuse (& mut self)",
-        "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+        "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >",
+        "fn sign_ready_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "fn check_copy_comparisons (& mut self , issuer : & IssuerOwner , original : & mut NativeAcquisition) -> Result < () >",
+        "fn check_copy_pending_creator_data (& self , issuer : & IssuerOwner) -> Result < () >",
+        "fn post_copy_boundary (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "fn post_copy_resources (& mut self , original : & mut NativeAcquisition) -> Result < () >",
+        "fn prepare_private_page_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "fn prepare_received_page_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "fn receive_copy_capture_once (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >",
+        "fn sign_received_introduction_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
       ],
       "factories": [
         {
@@ -23230,7 +23336,15 @@
         },
         {
           "owner": "CourierAttempt",
+          "signature": "fn post_ready_boundary (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
           "signature": "fn prepare_unsigned_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn sign_ready_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
         },
         {
           "owner": "CourierAttempt",
@@ -23262,7 +23376,43 @@
         },
         {
           "owner": "CourierAttempt",
-          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn check_copy_comparisons (& mut self , issuer : & IssuerOwner , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn check_copy_pending_creator_data (& self , issuer : & IssuerOwner) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn post_copy_boundary (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn post_copy_resources (& mut self , original : & mut NativeAcquisition) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn prepare_private_page_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn prepare_received_page_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn receive_copy_capture_once (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn sign_received_introduction_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "IssuerState",
+          "signature": "fn move_copy_creator_into (& mut self , issuer : & IssuerOwner , courier : & mut CourierAttempt) -> Result < () >"
         }
       ],
       "proof_uses": [],
@@ -23380,11 +23530,19 @@
         },
         {
           "owner": "CourierAttempt",
+          "signature": "fn post_ready_boundary (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
           "signature": "fn prepare_unsigned_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition) -> Result < () >"
         },
         {
           "owner": "CourierAttempt",
-          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+          "signature": "fn sign_ready_fixed (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
         },
         {
           "owner": "IssuerConnectionAttempt",
@@ -23453,6 +23611,30 @@
         {
           "owner": "IssuerConnectionAttempt",
           "signature": "pub (super) fn retain_hello (& mut self , received : rustix :: net :: ReceivedPidfdPacket)"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn post_copy_boundary (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn prepare_private_page_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn prepare_received_page_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn receive_copy_capture_once (& mut self , issuer : & mut IssuerOwner , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn sign_received_introduction_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "IssuerState",
+          "signature": "pub (super) fn retain_backup_observer_after_posts (& mut self , issuer : & IssuerOwner , attempt : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition) -> Result < () >"
         }
       ],
       "proof_uses": [],
@@ -23465,7 +23647,9 @@
       "owning_children": [],
       "methods": [
         "fn capture (issuer : & IssuerOwner) -> Self",
-        "pub (super) fn require_issuer (& mut self , issuer : & IssuerOwner) -> Result < () >"
+        "pub (super) fn require_issuer (& mut self , issuer : & IssuerOwner) -> Result < () >",
+        "fn move_copy_creator_into (& mut self , issuer : & IssuerOwner , courier : & mut CourierAttempt) -> Result < () >",
+        "pub (super) fn retain_backup_observer_after_posts (& mut self , issuer : & IssuerOwner , attempt : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition) -> Result < () >"
       ],
       "factories": [
         {
@@ -23481,6 +23665,34 @@
         {
           "owner": "IssuerState",
           "signature": "pub (super) fn require_issuer (& mut self , issuer : & IssuerOwner) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn post_copy_boundary (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn prepare_private_page_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn prepare_received_page_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "fn sign_received_introduction_fixed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition , costs : & Costs) -> Result < () >"
+        },
+        {
+          "owner": "CourierAttempt",
+          "signature": "pub (super) fn serve_closed (& mut self , issuer : & mut IssuerOwner , state : & mut IssuerState , native : & mut IssuerConnectionAttempt , original : & mut Option < NativeAcquisition > , costs : & Costs) -> Result < std :: convert :: Infallible >"
+        },
+        {
+          "owner": "IssuerState",
+          "signature": "fn move_copy_creator_into (& mut self , issuer : & IssuerOwner , courier : & mut CourierAttempt) -> Result < () >"
+        },
+        {
+          "owner": "IssuerState",
+          "signature": "pub (super) fn retain_backup_observer_after_posts (& mut self , issuer : & IssuerOwner , attempt : & mut IssuerConnectionAttempt , original : & mut NativeAcquisition) -> Result < () >"
         }
       ],
       "proof_uses": [],

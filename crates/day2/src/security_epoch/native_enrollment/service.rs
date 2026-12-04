@@ -36,13 +36,53 @@ pub(super) struct CourierAttempt {
     preparation_child_guard: Option<super::owner::BackupSubmitOriginal>,
     preparation_nonce: Option<day2_capabilities::Digest>,
     preparation_data: Option<backup_handoff::CourierReadyData>,
+    ready_signing_attempted: bool,
+    ready_statement: Option<backup_handoff::SignedCourierReadyData>,
+    ready_signature: Option<String>,
+    ready_wire: Option<Vec<u8>>,
     capture_attempted: bool,
     capture_receive: net::PidfdReceiveAttempt,
     capture_packet: Option<net::ReceivedPidfdTransferPacket>,
     // Reserved custody only. The unavailable ready producer cannot enter a
     // FourRights wait or inspect private image/page inputs in this component.
-    _capture_wire: [u8; backup_handoff::MAX_DATA_BYTES],
+    _capture_wire: [u8; backup_handoff::MAX_CAPTURE_BYTES],
     capture_sender: Option<PendingJobSender>,
+    copy_attempted: bool,
+    copy_context_checked: bool,
+    copy_anchors: Option<ForwardedJobAnchors>,
+    copy_intent: Option<String>,
+    copy_key: Option<String>,
+    copy_controller: Option<ProcessData>,
+    copy_runtime: Option<RuntimeBinding>,
+    copy_endpoint: Option<File>,
+    copy_endpoint_root: Option<File>,
+    copy_endpoint_cookie: Option<u64>,
+    copy_exclusion: Option<File>,
+    copy_source_page: Option<File>,
+    copy_source_envelope: Option<backup_handoff::EnvelopeData>,
+    copy_packet_data: Option<backup_handoff::CapturePacketData>,
+    copy_expected_image: Option<day2_capabilities::Digest>,
+    copy_reader: Option<crate::security_epoch::native_backup::ReceivedContainerData>,
+    copy_validated: Option<
+        std::result::Result<
+            crate::security_epoch::native_backup::ValidatedContainerData,
+            crate::security_epoch::native_backup::ReceivedContainerData,
+        >,
+    >,
+    copy_binding: Option<day2_completion_page::Binding>,
+    copy_page_attempted: bool,
+    #[cfg(all(target_arch = "x86_64", target_has_atomic = "8"))]
+    copy_page: Option<day2_completion_page::FreshPage>,
+    #[cfg(all(target_arch = "x86_64", target_has_atomic = "8"))]
+    copy_source_received: Option<day2_completion_page::ReceivedData>,
+    copy_page_envelope: Option<backup_handoff::EnvelopeData>,
+    copy_signing_attempted: bool,
+    copy_comparison: Option<backup_handoff::SignedRecipientData>,
+    copy_comparison_signature: Option<String>,
+    copy_introduction_nonce: Option<day2_capabilities::Digest>,
+    copy_introduction: Option<backup_handoff::SignedIssuerControllerChallengeData>,
+    copy_introduction_signature: Option<String>,
+    copy_introduction_wire: Option<Vec<u8>>,
 }
 
 impl CourierAttempt {
@@ -63,11 +103,46 @@ impl CourierAttempt {
             preparation_child_guard: None,
             preparation_nonce: None,
             preparation_data: None,
+            ready_signing_attempted: false,
+            ready_statement: None,
+            ready_signature: None,
+            ready_wire: None,
             capture_attempted: false,
             capture_receive: net::PidfdReceiveAttempt::new(),
             capture_packet: None,
-            _capture_wire: [0; backup_handoff::MAX_DATA_BYTES],
+            _capture_wire: [0; backup_handoff::MAX_CAPTURE_BYTES],
             capture_sender: None,
+            copy_attempted: false,
+            copy_context_checked: false,
+            copy_anchors: None,
+            copy_intent: None,
+            copy_key: None,
+            copy_controller: None,
+            copy_runtime: None,
+            copy_endpoint: None,
+            copy_endpoint_root: None,
+            copy_endpoint_cookie: None,
+            copy_exclusion: None,
+            copy_source_page: None,
+            copy_source_envelope: None,
+            copy_packet_data: None,
+            copy_expected_image: None,
+            copy_reader: None,
+            copy_validated: None,
+            copy_binding: None,
+            copy_page_attempted: false,
+            #[cfg(all(target_arch = "x86_64", target_has_atomic = "8"))]
+            copy_page: None,
+            #[cfg(all(target_arch = "x86_64", target_has_atomic = "8"))]
+            copy_source_received: None,
+            copy_page_envelope: None,
+            copy_signing_attempted: false,
+            copy_comparison: None,
+            copy_comparison_signature: None,
+            copy_introduction_nonce: None,
+            copy_introduction: None,
+            copy_introduction_signature: None,
+            copy_introduction_wire: None,
         }
     }
 
@@ -80,6 +155,7 @@ impl CourierAttempt {
                 && self.capture_sender.is_none()
                 && !self.greeting_attempted
                 && !self.preparation_attempted
+                && !self.ready_signing_attempted
                 && !self.capture_attempted,
             "native_issuer_courier_socket_occupied"
         );
@@ -96,6 +172,7 @@ impl CourierAttempt {
     pub(super) fn serve_closed(
         &mut self,
         issuer: &mut IssuerOwner,
+        state: &mut IssuerState,
         native: &mut IssuerConnectionAttempt,
         original: &mut Option<NativeAcquisition>,
         costs: &Costs,
@@ -149,10 +226,149 @@ impl CourierAttempt {
             .context("native_issuer_courier_sender_missing")?
             .observe_before_source_borrowed(packet, &issuer.policy, original, costs)?;
         self.prepare_unsigned_fixed(issuer, native, original)?;
-        // The retained unsigned DATA and negative child are NOT the missing
-        // protected Job/CREATE or authenticated Ready. No signer/send/private
-        // capture is reachable. Both actual clocks remain held until disposal.
+        self.sign_ready_fixed(issuer, native, original, costs)?;
+        // The genuine caller forwards the SAME whole Root/State. The fixed
+        // prerequisite refusal at producer entry precedes any capture wait:
+        // retained Ready DATA is not transmission or transfer permission.
+        self.prepare_received_page_fixed(issuer, state, native, original, costs)?;
         anyhow::bail!("native_backup_issuer_ready_unavailable")
+    }
+
+    /// One fixed signing operation over this SAME retained native request.
+    /// Complete payload and signature custody precede all later fallible work.
+    /// Nothing can extract the result, send it or use it as source authority.
+    fn sign_ready_fixed(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.ready_signing_attempted, true)
+                    && self.preparation_attempted
+                    && self.ready_statement.is_none()
+                    && self.ready_signature.is_none()
+                    && self.ready_wire.is_none(),
+                "native_issuer_courier_ready_signing_spent"
+            );
+            self.ready_statement = Some(backup_handoff::SignedCourierReadyData {
+                certificate: issuer.certificate.clone(),
+                data: self
+                    .preparation_data
+                    .as_ref()
+                    .context("native_issuer_courier_preparation_missing")?
+                    .clone(),
+                signature: String::new(),
+            });
+            self.post_ready_boundary(issuer, native, original, costs)?;
+            // The shared validator checks actual payload shape and canonical
+            // signing-frame size BEFORE the existing key owner is invoked.
+            let statement = self.ready_statement.as_ref().expect("installed payload");
+            statement.validate_signing_data()?;
+            self.ready_signature = Some(
+                issuer
+                    .key
+                    .sign(backup_handoff::COURIER_READY_PURPOSE, &statement.data)?,
+            );
+            // Retain the actual returned signature separately BEFORE this
+            // allocation or encoding. Failure cannot lose its whole custody.
+            self.ready_statement
+                .as_mut()
+                .expect("retained actual payload")
+                .signature = self
+                .ready_signature
+                .as_ref()
+                .expect("retained actual signature")
+                .clone();
+            self.ready_wire = Some(
+                self.ready_statement
+                    .as_ref()
+                    .expect("retained actual signed payload")
+                    .encode_data()?,
+            );
+            Ok(())
+        }));
+        let posts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_ready_boundary(issuer, native, original, costs)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            native.refuse_exchange(None, original);
+        }
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts])
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// Independent checks of actual issuer, both actual sender anchors, and
+    /// BOTH originals. A failed parent/identity check never skips its siblings.
+    fn post_ready_boundary(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        let policy = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                birth::load_policy(original)? == issuer.policy,
+                "native_issuer_courier_ready_policy_changed"
+            );
+            Ok(())
+        }));
+        let parent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            issuer
+                .parent
+                .check_identity(original, &costs.hashes(Subject::ParentBefore))
+        }));
+        let identity = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let statement = self
+                .ready_statement
+                .as_ref()
+                .context("native_issuer_courier_ready_payload_missing")?;
+            ensure!(
+                statement.certificate == issuer.certificate
+                    && Some(&statement.data) == self.preparation_data.as_ref()
+                    && issuer.key.public() == issuer.certificate.data.public_key
+                    && match &self.ready_signature {
+                        Some(signature) => &statement.signature == signature,
+                        None => statement.signature.is_empty() && self.ready_wire.is_none(),
+                    },
+                "native_issuer_courier_ready_payload_changed"
+            );
+            issuer.certificate.verify(&issuer.policy)?;
+            statement.validate_signing_data()
+        }));
+        let process = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            native.post_process(original)
+        }));
+        let namespace = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            native.post_namespace(original)
+        }));
+        let self_root = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            native.post_courier_self_root(original)
+        }));
+        let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_greeting_actual(original)
+        }));
+        let sender = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.greeting_sender
+                .as_mut()
+                .context("native_issuer_courier_sender_missing")?
+                .post_retained(original)
+        }));
+        let clocks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_unsigned_original(original)
+        }));
+        let posts = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            policy, parent, identity, process, namespace, self_root, message, sender, clocks,
+        ]);
+        if !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            native.refuse_exchange(None, original);
+        }
+        posts.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     /// Fixed public comparison preparation only. No DATA/resource/key/clock
@@ -431,7 +647,721 @@ impl CourierAttempt {
         }
     }
 
+    /// SAME Root/State caller, closed at its explicit prerequisite boundary.
+    /// Ready transmission, private forwarding and CREATE remain unavailable.
+    /// No DATA/File/owner parameter or fixture can open that missing phase.
+    fn prepare_received_page_fixed(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        state: &mut IssuerState,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        require_copy_prerequisites_closed()?;
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.copy_attempted, true)
+                    && self.ready_wire.is_some()
+                    && self.ready_signature.is_some()
+                    && !self.capture_attempted
+                    && self.copy_reader.is_none()
+                    && self.copy_validated.is_none(),
+                "backup_copy_attempt_spent"
+            );
+            self.post_ready_boundary(issuer, native, original, costs)?;
+            self.receive_copy_capture_once(issuer, native, original, costs)?;
+            let capture = self
+                .capture_packet
+                .as_ref()
+                .context("backup_copy_capture_missing")?;
+            let net::ReceivedPidfdTransferPacket::FourRights { packet, rights } = capture else {
+                anyhow::bail!("backup_copy_capture_profile");
+            };
+            self.capture_sender
+                .as_mut()
+                .context("backup_copy_sender_missing")?
+                .admit_courier_capture_borrowed(
+                    capture,
+                    &issuer
+                        .policy
+                        .scheduled_backup
+                        .as_ref()
+                        .context("backup_requester_disabled")?
+                        .executable,
+                    original,
+                )?;
+            self.greeting_sender
+                .as_mut()
+                .context("backup_copy_greeting_missing")?
+                .check_same_courier_sender(
+                    self.capture_sender.as_mut().expect("same capture sender"),
+                    original,
+                )?;
+            ensure!(
+                packet.bytes > 0 && packet.bytes <= self._capture_wire.len(),
+                "backup_copy_capture_bound"
+            );
+            self.copy_packet_data = Some(backup_handoff::decode_capture_data(
+                &self._capture_wire[..packet.bytes],
+            )?);
+            // Keep all original four rights and the message receipt in the
+            // outer packet. Each successful duplicate is rooted immediately.
+            self.copy_endpoint = Some(File::from(rustix::io::fcntl_dupfd_cloexec(&rights[0], 0)?));
+            self.copy_reader = Some(
+                crate::security_epoch::native_backup::ReceivedContainerData::capture_data(
+                    File::from(rustix::io::fcntl_dupfd_cloexec(&rights[1], 0)?),
+                ),
+            );
+            self.copy_exclusion = Some(File::from(rustix::io::fcntl_dupfd_cloexec(&rights[2], 0)?));
+            self.copy_source_page =
+                Some(File::from(rustix::io::fcntl_dupfd_cloexec(&rights[3], 0)?));
+            self.copy_endpoint_root = Some(File::from(nix::sys::socket::getsockopt(
+                self.copy_endpoint.as_ref().expect("held actual endpoint"),
+                nix::sys::socket::sockopt::PeerPidfd,
+            )?));
+            self.copy_endpoint_cookie = Some(net::sockopt::socket_cookie(
+                self.copy_endpoint.as_ref().expect("held endpoint"),
+            )?);
+            state.move_copy_creator_into(issuer, self)?;
+            self.copy_anchors
+                .as_mut()
+                .expect("retained actual observer actors")
+                .admit_copy_controller(
+                    (
+                        self.copy_controller.as_ref().expect("same controller"),
+                        self.copy_runtime.as_ref().expect("same runtime"),
+                    ),
+                    &issuer.policy,
+                    original,
+                    costs,
+                )?;
+            self.copy_anchors
+                .as_mut()
+                .expect("same native actors")
+                .check_copy_actors(
+                    self.capture_sender.as_mut().expect("same capture actor"),
+                    (
+                        self.copy_endpoint.as_ref().expect("same endpoint"),
+                        self.copy_endpoint_root
+                            .as_ref()
+                            .expect("same endpoint root"),
+                    ),
+                    original,
+                    costs,
+                )?;
+            self.copy_anchors
+                .as_mut()
+                .expect("same native actors")
+                .prepare_copy_exclusion(
+                    self.copy_exclusion.as_ref().expect("same exclusion"),
+                    &issuer.policy.bootstrap.scope,
+                    original,
+                )?;
+            self.check_copy_pending_creator_data(issuer)?;
+            // This is ONLY the actual public page header/identity. No Binding
+            // or validated received-page/native owner is constructed yet.
+            self.copy_source_envelope = Some(observe_copy_source_envelope_data(
+                self.copy_source_page.as_ref().expect("same source page"),
+                original,
+            )?);
+            self.check_copy_comparisons(issuer, original)?;
+            Ok(())
+        }));
+        let posts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_copy_boundary(issuer, state, native, original, costs)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            native.refuse_exchange(None, original);
+        }
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts])
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+        self.copy_context_checked = true;
+        // Only this settled native creator/resource context can precede the
+        // FIRST private image read. Every bounded step has the SAME guard.
+        let copied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_copy_boundary(issuer, state, native, original, costs)?;
+            ensure!(self.copy_context_checked, "backup_copy_context_not_checked");
+            self.copy_reader
+                .as_mut()
+                .expect("same retained image reader")
+                .begin_data(
+                    self.copy_expected_image
+                        .as_ref()
+                        .context("backup_copy_expected_image_missing")?
+                        .clone(),
+                )?;
+            self.post_copy_boundary(issuer, state, native, original, costs)?;
+            loop {
+                self.post_copy_boundary(issuer, state, native, original, costs)?;
+                let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.copy_reader
+                        .as_mut()
+                        .expect("same image reader")
+                        .step_data()
+                }));
+                let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.post_copy_boundary(issuer, state, native, original, costs)
+                }));
+                if !matches!(&read, Ok(Ok(_))) || !matches!(&post, Ok(Ok(()))) {
+                    self.refuse();
+                    native.refuse_exchange(None, original);
+                }
+                if settle_copy_value(read, post)? {
+                    break;
+                }
+            }
+            self.post_copy_boundary(issuer, state, native, original, costs)?;
+            self.copy_reader
+                .as_mut()
+                .expect("same image reader")
+                .validate_complete_data()?;
+            // Retain the WHOLE success/failure owner before the next native
+            // post; a failed result still owns the exact File and parser.
+            self.copy_validated = Some(
+                self.copy_reader
+                    .take()
+                    .expect("same whole reader")
+                    .into_validated_data(),
+            );
+            self.post_copy_boundary(issuer, state, native, original, costs)?;
+            let verified = self
+                .copy_validated
+                .as_mut()
+                .expect("whole validation result")
+                .as_mut()
+                .map_err(|_| anyhow::anyhow!("backup_copy_validation_failed"))?;
+            self.copy_binding = Some(
+                verified.binding_for_intent_data(
+                    self.copy_intent
+                        .as_ref()
+                        .expect("same authenticated Intent")
+                        .as_bytes(),
+                )?,
+            );
+            self.post_copy_boundary(issuer, state, native, original, costs)?;
+            self.prepare_private_page_fixed(issuer, state, native, original, costs)?;
+            self.sign_received_introduction_fixed(issuer, state, native, original, costs)
+        }));
+        let posts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_copy_boundary(issuer, state, native, original, costs)
+        }));
+        if !matches!(&copied, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            native.refuse_exchange(None, original);
+        }
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([copied, posts])
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// Real strict FourRights input, retained before any creator, page or
+    /// image inspection. The live service still never calls this continuation
+    /// before its unavailable Ready/send gate; no accepting route is added.
+    fn receive_copy_capture_once(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.capture_attempted, true)
+                    && self.copy_attempted
+                    && self.capture_packet.is_none(),
+                "backup_copy_capture_spent"
+            );
+            self.post_ready_boundary(issuer, native, original, costs)?;
+            let socket = self.socket.as_ref().context("backup_copy_socket_missing")?;
+            super::channel::wait(socket, PollFlags::IN, original)?;
+            original.remaining()?;
+            self.capture_receive.receive_once(
+                &**socket,
+                &mut [IoSliceMut::new(&mut self._capture_wire)],
+                net::PidfdReceiveProfile::FourRights,
+            )?;
+            self.capture_packet = self.capture_receive.take_validated_data();
+            ensure!(
+                matches!(
+                    &self.capture_packet,
+                    Some(net::ReceivedPidfdTransferPacket::FourRights { .. })
+                ),
+                "backup_copy_capture_profile"
+            );
+            Ok(())
+        }));
+        let posts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_ready_boundary(issuer, native, original, costs)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            native.refuse_exchange(None, original);
+        }
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts])
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// Sole private signer: inputs come only from the SAME real creator,
+    /// fully validated container and freshly created issuer page above.
+    /// Returned signatures and complete payloads survive every failure/post.
+    fn sign_received_introduction_fixed(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        state: &mut IssuerState,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.copy_signing_attempted, true)
+                    && self.copy_page_attempted
+                    && self.copy_context_checked
+                    && self.copy_comparison.is_none()
+                    && self.copy_comparison_signature.is_none()
+                    && self.copy_introduction.is_none()
+                    && self.copy_introduction_signature.is_none()
+                    && self.copy_introduction_wire.is_none(),
+                "backup_copy_introduction_signing_spent"
+            );
+            self.post_copy_boundary(issuer, state, native, original, costs)?;
+            self.copy_comparison = Some(backup_handoff::SignedRecipientData {
+                data: backup_handoff::RecipientData {
+                    issuer: issuer.certificate.digest()?,
+                    policy: issuer.policy.digest()?,
+                    pending: self
+                        .copy_packet_data
+                        .as_ref()
+                        .expect("same capture")
+                        .pending
+                        .digest_data()?,
+                    courier_request: backup_handoff::courier_request_commitment_data(
+                        &self.greeting_wire[..match self.greeting_packet.as_ref() {
+                            Some(net::ReceivedPidfdTransferPacket::NoRights(packet)) => {
+                                packet.bytes
+                            }
+                            _ => anyhow::bail!("backup_copy_greeting_profile"),
+                        }],
+                    )?,
+                    receiver_challenge: self
+                        .greeting
+                        .as_ref()
+                        .expect("same greeting")
+                        .receiver_challenge
+                        .clone(),
+                    issuer_page: self
+                        .copy_page_envelope
+                        .as_ref()
+                        .context("backup_copy_private_page_missing")?
+                        .issuer_reply_digest_data()?,
+                },
+                signature: String::new(),
+            });
+            let comparison = self
+                .copy_comparison
+                .as_ref()
+                .expect("installed complete comparison");
+            comparison.validate_signing_data()?;
+            self.copy_comparison_signature = Some(
+                issuer
+                    .key
+                    .sign(backup_handoff::COMPARISON_PURPOSE, &comparison.data)?,
+            );
+            self.copy_comparison
+                .as_mut()
+                .expect("same comparison")
+                .signature = self
+                .copy_comparison_signature
+                .as_ref()
+                .expect("retained actual signature")
+                .clone();
+            self.post_copy_boundary(issuer, state, native, original, costs)?;
+            self.copy_introduction_nonce =
+                Some(protocol::nonce("scheduled-backup-controller-source")?);
+            original.remaining()?;
+            let comparison = self
+                .copy_comparison
+                .as_ref()
+                .expect("retained signed comparison");
+            self.copy_introduction = Some(backup_handoff::SignedIssuerControllerChallengeData {
+                data: backup_handoff::IssuerControllerChallengeData {
+                    issuer: issuer.certificate.digest()?,
+                    policy: issuer.policy.digest()?,
+                    controller_process: backup_handoff::controller_process_commitment_data(
+                        self.copy_key.as_ref().expect("same enrolled key"),
+                        self.copy_controller
+                            .as_ref()
+                            .expect("same actual controller"),
+                    )?,
+                    courier_request: comparison.data.courier_request.clone(),
+                    intent: day2_capabilities::Digest::new(
+                        self.copy_intent
+                            .as_ref()
+                            .expect("same authenticated Intent")
+                            .as_bytes(),
+                    ),
+                    pending: comparison.data.pending.clone(),
+                    receiver_challenge: comparison.data.receiver_challenge.clone(),
+                    issuer_challenge: self
+                        .copy_introduction_nonce
+                        .as_ref()
+                        .expect("retained actual fresh nonce")
+                        .clone(),
+                    comparison: comparison.clone(),
+                    issuer_page: self
+                        .copy_page_envelope
+                        .as_ref()
+                        .expect("same actual private issuer page")
+                        .clone(),
+                },
+                signature: String::new(),
+            });
+            self.post_copy_boundary(issuer, state, native, original, costs)?;
+            let introduction = self
+                .copy_introduction
+                .as_ref()
+                .expect("installed whole introduction");
+            ensure!(
+                introduction.data.receiver_challenge != introduction.data.issuer_challenge,
+                "backup_copy_introduction_nonce_reflected"
+            );
+            introduction.validate_signing_data()?;
+            self.copy_introduction_signature = Some(issuer.key.sign(
+                backup_handoff::ISSUER_CONTROLLER_CHALLENGE_PURPOSE,
+                &introduction.data,
+            )?);
+            self.copy_introduction
+                .as_mut()
+                .expect("retained whole introduction")
+                .signature = self
+                .copy_introduction_signature
+                .as_ref()
+                .expect("retained actual introduction signature")
+                .clone();
+            self.copy_introduction_wire = Some(
+                self.copy_introduction
+                    .as_ref()
+                    .expect("same signed introduction")
+                    .encode_data()?,
+            );
+            Ok(())
+        }));
+        let posts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_copy_boundary(issuer, state, native, original, costs)
+        }));
+        if !matches!(&requested, Ok(Ok(()))) || !matches!(&posts, Ok(Ok(()))) {
+            self.refuse();
+            native.refuse_exchange(None, original);
+        }
+        crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, posts])
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    fn check_copy_comparisons(
+        &mut self,
+        issuer: &IssuerOwner,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        self.check_copy_pending_creator_data(issuer)?;
+        let packet = self
+            .copy_packet_data
+            .as_ref()
+            .context("backup_copy_pending_missing")?;
+        let envelope = self
+            .copy_source_envelope
+            .as_ref()
+            .context("backup_copy_envelope_missing")?;
+        packet.pending.verify_data(
+            &issuer.policy,
+            &issuer.certificate,
+            self.copy_key
+                .as_ref()
+                .context("backup_copy_saved_key_missing")?,
+            envelope,
+        )?;
+        let intent = self
+            .copy_intent
+            .as_ref()
+            .context("backup_copy_intent_missing")?;
+        let greeting = self
+            .greeting
+            .as_ref()
+            .context("backup_copy_greeting_missing")?;
+        ensure!(
+            greeting.intent == day2_capabilities::Digest::new(intent.as_bytes())
+                && greeting.pending == packet.pending.digest_data()?,
+            "backup_copy_frozen_request_changed"
+        );
+        let raw = envelope.bytes_data()?;
+        let expected = requester::completion_expected_image_data(intent.as_bytes(), &raw)?;
+        let expected_bytes = day2_assets::hash_part(expected.as_str())?;
+        let actual = packet.image[32..64]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        ensure!(
+            actual == expected_bytes,
+            "backup_copy_image_declaration_changed"
+        );
+        if let Some(before) = &self.copy_expected_image {
+            ensure!(before == &expected, "backup_copy_expected_image_changed");
+        } else {
+            self.copy_expected_image = Some(expected);
+        }
+        original.remaining().map(|_| ())
+    }
+
+    // Authenticate only comparison DATA before reading the public header.
+    // Expected envelope/Binding is NOT selected from this Pending. The later
+    // comparison uses bytes+identity read from the actual retained page File.
+    fn check_copy_pending_creator_data(&self, issuer: &IssuerOwner) -> Result<()> {
+        let pending = &self
+            .copy_packet_data
+            .as_ref()
+            .context("backup_copy_pending_missing")?
+            .pending;
+        let key = self
+            .copy_key
+            .as_ref()
+            .context("backup_copy_saved_key_missing")?;
+        let greeting = self
+            .greeting
+            .as_ref()
+            .context("backup_copy_greeting_missing")?;
+        let intent = self
+            .copy_intent
+            .as_ref()
+            .context("backup_copy_intent_missing")?;
+        ensure!(
+            pending.data.controller_key == *key
+                && pending.data.issuer == issuer.certificate.digest()?
+                && pending.data.policy == issuer.policy.digest()?
+                && greeting.intent == day2_capabilities::Digest::new(intent.as_bytes())
+                && greeting.pending == pending.digest_data()?,
+            "backup_copy_creator_pending_changed"
+        );
+        protocol::verify(
+            key,
+            backup_handoff::PENDING_PURPOSE,
+            &pending.data,
+            &pending.signature,
+        )
+    }
+
+    /// Every native sibling is evaluated even after another fails/unwinds.
+    /// A held lock/page/signed statement is never permission by itself.
+    fn post_copy_boundary(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        state: &mut IssuerState,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        let issuer_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_ready_boundary(issuer, native, original, costs)
+        }));
+        let generation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.require_issuer(issuer)?;
+            state.issuance.require_open()
+        }));
+        let creator = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.copy_anchors
+                .as_mut()
+                .context("backup_copy_creator_missing")?
+                .check_copy_actors(
+                    self.capture_sender
+                        .as_mut()
+                        .context("backup_copy_sender_missing")?,
+                    (
+                        self.copy_endpoint
+                            .as_ref()
+                            .context("backup_copy_endpoint_missing")?,
+                        self.copy_endpoint_root
+                            .as_ref()
+                            .context("backup_copy_endpoint_root_missing")?,
+                    ),
+                    original,
+                    costs,
+                )
+        }));
+        let exclusion = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.copy_anchors
+                .as_mut()
+                .context("backup_copy_creator_missing")?
+                .check_copy_exclusion(
+                    self.copy_exclusion
+                        .as_ref()
+                        .context("backup_copy_exclusion_missing")?,
+                    &issuer.policy.bootstrap.scope,
+                    original,
+                )
+        }));
+        let resources = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.post_copy_resources(original)
+        }));
+        let comparisons = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check_copy_comparisons(issuer, original)
+        }));
+        let result = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            issuer_post,
+            generation,
+            creator,
+            exclusion,
+            resources,
+            comparisons,
+        ]);
+        if !matches!(&result, Ok(Ok(()))) {
+            self.refuse();
+            native.refuse_exchange(None, original);
+        }
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    fn post_copy_resources(&mut self, original: &mut NativeAcquisition) -> Result<()> {
+        let net::ReceivedPidfdTransferPacket::FourRights { packet, rights } = self
+            .capture_packet
+            .as_ref()
+            .context("backup_copy_capture_missing")?
+        else {
+            anyhow::bail!("backup_copy_capture_profile");
+        };
+        pidfs_data(packet.process.as_fd(), original)?;
+        ensure!(
+            packet.bytes > 0
+                && packet.bytes <= self._capture_wire.len()
+                && self.copy_packet_data.as_ref().is_some_and(|saved| {
+                    backup_handoff::decode_capture_data(&self._capture_wire[..packet.bytes])
+                        .is_ok_and(|actual| {
+                            actual.pending == saved.pending && actual.image == saved.image
+                        })
+                }),
+            "backup_copy_capture_changed"
+        );
+        let endpoint = self
+            .copy_endpoint
+            .as_ref()
+            .context("backup_copy_endpoint_missing")?;
+        ensure!(
+            self.copy_endpoint_cookie.is_some_and(|cookie| cookie != 0
+                && net::sockopt::socket_cookie(endpoint).is_ok_and(|now| now == cookie))
+                && same_copy_file_data(endpoint, &rights[0])?
+                && same_copy_file_data(
+                    self.copy_exclusion
+                        .as_ref()
+                        .context("backup_copy_exclusion_missing")?,
+                    &rights[2]
+                )?
+                && same_copy_file_data(
+                    self.copy_source_page
+                        .as_ref()
+                        .context("backup_copy_page_missing")?,
+                    &rights[3]
+                )?,
+            "backup_copy_resource_changed"
+        );
+        let image = self.copy_packet_data.as_ref().expect("retained capture");
+        require_copy_image_profile_data(&rights[1], &image.image)?;
+        if let Some(expected) = &self.copy_source_envelope {
+            ensure!(
+                observe_copy_source_envelope_data(
+                    self.copy_source_page.as_ref().expect("same source page"),
+                    original
+                )? == *expected,
+                "backup_copy_source_page_changed"
+            );
+        }
+        Ok(())
+    }
+
+    fn prepare_private_page_fixed(
+        &mut self,
+        issuer: &mut IssuerOwner,
+        state: &mut IssuerState,
+        native: &mut IssuerConnectionAttempt,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        ensure!(
+            !std::mem::replace(&mut self.copy_page_attempted, true)
+                && self.copy_context_checked
+                && self.copy_validated.as_ref().is_some_and(Result::is_ok)
+                && self.copy_page_envelope.is_none(),
+            "backup_copy_page_spent"
+        );
+        self.post_copy_boundary(issuer, state, native, original, costs)?;
+        let binding = self
+            .copy_binding
+            .context("backup_copy_verified_binding_missing")?;
+        #[cfg(not(all(target_arch = "x86_64", target_has_atomic = "8")))]
+        {
+            let _ = binding;
+            anyhow::bail!("backup_completion_platform_unsupported");
+        }
+        #[cfg(all(target_arch = "x86_64", target_has_atomic = "8"))]
+        {
+            ensure!(self.copy_page.is_none(), "backup_copy_page_occupied");
+            // Completed independent byte validation precedes Binding, source
+            // page validation and this fresh issuer-private writer, in order.
+            ensure!(
+                self.copy_source_received.is_none(),
+                "backup_copy_source_validation_spent"
+            );
+            self.copy_source_received = Some(day2_completion_page::ReceivedData::capture_data(
+                rustix::io::fcntl_dupfd_cloexec(
+                    self.copy_source_page.as_ref().expect("same source page"),
+                    0,
+                )?,
+            ));
+            self.copy_source_received
+                .as_mut()
+                .expect("retained actual received page")
+                .validate_data(
+                    self.copy_source_envelope
+                        .as_ref()
+                        .expect("same actual source envelope")
+                        .bytes_data()?,
+                    binding,
+                )?;
+            ensure!(
+                self.copy_source_received
+                    .as_ref()
+                    .expect("same received page")
+                    .state_data()?
+                    == day2_completion_page::StateData::Pending,
+                "backup_copy_source_not_pending"
+            );
+            self.post_copy_boundary(issuer, state, native, original, costs)?;
+            self.copy_page = Some(day2_completion_page::FreshPage::create(binding)?);
+            self.copy_page_envelope = Some(backup_handoff::EnvelopeData::from_bytes_data(
+                self.copy_page
+                    .as_ref()
+                    .expect("retained actual fresh page")
+                    .pending_envelope_data(),
+            ));
+            ensure!(
+                self.copy_page_envelope != self.copy_source_envelope,
+                "backup_copy_page_alias"
+            );
+            self.post_copy_boundary(issuer, state, native, original, costs)
+        }
+    }
+
     pub(super) fn refuse(&mut self) {
+        self.copy_context_checked = false;
+        if let Some(anchors) = &mut self.copy_anchors {
+            anchors.refuse_copy();
+        }
+        if let Some(reader) = &mut self.copy_reader {
+            reader.refuse_data();
+        }
+        if let Some(whole) = &mut self.copy_validated {
+            match whole {
+                Ok(reader) => reader.refuse_data(),
+                Err(reader) => reader.refuse_data(),
+            }
+        }
         self.greeting_receive.refuse();
         self.capture_receive.refuse();
         self.preparation_narrow.refuse();
@@ -453,10 +1383,131 @@ impl CourierAttempt {
     }
 }
 
+/// No positive supplier exists for this prerequisite. Keeping this fixed
+/// refusal independent of DATA/state prevents a fixture, signature or flag
+/// from opening Ready transmission or a FourRights wait.
+fn require_copy_prerequisites_closed() -> Result<()> {
+    anyhow::bail!("native_backup_issuer_ready_unavailable")
+}
+
+// The concrete operation's returned owned value/error survives the mandatory
+// independent native post. Never replace an earlier primary or unwind.
+fn settle_copy_value<T>(
+    requested: std::thread::Result<Result<T>>,
+    post: std::thread::Result<Result<()>>,
+) -> Result<T> {
+    match requested {
+        Err(panic) => std::panic::resume_unwind(panic),
+        Ok(Err(error)) => Err(error),
+        Ok(Ok(value)) => match post {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(result) => {
+                result?;
+                Ok(value)
+            }
+        },
+    }
+}
+
+fn same_copy_file_data(a: &File, b: &impl AsFd) -> Result<bool> {
+    let a_stat = rustix::fs::fstat(a)?;
+    let b_stat = rustix::fs::fstat(b)?;
+    Ok(a_stat.st_dev == b_stat.st_dev
+        && a_stat.st_ino == b_stat.st_ino
+        && a_stat.st_mode == b_stat.st_mode
+        && a_stat.st_uid == b_stat.st_uid
+        && a_stat.st_gid == b_stat.st_gid
+        && a_stat.st_size == b_stat.st_size
+        && rustix::io::fcntl_getfd(a)?.contains(rustix::io::FdFlags::CLOEXEC)
+        && rustix::io::fcntl_getfd(b)?.contains(rustix::io::FdFlags::CLOEXEC))
+}
+
+fn require_copy_image_profile_data(file: &impl AsFd, frame: &[u8; 96]) -> Result<()> {
+    use rustix::fs::{FileType, OFlags, SealFlags};
+    let stat = rustix::fs::fstat(file)?;
+    let seals = SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL;
+    ensure!(
+        FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+            && stat.st_uid == 10001
+            && stat.st_gid == 10001
+            && u64::try_from(stat.st_size)? == u64::from_le_bytes(frame[64..72].try_into()?)
+            && stat.st_dev == u64::from_le_bytes(frame[72..80].try_into()?)
+            && stat.st_ino == u64::from_le_bytes(frame[80..88].try_into()?)
+            && rustix::fs::fcntl_getfl(file)? & OFlags::ACCMODE == OFlags::RDONLY
+            && rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC)
+            && rustix::fs::fcntl_get_seals(file)?.contains(seals),
+        "backup_copy_image_profile"
+    );
+    Ok(())
+}
+
+/// Public fixed page DATA only: actual kernel identity, exact header and
+/// pending byte. No Binding, native creator or validated-page owner is made.
+fn observe_copy_source_envelope_data(
+    file: &File,
+    original: &mut NativeAcquisition,
+) -> Result<backup_handoff::EnvelopeData> {
+    use rustix::fs::{FileType, OFlags, SealFlags};
+    use std::os::unix::fs::FileExt;
+    let profile = || -> Result<rustix::fs::Stat> {
+        let stat = rustix::fs::fstat(file)?;
+        let seals = SealFlags::SHRINK | SealFlags::GROW | SealFlags::FUTURE_WRITE | SealFlags::SEAL;
+        ensure!(
+            FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                && stat.st_uid == 10001
+                && stat.st_gid == 10001
+                && stat.st_size == day2_completion_page::PAGE_BYTES as i64
+                && rustix::fs::fcntl_getfl(file)? & OFlags::ACCMODE == OFlags::RDONLY
+                && rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC)
+                && rustix::fs::fcntl_get_seals(file)? == seals,
+            "backup_copy_source_page_profile"
+        );
+        Ok(stat)
+    };
+    let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        original.remaining()?;
+        let before = profile()?;
+        let mut frame = [0; day2_completion_page::FRAME_BYTES];
+        ensure!(
+            file.read_at(&mut frame[..352], 0)? == 352,
+            "backup_copy_source_header_short"
+        );
+        ensure!(
+            &frame[..16] == b"DAY2COMPLETEPAGE"
+                && frame[16] == 1
+                && frame[17..32].iter().all(|b| *b == 0),
+            "backup_copy_source_header"
+        );
+        let mut state = [255];
+        ensure!(
+            file.read_at(&mut state, (day2_completion_page::PAGE_BYTES - 1) as u64)? == 1
+                && state == [0],
+            "backup_copy_source_not_pending"
+        );
+        frame[352..360].copy_from_slice(&before.st_dev.to_le_bytes());
+        frame[360..].copy_from_slice(&before.st_ino.to_le_bytes());
+        let after = profile()?;
+        ensure!(
+            before.st_dev == after.st_dev && before.st_ino == after.st_ino,
+            "backup_copy_source_page_changed"
+        );
+        original.remaining()?;
+        Ok(backup_handoff::EnvelopeData::from_bytes_data(frame))
+    }));
+    let post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| profile().map(|_| ())));
+    settle_copy_value(requested, post)
+}
+
 struct Enrollment {
     public_key: String,
     process: ProcessData,
     runtime: RuntimeBinding,
+    // One exact historical observer context with its REAL received native
+    // actors. Only the whole request's post/health/final-original success can
+    // install these; DATA alone cannot reconstruct or replenish this slot.
+    backup_intent: Option<String>,
+    backup_anchors: Option<ForwardedJobAnchors>,
+    backup_spent: bool,
 }
 
 /// One generation's existing service state. It is captured once from the real
@@ -498,6 +1549,112 @@ impl IssuerState {
             self.refused = true;
         }
         checked
+    }
+
+    /// Called only by the SAME whole request after all its independent posts
+    /// and parent health succeeded. Preserve the actual Bind SCM_PIDFD and
+    /// both Job roots, rather than interpreting old ProcessData as a grant.
+    pub(super) fn retain_backup_observer_after_posts(
+        &mut self,
+        issuer: &IssuerOwner,
+        attempt: &mut IssuerConnectionAttempt,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        if attempt.observer_entry.is_none() && attempt.observer_intent.is_none() {
+            return Ok(());
+        }
+        self.require_issuer(issuer)?;
+        let identity = attempt
+            .observer_entry
+            .context("native_backup_observer_entry_missing")?;
+        let entry = self
+            .enrolled
+            .get_mut(&identity)
+            .context("native_backup_observer_entry_missing")?;
+        let peer = attempt
+            .peer
+            .as_ref()
+            .context("native_backup_observer_controller_missing")?;
+        ensure!(
+            identity.2 == NativeRole::EpochController
+                && entry.process == *peer.data()
+                && attempt.observer_intent.is_some()
+                && attempt.anchors.is_some()
+                && entry.backup_intent.is_none()
+                && entry.backup_anchors.is_none()
+                && !entry.backup_spent,
+            "native_backup_observer_context_occupied_or_changed"
+        );
+        // This is the SAME old request, sampled after its separate health
+        // acquisition. No fresh original can publish an expired observation.
+        original.remaining()?;
+        // Prevalidated inert whole moves only after the last fallible check.
+        entry.backup_intent = attempt.observer_intent.take();
+        entry.backup_anchors = attempt.anchors.take();
+        attempt.observer_entry = None;
+        Ok(())
+    }
+
+    /// One fixed whole move selected by the ACTUAL forwarded endpoint's
+    /// kernel peer, never a key or PID declared in Pending. The destination
+    /// stays in the same courier root through every later independent post.
+    fn move_copy_creator_into(
+        &mut self,
+        issuer: &IssuerOwner,
+        courier: &mut CourierAttempt,
+    ) -> Result<()> {
+        self.require_issuer(issuer)?;
+        self.issuance.require_open()?;
+        let endpoint = courier
+            .copy_endpoint
+            .as_ref()
+            .context("backup_copy_endpoint_missing")?;
+        let credentials =
+            nix::sys::socket::getsockopt(endpoint, nix::sys::socket::sockopt::PeerCredentials)?;
+        let pid = u32::try_from(credentials.pid())?;
+        ensure!(
+            pid > 0 && credentials.uid() == 10001 && credentials.gid() == 10001,
+            "backup_copy_controller_endpoint_changed"
+        );
+        let mut identities = self
+            .enrolled
+            .keys()
+            .filter(|(process, _, role)| *process == pid && *role == NativeRole::EpochController);
+        let identity = *identities
+            .next()
+            .context("backup_copy_controller_not_enrolled")?;
+        ensure!(
+            identities.next().is_none(),
+            "backup_copy_controller_ambiguous"
+        );
+        let entry = self
+            .enrolled
+            .get_mut(&identity)
+            .expect("selected actual enrolled entry");
+        ensure!(
+            !entry.backup_spent
+                && entry.backup_anchors.is_some()
+                && entry.backup_intent.is_some()
+                && courier.copy_anchors.is_none()
+                && courier.copy_intent.is_none()
+                && courier.copy_key.is_none()
+                && courier.copy_controller.is_none()
+                && courier.copy_runtime.is_none(),
+            "backup_copy_creator_spent_or_occupied"
+        );
+        // Spend the selected entry before allocation or any move. An unwind
+        // retains the old anchors here, but can never rearm this context.
+        entry.backup_spent = true;
+        // All allocating copies still precede the first inert whole take.
+        let key = entry.public_key.clone();
+        let controller = entry.process.clone();
+        let runtime = entry.runtime.clone();
+        courier.copy_key = Some(key);
+        courier.copy_controller = Some(controller);
+        courier.copy_runtime = Some(runtime);
+        courier.copy_intent = entry.backup_intent.take();
+        courier.copy_anchors = entry.backup_anchors.take();
+        Ok(())
     }
 }
 
@@ -983,6 +2140,8 @@ pub(super) struct IssuerConnectionAttempt {
     backup_raw: Option<rustix::net::ReceivedPidfdRightsPacket>,
     backup_packet: Option<Packet>,
     anchors: Option<ForwardedJobAnchors>,
+    observer_entry: Option<(u32, u64, NativeRole)>,
+    observer_intent: Option<String>,
     socket: Option<std::rc::Rc<std::fs::File>>,
     original: Option<super::owner::BackupSubmitOriginal>,
     hello_attempted: bool,
@@ -1042,6 +2201,8 @@ impl IssuerConnectionAttempt {
             backup_raw: None,
             backup_packet: None,
             anchors: None,
+            observer_entry: None,
+            observer_intent: None,
             socket: None,
             original: None,
             hello_attempted: false,
@@ -1786,6 +2947,9 @@ pub(super) fn serve(
         public_key,
         process: peer.data().clone(),
         runtime,
+        backup_intent: None,
+        backup_anchors: None,
+        backup_spent: false,
     });
     costs.measure(Operation::ParentBeforePublish, || {
         issuer
@@ -2983,7 +4147,13 @@ fn backup_observe(
             .get(&key)
             .context("native_backup_enrolled_controller_required")?;
         ensure!(
-            existing.public_key == hello.public_key && existing.process == *controller.data(),
+            existing.public_key == hello.public_key
+                && existing.process == *controller.data()
+                && existing.backup_intent.is_none()
+                && existing.backup_anchors.is_none()
+                && !existing.backup_spent
+                && attempt.observer_entry.is_none()
+                && attempt.observer_intent.is_none(),
             "native_backup_controller_changed"
         );
         runtime::require_common(controller.data(), &issuer.certificate.data.process)?;
@@ -3128,6 +4298,10 @@ fn backup_observe(
             .parent
             .check_identity(original, &costs.hashes(Subject::ParentBefore))?;
         original.remaining()?;
+        // Still provisional: outer Root posts/health and its final SAME old
+        // original check must succeed before any state entry owns this pair.
+        attempt.observer_entry = Some(key);
+        attempt.observer_intent = Some(hello.intent);
         Ok(())
     })();
     if requested.is_err() {
@@ -3161,6 +4335,15 @@ mod retained_restore_app_tests {
 #[cfg(test)]
 mod courier_clock_data_tests {
     use super::*;
+
+    #[test]
+    fn closed_copy_prerequisite_always_refuses_without_native_owner_construction() {
+        for _ in 0..32 {
+            let error = require_copy_prerequisites_closed().unwrap_err();
+            assert_eq!(error.to_string(), "native_backup_issuer_ready_unavailable");
+        }
+    }
+
     fn data() -> protocol::ProcessData {
         protocol::ProcessData {
             process: 7,

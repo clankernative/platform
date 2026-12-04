@@ -5,6 +5,69 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Fixed procfs observation DATA for the actual held exclusion descriptor.
+/// This never acquires, converts or repairs a lock, and proves neither source
+/// ownership nor past continuity. The native caller supplies facts freshly
+/// collected from the same retained File and the same checked proc PID view.
+pub(super) fn require_backup_exclusion_fdinfo_data(
+    bytes: &[u8],
+    creator: u32,
+    expected: (u32, u32, u64, u64, u64),
+) -> Result<()> {
+    let (major, minor, inode, mount, flags) = expected;
+    ensure!(
+        bytes.len() <= 4096 && creator > 0 && creator <= i32::MAX as u32,
+        "backup_exclusion_fdinfo_bound"
+    );
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| anyhow::anyhow!("backup_exclusion_fdinfo_encoding"))?;
+    ensure!(
+        text.ends_with('\n')
+            && text.is_ascii()
+            && text.bytes().all(|b| b >= 32 || b == b'\t' || b == b'\n'),
+        "backup_exclusion_fdinfo_encoding"
+    );
+    let mut fields = BTreeMap::new();
+    for line in text.lines() {
+        let (name, value) = line
+            .split_once(':')
+            .ok_or_else(|| anyhow::anyhow!("backup_exclusion_fdinfo_field"))?;
+        ensure!(
+            matches!(name, "pos" | "flags" | "mnt_id" | "ino" | "lock")
+                && fields.insert(name, value.trim()).is_none(),
+            "backup_exclusion_fdinfo_field"
+        );
+    }
+    ensure!(fields.len() == 5, "backup_exclusion_fdinfo_field");
+    let value = |name| {
+        fields
+            .get(name)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("backup_exclusion_fdinfo_field"))
+    };
+    decimal::<u64>(value("pos")?)?;
+    ensure!(
+        value("flags")? == format!("0{flags:o}")
+            && decimal::<u64>(value("mnt_id")?)? == mount
+            && decimal::<u64>(value("ino")?)? == inode,
+        "backup_exclusion_fdinfo_identity"
+    );
+    let lock = value("lock")?.split_ascii_whitespace().collect::<Vec<_>>();
+    ensure!(
+        lock.len() == 8
+            && lock[0] == "1:"
+            && lock[1] == "FLOCK"
+            && lock[2] == "ADVISORY"
+            && lock[3] == "WRITE"
+            && decimal::<u32>(lock[4])? == creator
+            && lock[5] == format!("{major:02x}:{minor:02x}:{inode}")
+            && lock[6] == "0"
+            && lock[7] == "EOF",
+        "backup_exclusion_fdinfo_lock"
+    );
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TaskFacts {
@@ -437,5 +500,212 @@ mod tests {
             compare_all(&seed.to_string());
             compare_all(&format!("-{}", seed));
         }
+    }
+}
+
+#[cfg(test)]
+mod backup_exclusion_fdinfo_tests {
+    use super::require_backup_exclusion_fdinfo_data as check;
+
+    const GOOD: &str = "pos:\t0\nflags:\t02100002\nmnt_id:\t27\nino:\t901\nlock:\t1: FLOCK  ADVISORY  WRITE 123 08:01:901 0 EOF\n";
+    const EXPECTED: (u32, u32, u64, u64, u64) = (8, 1, 901, 27, 0o2100002);
+
+    #[test]
+    fn one_exact_exclusive_whole_file_flock_is_only_observation_data() {
+        assert!(check(GOOD.as_bytes(), 123, EXPECTED).is_ok());
+        for field in [
+            "pos:\t0\n",
+            "flags:\t02100002\n",
+            "mnt_id:\t27\n",
+            "ino:\t901\n",
+            "lock:\t1: FLOCK  ADVISORY  WRITE 123 08:01:901 0 EOF\n",
+        ] {
+            assert!(check(GOOD.replace(field, "").as_bytes(), 123, EXPECTED).is_err());
+            assert!(check(format!("{GOOD}{field}").as_bytes(), 123, EXPECTED).is_err());
+        }
+        for (from, to) in [
+            ("1: FLOCK", "2: FLOCK"),
+            ("FLOCK", "POSIX"),
+            ("FLOCK", "OFDLCK"),
+            ("ADVISORY", "MANDATORY"),
+            ("WRITE", "READ"),
+            ("123 ", "124 "),
+            ("123 ", "-1 "),
+            ("123 ", "0123 "),
+            ("08:01:901", "08:02:901"),
+            ("08:01:901", "08:01:902"),
+            ("0 EOF", "1 EOF"),
+            ("0 EOF", "0 99"),
+            ("mnt_id:\t27", "mnt_id:\t28"),
+            ("ino:\t901", "ino:\t902"),
+            ("02100002", "0100002"),
+            ("pos:\t0", "pos:\t-1"),
+        ] {
+            let changed = GOOD.replacen(from, to, 1);
+            assert_ne!(changed, GOOD);
+            assert!(check(changed.as_bytes(), 123, EXPECTED).is_err(), "{from}");
+        }
+        assert!(check(GOOD.as_bytes(), 124, EXPECTED).is_err());
+        assert!(check(GOOD.as_bytes(), 0, EXPECTED).is_err());
+    }
+
+    #[test]
+    fn truncated_extra_unknown_control_and_oversized_fdinfo_refuse() {
+        for length in 0..GOOD.len() {
+            assert!(check(&GOOD.as_bytes()[..length], 123, EXPECTED).is_err());
+        }
+        for suffix in [
+            "unknown:\t0\n",
+            "\n",
+            "lock:\t1: FLOCK ADVISORY WRITE 123 08:01:901 0 EOF\n",
+        ] {
+            assert!(check(format!("{GOOD}{suffix}").as_bytes(), 123, EXPECTED).is_err());
+        }
+        for bad in [
+            GOOD.replace("WRITE", "WR\0ITE"),
+            GOOD.replace('\n', "\r\n"),
+            GOOD.replace("123 ", "١٢٣ "),
+            format!("{GOOD}{}", " ".repeat(4097)),
+        ] {
+            assert!(check(bad.as_bytes(), 123, EXPECTED).is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn observe_mechanical_fd(actual: &std::fs::File, locker: u32) -> anyhow::Result<()> {
+        use std::os::fd::AsRawFd;
+        // Test-only mechanical proc read. Production retains its rooted proc
+        // view, SAME original, fixed bound and independent native posts.
+        let stat = rustix::fs::statx(
+            actual,
+            "",
+            rustix::fs::AtFlags::EMPTY_PATH,
+            rustix::fs::StatxFlags::BASIC_STATS | rustix::fs::StatxFlags::MNT_ID,
+        )?;
+        let flags =
+            u64::from((rustix::fs::fcntl_getfl(actual)? | rustix::fs::OFlags::CLOEXEC).bits());
+        let bytes = std::fs::read(format!("/proc/self/fdinfo/{}", actual.as_raw_fd()))?;
+        check(
+            &bytes,
+            locker,
+            (
+                stat.stx_dev_major,
+                stat.stx_dev_minor,
+                stat.stx_ino,
+                stat.stx_mnt_id,
+                flags,
+            ),
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_received_ofd_observation_distinguishes_dup_from_new_open_and_never_repairs_unlock()
+    -> anyhow::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("exclusion");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let duplicate = file.try_clone()?;
+        let independent = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        // These are explicit mechanical fixture effects, never a native
+        // Source/request/creator owner or production lock acquisition.
+        file.lock()?;
+        let observe = |actual: &std::fs::File| observe_mechanical_fd(actual, std::process::id());
+        observe(&file)?;
+        observe(&duplicate)?;
+        assert!(
+            observe(&independent).is_err(),
+            "same inode is not the same locked OFD"
+        );
+        file.unlock()?;
+        assert!(observe(&file).is_err());
+        assert!(observe(&duplicate).is_err());
+        // A real independent lock still succeeds: the read-only observer did
+        // not silently reacquire/convert the old file's missing lock.
+        independent.try_lock()?;
+        assert!(observe(&file).is_err());
+        observe(&independent)?;
+        independent.unlock()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_locked_duplicate_outlives_original_but_last_drop_releases_without_repair()
+    -> anyhow::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("exclusion");
+        let original = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let duplicate = original.try_clone()?;
+        let contender = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        original.try_lock()?;
+        drop(original);
+        observe_mechanical_fd(&duplicate, std::process::id())?;
+        assert!(
+            matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            "held duplicate still excludes a new OFD"
+        );
+        assert!(observe_mechanical_fd(&contender, std::process::id()).is_err());
+        drop(duplicate);
+        contender.try_lock()?;
+        observe_mechanical_fd(&contender, std::process::id())?;
+        contender.unlock()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_replaced_name_and_wrong_expected_locker_cannot_describe_the_held_exclusion()
+    -> anyhow::Result<()> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("exclusion");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        held.try_lock()?;
+        observe_mechanical_fd(&held, std::process::id())?;
+        let wrong_expected_locker = std::process::id().checked_add(1).unwrap();
+        assert!(observe_mechanical_fd(&held, wrong_expected_locker).is_err());
+        std::fs::rename(&path, directory.path().join("old-exclusion"))?;
+        let replacement = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let old = held.metadata()?;
+        let named = std::fs::metadata(&path)?;
+        assert_ne!((old.dev(), old.ino()), (named.dev(), named.ino()));
+        // fdinfo alone still describes the old locked OFD. It does not prove
+        // a canonical pathname or a continuing native source/creator loan.
+        observe_mechanical_fd(&held, std::process::id())?;
+        assert!(observe_mechanical_fd(&replacement, std::process::id()).is_err());
+        replacement.try_lock()?;
+        observe_mechanical_fd(&replacement, std::process::id())?;
+        held.unlock()?;
+        replacement.unlock()?;
+        Ok(())
     }
 }
