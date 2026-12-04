@@ -660,7 +660,7 @@ mod backup_exclusion_fdinfo_tests {
         drop(original);
         observe_mechanical_fd(&duplicate, std::process::id())?;
         assert!(
-            contender.try_lock().is_err(),
+            matches!(contender.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
             "held duplicate still excludes a new OFD"
         );
         assert!(observe_mechanical_fd(&contender, std::process::id()).is_err());
