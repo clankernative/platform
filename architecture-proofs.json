@@ -11498,10 +11498,21 @@
         "fn check_window (& mut self) -> Result < () >",
         "fn connect_and_send_hello (& mut self) -> Result < () >",
         "pub (super) fn connect_hello () -> Result < Self >",
+        "fn handoff_capture_closed (& mut self) -> Result < () >",
+        "fn narrow_ready_original (& mut self) -> Result < () >",
+        "fn post_courier_capture_packets (& mut self) -> Result < () >",
+        "fn post_courier_connector (& mut self) -> Result < () >",
+        "fn post_courier_message (& mut self) -> Result < () >",
+        "fn post_courier_originals (& mut self) -> Result < () >",
+        "fn post_courier_ready_job (& mut self) -> Result < () >",
+        "fn post_courier_socket (& mut self) -> Result < () >",
         "fn post_reviewed_self (& mut self) -> std :: thread :: Result < Result < () > >",
+        "fn receive_courier_ready_once (& mut self) -> Result < () >",
         "pub (super) fn receive_offer_data (& mut self) -> Result < () >",
         "fn receive_offer_once (& mut self) -> Result < () >",
-        "fn refuse (& mut self)"
+        "pub (super) fn receive_ready_and_handoff_closed (& mut self) -> Result < std :: convert :: Infallible >",
+        "fn refuse (& mut self)",
+        "fn require_courier_context (& mut self) -> Result < () >"
       ],
       "factories": [
         {
@@ -11540,7 +11551,43 @@
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn handoff_capture_closed (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn narrow_ready_original (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_capture_packets (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_connector (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_message (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_originals (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_ready_job (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn post_courier_socket (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
           "signature": "fn post_reviewed_self (& mut self) -> std :: thread :: Result < Result < () > >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn receive_courier_ready_once (& mut self) -> Result < () >"
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
@@ -11552,7 +11599,15 @@
         },
         {
           "owner": "UnadmittedScheduledBackupClient",
+          "signature": "fn require_courier_context (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
           "signature": "pub (super) fn receive_offer_data (& mut self) -> Result < () >"
+        },
+        {
+          "owner": "UnadmittedScheduledBackupClient",
+          "signature": "pub (super) fn receive_ready_and_handoff_closed (& mut self) -> Result < std :: convert :: Infallible >"
         }
       ],
       "proof_uses": [],
