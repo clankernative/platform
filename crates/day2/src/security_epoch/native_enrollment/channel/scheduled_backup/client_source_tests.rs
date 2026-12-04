@@ -1511,13 +1511,21 @@ fn actual_unadmitted_client_installs_one_fixed_socket_and_spends_hello_before_se
         );
     }
     let moved = hello
-        .replacen(&mutation_fragment("self.socket = Some(File::from(socket));"), "", 1)
+        .replacen(
+            &mutation_fragment("self.socket = Some(File::from(socket));"),
+            "",
+            1,
+        )
         .replacen(
             &mutation_fragment("configure(socket)?;"),
             &mutation_fragment("configure(socket)?; self.socket = Some(File::from(socket));"),
             1,
         );
-    assert!(!fixed_hello(&replace_body(SOURCE, "connect_and_send_hello", &moved)));
+    assert!(!fixed_hello(&replace_body(
+        SOURCE,
+        "connect_and_send_hello",
+        &moved
+    )));
     // Mutate the real Hello body,
     // rather than relying on the first loop/break anywhere in the source file.
     assert_eq!(hello.matches("loop {").count(), 1);
