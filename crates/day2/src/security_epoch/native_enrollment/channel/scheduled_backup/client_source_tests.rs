@@ -155,6 +155,59 @@ fn courier_socket_post_contract(source: &str) -> bool {
     root_tokens(actual.block.to_token_stream()) == root_tokens(expected.to_token_stream())
 }
 
+fn courier_packet_receive_contract(source: &str) -> bool {
+    let Some(actual) = courier_free_function(source, "receive_ready_packet_once_data") else { return false; };
+    let expected: syn::ItemFn = syn::parse_quote! {
+        fn receive_ready_packet_once_data(
+            socket: &File,
+            receive: &mut net::PidfdReceiveAttempt,
+            packet: &mut Option<net::ReceivedPidfdTransferPacket>,
+            wire: &mut [u8; backup_handoff::MAX_COURIER_READY_BYTES],
+            original: &mut NativeAcquisition,
+        ) -> Result<()> {
+            ensure!(packet.is_none(), "backup_courier_ready_packet_occupied");
+            wait(socket, PollFlags::IN, original)?;
+            original.remaining()?;
+            receive.receive_once(socket, &mut [IoSliceMut::new(wire)], net::PidfdReceiveProfile::NoRights)?;
+            *packet = receive.take_validated_data();
+            let Some(net::ReceivedPidfdTransferPacket::NoRights(actual)) = packet else {
+                anyhow::bail!("backup_courier_ready_profile");
+            };
+            ensure!(actual.bytes > 0 && actual.bytes <= wire.len(), "backup_courier_ready_bound");
+            original.remaining().map(|_| ())
+        }
+    };
+    matches!(actual.vis, syn::Visibility::Inherited)
+        && root_tokens(actual.sig.to_token_stream()) == root_tokens(expected.sig.to_token_stream())
+        && root_tokens(actual.block.to_token_stream()) == root_tokens(expected.block.to_token_stream())
+}
+
+#[test]
+fn actual_mechanical_ready_receive_has_fixed_profile_bound_same_clock_and_whole_packet_custody() {
+    assert!(courier_packet_receive_contract(SOURCE));
+    let actual = courier_free_function(SOURCE, "receive_ready_packet_once_data").unwrap();
+    let body = actual.block.to_token_stream().to_string();
+    for (from, to) in [
+        ("net::PidfdReceiveProfile::NoRights", "net::PidfdReceiveProfile::OneRight"),
+        ("*packet=receive.take_validated_data();", "let _packet=receive.take_validated_data();"),
+        ("wait(socket,PollFlags::IN,original)?;", "wait(socket,PollFlags::IN,&mut fresh)?;"),
+        ("actual.bytes>0&&actual.bytes<=wire.len()", "true"),
+        ("original.remaining().map(|_|())", "Ok(())"),
+    ] {
+        let from = from.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        let to = to.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        assert_eq!(body.matches(&from).count(), 1);
+        let mut file = syn::parse_file(SOURCE).unwrap();
+        for item in &mut file.items {
+            if let syn::Item::Fn(function) = item
+                && function.sig.ident == "receive_ready_packet_once_data" {
+                function.block = syn::parse_str(&body.replacen(&from, &to, 1)).unwrap();
+            }
+        }
+        assert!(!courier_packet_receive_contract(&file.to_token_stream().to_string()), "{from}");
+    }
+}
+
 #[test]
 fn actual_closed_courier_receiver_pins_all_missing_prerequisites_and_independent_posts() {
     assert!(closed_courier_receiver_contract(SOURCE));
