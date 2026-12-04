@@ -1310,7 +1310,7 @@ pub(in crate::security_epoch) fn decode_capture_data(bytes: &[u8]) -> Result<Cap
 /// Separate fixed-purpose DATA frame, never an enrollment/serving bound change.
 pub(in crate::security_epoch::native_enrollment) const MAX_COURIER_READY_BYTES: usize =
     super::MAX_PACKET;
-const COURIER_READY_PURPOSE: &str = "scheduled-backup-courier-ready-v1";
+pub(in crate::security_epoch::native_enrollment) const COURIER_READY_PURPOSE: &str = "scheduled-backup-courier-ready-v1";
 const COURIER_READY_KIND: &str = "scheduled_backup_courier_ready_v1";
 
 /// Untrusted comparison DATA only. Contains no handle, clock or permission.
