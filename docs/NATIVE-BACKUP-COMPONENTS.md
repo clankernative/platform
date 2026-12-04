@@ -7,6 +7,16 @@ live supplier is installed. The scheduled requester policy was adopted on
 November 22, 2026; adoption alone does not supply its native owners. Ordinary
 native-backup refusal and schedule suspension remain in place.
 
+The scheduled CLI's final parent error line is bounded to 128 bytes including its prefix and
+newline. It contains only fixed format/kind fields and a closed category from an
+actual typed IO error, or `other`; unknown errors are never formatted or walked
+through foreign sources. Paths, provider bodies, credentials and arbitrary error
+messages are excluded. The primary error and failure exit remain unchanged.
+This reports a local error, never remote absence, a known disposition or retry
+permission. Workflow/child stderr and success summaries have separate open F
+allowlist work. The success ABI and rollout consumer are unchanged; genuine
+native qualification remains open.
+
 The RAM copier exclusively borrows the real read-only SQLite transaction, pins
 its main snapshot, and copies at most sixteen pages per explicit step. The borrow
 prevents ROLLBACK/BEGIN substitution through that transaction. Size/progress,

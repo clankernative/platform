@@ -460,14 +460,30 @@ fn unsecured_restore_refuses_target_runtime_only_history_before_output_mutation(
 /// CLI options are refused before consulting the image's fixed installed runner.
 #[test]
 fn online_backup_cli_refuses_incomplete_or_invalid_upload_options() -> Result<()> {
+    let refusal_line = concat!(
+        "day2-backup: ",
+        r#"{"format":1,"kind":"scheduled_backup_error","category":"other"}"#,
+        "\n"
+    )
+    .as_bytes();
+    let require_refused = |output: &std::process::Output| {
+        assert!(
+            !output.status.success(),
+            "malformed backup options succeeded"
+        );
+        assert!(output.stdout.is_empty(), "refused backup emitted stdout");
+        assert!(
+            output.stderr.as_slice() == refusal_line,
+            "refused backup did not emit exactly the closed error record"
+        );
+    };
     let binary = env!("CARGO_BIN_EXE_day2-backup");
     let scratch = tempfile::tempdir()?;
     let runtime = development::create(&artifact()?, &scratch.path().join("instance"), None)?;
     let usage = std::process::Command::new(binary)
         .arg(runtime.instance_path())
         .output()?;
-    assert!(!usage.status.success());
-    assert!(String::from_utf8_lossy(&usage.stderr).contains("usage: day2-backup"));
+    require_refused(&usage);
     // Upload options are checked before any snapshot is taken.
     for options in [
         &["--upload-gcs", "example-backups"][..],
@@ -493,7 +509,7 @@ fn online_backup_cli_refuses_incomplete_or_invalid_upload_options() -> Result<()
             .arg("--operation-lock")
             .args(options)
             .output()?;
-        assert!(!result.status.success() && result.stdout.is_empty());
+        require_refused(&result);
         assert!(!refused.exists());
     }
     Ok(())
