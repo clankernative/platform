@@ -136,14 +136,33 @@ fn job_label_slot_parser_is_canonical_checked_and_never_a_scheduler_proof() -> R
         ("calendar-backup-29922780", "2026-11-22T17:00:00Z"),
         ("calendar-backup-1", "1970-01-01T00:01:00Z"),
     ] {
-        assert_eq!(slot_from_job_name_data("calendar-backup", name)?.0, expected);
+        assert_eq!(
+            slot_from_job_name_data("calendar-backup", name)?.0,
+            expected
+        );
     }
-    for name in ["calendar-backup", "calendar-backup-", "other-29922780", "calendar-backupx-29922780",
-        "calendar-backup-029922780", "calendar-backup-+1", "calendar-backup--1", "calendar-backup-1x",
-        "calendar-backup-1-2", "calendar-backup-1.0", "calendar-backup-1\n", "calendar-backup- 1",
-        "calendar-backup-١", "calendar-backup-18446744073709551615", "calendar-backup-18446744073709551616",
-        "calendar-backup-4223371680"] {
-        assert!(slot_from_job_name_data("calendar-backup", name).is_err(), "{name}");
+    for name in [
+        "calendar-backup",
+        "calendar-backup-",
+        "other-29922780",
+        "calendar-backupx-29922780",
+        "calendar-backup-029922780",
+        "calendar-backup-+1",
+        "calendar-backup--1",
+        "calendar-backup-1x",
+        "calendar-backup-1-2",
+        "calendar-backup-1.0",
+        "calendar-backup-1\n",
+        "calendar-backup- 1",
+        "calendar-backup-١",
+        "calendar-backup-18446744073709551615",
+        "calendar-backup-18446744073709551616",
+        "calendar-backup-4223371680",
+    ] {
+        assert!(
+            slot_from_job_name_data("calendar-backup", name).is_err(),
+            "{name}"
+        );
     }
     // A manual actor can pick this exact name. Parsing is only an earlier
     // expectation; actual authenticated CREATE remains separately unavailable.
@@ -161,13 +180,18 @@ fn actual_job_annotation_must_match_name_exactly_and_manual_from_cronjob_refuses
         assert!(changed.check_pre_observation().is_err());
     }
     let mut manual = Fixture::new()?;
-    manual.objects[3]["metadata"]["annotations"]["cronjob.kubernetes.io/instantiate"] = json!("manual");
-    assert!(manual.check_pre_observation().is_err(), "manual --from=cronjob is not scheduled");
+    manual.objects[3]["metadata"]["annotations"]["cronjob.kubernetes.io/instantiate"] =
+        json!("manual");
+    assert!(
+        manual.check_pre_observation().is_err(),
+        "manual --from=cronjob is not scheduled"
+    );
     Ok(())
 }
 
 #[test]
-fn complete_constructor_uses_only_selected_request_and_keeps_source_current_check_separate() -> Result<()> {
+fn complete_constructor_uses_only_selected_request_and_keeps_source_current_check_separate()
+-> Result<()> {
     let fixture = Fixture::new()?;
     let offer = offer_data();
     let bytes = fixture.complete(&offer)?;
@@ -179,15 +203,66 @@ fn complete_constructor_uses_only_selected_request_and_keeps_source_current_chec
     assert_eq!(parsed.destination.bucket, fixture.policy.request.bucket);
     assert_eq!(parsed.destination.readers, fixture.policy.request.readers);
     assert_eq!(parsed.destination.prefix, "calendar/20261122T170000Z");
-    require_source_selection_data(&bytes, &fixture.store, parsed.source.epoch, &parsed.source.artifact)?;
-    assert!(require_source_selection_data(&bytes, &fixture.store, 8.try_into()?, &parsed.source.artifact).is_err());
-    assert!(require_source_selection_data(&bytes, &fixture.store, parsed.source.epoch, &digest("current changed artifact")).is_err());
+    require_source_selection_data(
+        &bytes,
+        &fixture.store,
+        parsed.source.epoch,
+        &parsed.source.artifact,
+    )?;
+    assert!(
+        require_source_selection_data(
+            &bytes,
+            &fixture.store,
+            8.try_into()?,
+            &parsed.source.artifact
+        )
+        .is_err()
+    );
+    assert!(
+        require_source_selection_data(
+            &bytes,
+            &fixture.store,
+            parsed.source.epoch,
+            &digest("current changed artifact")
+        )
+        .is_err()
+    );
     let mut foreign = fixture.store.clone();
     foreign.scope.app = "foreign".to_owned().try_into()?;
-    assert!(complete_offer_intent_data(&fixture.policy, &foreign, "calendar-backup-29922780", &uid(3), &uid(4), &offer).is_err());
+    assert!(
+        complete_offer_intent_data(
+            &fixture.policy,
+            &foreign,
+            "calendar-backup-29922780",
+            &uid(3),
+            &uid(4),
+            &offer
+        )
+        .is_err()
+    );
     for value in ["", "manual", "00000000-0000-0000-0000-00000000000Z"] {
-        assert!(complete_offer_intent_data(&fixture.policy, &fixture.store, "calendar-backup-29922780", value, &uid(4), &offer).is_err());
-        assert!(complete_offer_intent_data(&fixture.policy, &fixture.store, "calendar-backup-29922780", &uid(3), value, &offer).is_err());
+        assert!(
+            complete_offer_intent_data(
+                &fixture.policy,
+                &fixture.store,
+                "calendar-backup-29922780",
+                value,
+                &uid(4),
+                &offer
+            )
+            .is_err()
+        );
+        assert!(
+            complete_offer_intent_data(
+                &fixture.policy,
+                &fixture.store,
+                "calendar-backup-29922780",
+                &uid(3),
+                value,
+                &offer
+            )
+            .is_err()
+        );
     }
     let mut raw = serde_json::to_value(&fixture.policy)?;
     raw.as_object_mut().unwrap().remove("request");
@@ -195,46 +270,79 @@ fn complete_constructor_uses_only_selected_request_and_keeps_source_current_chec
     for field in ["epoch", "artifact", "bucket", "readers"] {
         let mut raw = serde_json::to_value(&fixture.policy)?;
         raw["request"].as_object_mut().unwrap().remove(field);
-        assert!(serde_json::from_value::<RequesterPolicy>(raw).is_err(), "{field}");
+        assert!(
+            serde_json::from_value::<RequesterPolicy>(raw).is_err(),
+            "{field}"
+        );
     }
     Ok(())
 }
 
 #[test]
-fn generated_submit_selections_replay_twice_against_independent_request_expectations() -> Result<()> {
+fn generated_submit_selections_replay_twice_against_independent_request_expectations() -> Result<()>
+{
     let replay = || -> Result<Vec<Vec<u8>>> {
-        let fixture=Fixture::new()?;
-        let mut trace=Vec::new();
+        let fixture = Fixture::new()?;
+        let mut trace = Vec::new();
         for index in 0..64_u32 {
-            let mut selected=fixture.policy.clone();
-            selected.generation=Digest::of(&("reviewed generation", index/8))?;
-            selected.request.epoch=u64::from(1+index).try_into()?;
-            selected.request.artifact=Digest::of(&("requested artifact",index))?;
-            let job=uid(100+index);
-            let pod=uid(200+index);
-            let offer=offer_data();
-            let bytes=complete_offer_intent_data(&selected,&fixture.store,"calendar-backup-29922780",&job,&pod,&offer)?;
-            let actual:Value=serde_json::from_slice(&bytes)?;
+            let mut selected = fixture.policy.clone();
+            selected.generation = Digest::of(&("reviewed generation", index / 8))?;
+            selected.request.epoch = u64::from(1 + index).try_into()?;
+            selected.request.artifact = Digest::of(&("requested artifact", index))?;
+            let job = uid(100 + index);
+            let pod = uid(200 + index);
+            let offer = offer_data();
+            let bytes = complete_offer_intent_data(
+                &selected,
+                &fixture.store,
+                "calendar-backup-29922780",
+                &job,
+                &pod,
+                &offer,
+            )?;
+            let actual: Value = serde_json::from_slice(&bytes)?;
             // Independent JSON expectation: no constructor/slot/key helper is
             // used to choose the target, UID, destination or operation here.
-            let stable=Digest::of(&json!(["day2-scheduled-backup-slot-v1","fixture","canary","calendar",uid(1),"2026-11-22T17:00:00Z"]))?;
-            let expected_operation=Digest::of(&json!(["day2-scheduled-backup-operation-v1",selected.generation,stable,job]))?;
-            assert_eq!(actual["operation"],json!(expected_operation));
-            assert_eq!(actual["slot"],json!({"scope":{"installation":"fixture","environment":"canary","app":"calendar"},"cron_job_uid":uid(1),"scheduled_at":"2026-11-22T17:00:00Z"}));
-            assert_eq!(actual["source"],json!({"store":Digest::of(&fixture.store)?,"authority":fixture.store.authority_key()?,"epoch":1+index,"artifact":selected.request.artifact}));
-            assert_eq!(actual["requester"]["job_uid"],json!(job));
-            assert_eq!(actual["requester"]["pod_uid"],json!(pod));
-            assert_eq!(actual["destination"],json!({"bucket":"fixture-private-backups","prefix":"calendar/20261122T170000Z","readers":selected.request.readers}));
-            let wire=encode_submit_data(&bytes)?;
-            assert_eq!(decode_submit_data(&wire)?,bytes);
-            assert!(wire.len()<=MAX_SUBMIT_BYTES);
-            let mut foreign=offer.clone(); foreign.original=digest("different original");
-            assert!(require_submit_offer_data(&bytes,&foreign).is_err());
+            let stable = Digest::of(&json!([
+                "day2-scheduled-backup-slot-v1",
+                "fixture",
+                "canary",
+                "calendar",
+                uid(1),
+                "2026-11-22T17:00:00Z"
+            ]))?;
+            let expected_operation = Digest::of(&json!([
+                "day2-scheduled-backup-operation-v1",
+                selected.generation,
+                stable,
+                job
+            ]))?;
+            assert_eq!(actual["operation"], json!(expected_operation));
+            assert_eq!(
+                actual["slot"],
+                json!({"scope":{"installation":"fixture","environment":"canary","app":"calendar"},"cron_job_uid":uid(1),"scheduled_at":"2026-11-22T17:00:00Z"})
+            );
+            assert_eq!(
+                actual["source"],
+                json!({"store":Digest::of(&fixture.store)?,"authority":fixture.store.authority_key()?,"epoch":1+index,"artifact":selected.request.artifact})
+            );
+            assert_eq!(actual["requester"]["job_uid"], json!(job));
+            assert_eq!(actual["requester"]["pod_uid"], json!(pod));
+            assert_eq!(
+                actual["destination"],
+                json!({"bucket":"fixture-private-backups","prefix":"calendar/20261122T170000Z","readers":selected.request.readers})
+            );
+            let wire = encode_submit_data(&bytes)?;
+            assert_eq!(decode_submit_data(&wire)?, bytes);
+            assert!(wire.len() <= MAX_SUBMIT_BYTES);
+            let mut foreign = offer.clone();
+            foreign.original = digest("different original");
+            assert!(require_submit_offer_data(&bytes, &foreign).is_err());
             trace.push(wire);
         }
         Ok(trace)
     };
-    assert_eq!(replay()?,replay()?);
+    assert_eq!(replay()?, replay()?);
     Ok(())
 }
 
@@ -689,10 +797,12 @@ pub(super) fn policy_fixture_data() -> Result<RequesterPolicy> {
 impl Fixture {
     fn complete(&self, offer: &SubmitOfferData) -> Result<Vec<u8>> {
         complete_offer_intent_data(
-            &self.policy, &self.store,
+            &self.policy,
+            &self.store,
             self.objects[3]["metadata"]["name"].as_str().unwrap(),
             self.objects[3]["metadata"]["uid"].as_str().unwrap(),
-            self.objects[4]["metadata"]["uid"].as_str().unwrap(), offer,
+            self.objects[4]["metadata"]["uid"].as_str().unwrap(),
+            offer,
         )
     }
 
@@ -765,10 +875,18 @@ impl Fixture {
         let admission = json!({"apiVersion":"admissionregistration.k8s.io/v1","kind":"ValidatingAdmissionPolicy","metadata":{"name":"calendar-backup","uid":uid(6),"generation":1},"spec":policy.policy_spec_data()?,"status":{"observedGeneration":1,"typeChecking":{"expressionWarnings":[]}}});
         let binding = json!({"apiVersion":"admissionregistration.k8s.io/v1","kind":"ValidatingAdmissionPolicyBinding","metadata":{"name":"calendar-backup","uid":uid(7)},"spec":policy.binding_spec_data()});
         let expected_slot_key = Digest::new(&serde_json::to_vec(&json!([
-            "day2-scheduled-backup-slot-v1", "fixture", "canary", "calendar", uid(1), "2026-11-22T17:00:00Z"
+            "day2-scheduled-backup-slot-v1",
+            "fixture",
+            "canary",
+            "calendar",
+            uid(1),
+            "2026-11-22T17:00:00Z"
         ]))?);
         let expected_operation = Digest::new(&serde_json::to_vec(&json!([
-            "day2-scheduled-backup-operation-v1", policy.generation, expected_slot_key, uid(3)
+            "day2-scheduled-backup-operation-v1",
+            policy.generation,
+            expected_slot_key,
+            uid(3)
         ]))?);
         let intent = Intent {
             slot: Slot {

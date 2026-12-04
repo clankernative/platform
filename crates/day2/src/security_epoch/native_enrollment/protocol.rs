@@ -1571,7 +1571,11 @@ mod backup_pre_observation_tests {
             )?;
             workload.admission_generation = selected.admission_generation_data()?;
             let intent = requester::complete_offer_intent_data(
-                &selected, &policy.store, &workload.job_name, &workload.job_uid, &workload.pod_uid,
+                &selected,
+                &policy.store,
+                &workload.job_name,
+                &workload.job_uid,
+                &workload.pod_uid,
                 &offer,
             )?;
             let runtime = RuntimeBinding {

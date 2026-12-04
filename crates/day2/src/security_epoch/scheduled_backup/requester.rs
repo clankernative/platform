@@ -6,7 +6,9 @@ use crate::security_epoch::identity_protocol::ReviewedSubject;
 use anyhow::{Context, Result, ensure};
 use day2_capabilities::{
     Digest,
-    security_epoch::{AuthorityScope, EpochIam, EpochStore, SecurityEpoch, bootstrap::KubernetesObjectSelection},
+    security_epoch::{
+        AuthorityScope, EpochIam, EpochStore, SecurityEpoch, bootstrap::KubernetesObjectSelection,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -157,13 +159,19 @@ pub(in crate::security_epoch) fn complete_offer_intent_data(
 ) -> Result<Vec<u8>> {
     selected.validate_data()?;
     store.validate()?;
-    ensure!(selected.scope == store.scope, "backup_candidate_store_scope");
+    ensure!(
+        selected.scope == store.scope,
+        "backup_candidate_store_scope"
+    );
     ensure!(
         offer.requester_nonce != offer.controller_nonce,
         "backup_offer_reflected_nonce"
     );
     let scheduled_at = slot_from_job_name_data(&selected.cron_job.name, job_name)?;
-    ensure!(scheduled_at.0 >= selected.eligible_from, "backup_candidate_slot_before_policy");
+    ensure!(
+        scheduled_at.0 >= selected.eligible_from,
+        "backup_candidate_slot_before_policy"
+    );
     let slot = Slot {
         scope: selected.scope.clone(),
         cron_job_uid: selected.cron_job.uid.clone().try_into()?,
@@ -172,9 +180,15 @@ pub(in crate::security_epoch) fn complete_offer_intent_data(
     let job_uid: WorkloadUid = job_uid.to_owned().try_into()?;
     let pod_uid: WorkloadUid = pod_uid.to_owned().try_into()?;
     let operation = Digest::of(&(
-        "day2-scheduled-backup-operation-v1", &selected.generation, slot.key_data()?, &job_uid,
+        "day2-scheduled-backup-operation-v1",
+        &selected.generation,
+        slot.key_data()?,
+        &job_uid,
     ))?;
-    let EpochIam::GkeWorkloadIdentityV1 { service_account_uid, .. } = &selected.uploader;
+    let EpochIam::GkeWorkloadIdentityV1 {
+        service_account_uid,
+        ..
+    } = &selected.uploader;
     let intent = Intent {
         destination: selected.request.destination_data(&slot),
         slot,
@@ -182,20 +196,30 @@ pub(in crate::security_epoch) fn complete_offer_intent_data(
         admission_generation: selected.admission_generation_data()?,
         cron_job_spec: selected.cron_spec.clone(),
         requester: Requester {
-            cluster: selected.cluster.clone(), node: selected.node.clone(),
-            namespace_uid: selected.namespace.uid.clone().try_into()?, job_uid, pod_uid,
+            cluster: selected.cluster.clone(),
+            node: selected.node.clone(),
+            namespace_uid: selected.namespace.uid.clone().try_into()?,
+            job_uid,
+            pod_uid,
             ksa_uid: selected.service_account.uid.clone().try_into()?,
-            uploader_uid: service_account_uid.clone(), image: selected.image.clone(),
-            executable: selected.executable.clone(), process: offer.job.clone(),
+            uploader_uid: service_account_uid.clone(),
+            image: selected.image.clone(),
+            executable: selected.executable.clone(),
+            process: offer.job.clone(),
         },
         source: Source {
-            store: Digest::of(store)?, authority: store.authority_key()?,
-            epoch: selected.request.epoch, artifact: selected.request.artifact.clone(),
+            store: Digest::of(store)?,
+            authority: store.authority_key()?,
+            epoch: selected.request.epoch,
+            artifact: selected.request.artifact.clone(),
         },
         transport: Transport {
-            controller: offer.controller.clone(), issuer: offer.issuer.clone(),
-            connection: offer.connection.clone(), requester_nonce: offer.requester_nonce.clone(),
-            controller_nonce: offer.controller_nonce.clone(), original: offer.original.clone(),
+            controller: offer.controller.clone(),
+            issuer: offer.issuer.clone(),
+            connection: offer.connection.clone(),
+            requester_nonce: offer.requester_nonce.clone(),
+            controller_nonce: offer.controller_nonce.clone(),
+            original: offer.original.clone(),
         },
         operation,
     };
@@ -206,18 +230,37 @@ pub(in crate::security_epoch) fn complete_offer_intent_data(
 /// Strict earlier expectation DATA from the selected CronJob's standard name
 /// suffix. Manual/spoofed Jobs can imitate this shape: this is NEVER scheduler
 /// origin, admission, a reservation or a replacement for the real annotation.
-pub(in crate::security_epoch) fn slot_from_job_name_data(cron: &str, job: &str) -> Result<ScheduledSlot> {
-    ensure!(dns_label(cron) && cron.len() <= 52 && job.len() <= 63, "backup_job_name_shape");
-    let suffix = job.strip_prefix(cron).and_then(|s| s.strip_prefix('-'))
+pub(in crate::security_epoch) fn slot_from_job_name_data(
+    cron: &str,
+    job: &str,
+) -> Result<ScheduledSlot> {
+    ensure!(
+        dns_label(cron) && cron.len() <= 52 && job.len() <= 63,
+        "backup_job_name_shape"
+    );
+    let suffix = job
+        .strip_prefix(cron)
+        .and_then(|s| s.strip_prefix('-'))
         .context("backup_job_name_prefix")?;
-    ensure!(!suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()), "backup_job_name_minutes");
-    let minutes: u64 = suffix.parse().map_err(|_| anyhow::anyhow!("backup_job_name_minutes"))?;
-    ensure!(minutes.to_string() == suffix, "backup_job_name_noncanonical");
-    let seconds = minutes.checked_mul(60).and_then(|v| i64::try_from(v).ok())
+    ensure!(
+        !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()),
+        "backup_job_name_minutes"
+    );
+    let minutes: u64 = suffix
+        .parse()
+        .map_err(|_| anyhow::anyhow!("backup_job_name_minutes"))?;
+    ensure!(
+        minutes.to_string() == suffix,
+        "backup_job_name_noncanonical"
+    );
+    let seconds = minutes
+        .checked_mul(60)
+        .and_then(|v| i64::try_from(v).ok())
         .context("backup_job_name_minutes_overflow")?;
     let at = time::OffsetDateTime::from_unix_timestamp(seconds)
         .map_err(|_| anyhow::anyhow!("backup_job_name_utc_range"))?;
-    let text = at.format(&time::format_description::well_known::Rfc3339)
+    let text = at
+        .format(&time::format_description::well_known::Rfc3339)
         .map_err(|_| anyhow::anyhow!("backup_job_name_utc_format"))?;
     let slot: ScheduledSlot = text.try_into()?;
     ensure!(slot.0.ends_with(":00Z"), "backup_job_name_minute_alignment");
@@ -806,8 +849,13 @@ fn collect_workload_observation_data(
     require_namespace(&job, &selected.namespace.name)?;
     let job_uid = text(job_meta, "uid")?;
     let job_name = text(job_meta, "name")?;
-    ensure!(job_meta.get("annotations").and_then(|a| a.get("cronjob.kubernetes.io/instantiate")).is_none(),
-        "backup_requester_manual_job");
+    ensure!(
+        job_meta
+            .get("annotations")
+            .and_then(|a| a.get("cronjob.kubernetes.io/instantiate"))
+            .is_none(),
+        "backup_requester_manual_job"
+    );
     owner(
         &job,
         "batch/v1",
@@ -817,8 +865,10 @@ fn collect_workload_observation_data(
     )?;
     let slot = annotation_data(&job, SLOT)?;
     let _: ScheduledSlot = slot.to_owned().try_into()?;
-    ensure!(slot_from_job_name_data(&selected.cron_job.name, job_name)?.0 == slot,
-        "backup_requester_job_name_slot_changed");
+    ensure!(
+        slot_from_job_name_data(&selected.cron_job.name, job_name)?.0 == slot,
+        "backup_requester_job_name_slot_changed"
+    );
     ensure!(
         slot >= selected.eligible_from.as_str(),
         "backup_requester_pre_eligibility_slot"

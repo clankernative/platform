@@ -2334,8 +2334,10 @@ mod tests {
         // Includes a manual --from=cronjob Job whose caller deliberately chose
         // the canonical minute suffix. Standard labels/name confer no origin.
         let parsed = crate::security_epoch::scheduled_backup::requester::slot_from_job_name_data(
-            "calendar-backup", "calendar-backup-29922780",
-        ).unwrap();
+            "calendar-backup",
+            "calendar-backup-29922780",
+        )
+        .unwrap();
         assert_eq!(String::from(parsed), "2026-11-22T17:00:00Z");
         assert!(super::ProtectedScheduledCreate::acquire().is_err());
     }
