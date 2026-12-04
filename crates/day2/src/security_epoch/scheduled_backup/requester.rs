@@ -263,7 +263,12 @@ pub(in crate::security_epoch) fn slot_from_job_name_data(
 }
 
 fn operation_data(generation: &Digest, slot: &Slot, job_uid: &WorkloadUid) -> Result<Digest> {
-    Digest::of(&("day2-scheduled-backup-operation-v1", generation, slot.key_data()?, job_uid))
+    Digest::of(&(
+        "day2-scheduled-backup-operation-v1",
+        generation,
+        slot.key_data()?,
+        job_uid,
+    ))
 }
 
 pub(in crate::security_epoch) fn require_submit_offer_data(
@@ -1341,26 +1346,55 @@ fn pod_profile(selected: &RequesterPolicy, spec: &Value) -> Result<()> {
             require_job_input_projection_data(volume, &containers[0])?;
         }
     }
-    ensure!(volumes.iter().filter(|volume| volume.get("downwardAPI").is_some()).count()==1,
-        "backup_requester_job_inputs_missing");
+    ensure!(
+        volumes
+            .iter()
+            .filter(|volume| volume.get("downwardAPI").is_some())
+            .count()
+            == 1,
+        "backup_requester_job_inputs_missing"
+    );
     Ok(())
 }
 
 fn require_job_input_projection_data(volume: &Value, container: &Value) -> Result<()> {
     // This one exact public projection, never a generic downward/credential
     // grant. Complete actual spec hashes remain independently mandatory.
-    let fields=[("job-name","metadata.labels['batch.kubernetes.io/job-name']"),
-        ("job-uid","metadata.labels['batch.kubernetes.io/controller-uid']"),
-        ("pod-uid","metadata.uid")];
-    let items=fields.iter().map(|(path,field)|json!({"path":path,"fieldRef":{"apiVersion":"v1","fieldPath":field}})).collect::<Vec<_>>();
-    ensure!(*volume==json!({"name":"backup-job-inputs","downwardAPI":{"defaultMode":0o444,"items":items}}),
-        "backup_requester_job_input_projection");
-    let mounts=container.get("volumeMounts").and_then(Value::as_array).context("backup_requester_mounts")?;
-    let actual=mounts.iter().filter(|mount|mount.get("name").and_then(Value::as_str)==Some("backup-job-inputs")).collect::<Vec<_>>();
-    ensure!(actual.len()==3,"backup_requester_job_input_mount_count");
-    for (path,_) in fields {
-        let expected=json!({"name":"backup-job-inputs","mountPath":format!("/etc/day2/backup-job/{path}"),"subPath":path,"readOnly":true});
-        ensure!(actual.iter().filter(|mount|***mount==expected).count()==1,"backup_requester_job_input_mount");
+    let fields = [
+        (
+            "job-name",
+            "metadata.labels['batch.kubernetes.io/job-name']",
+        ),
+        (
+            "job-uid",
+            "metadata.labels['batch.kubernetes.io/controller-uid']",
+        ),
+        ("pod-uid", "metadata.uid"),
+    ];
+    let items = fields
+        .iter()
+        .map(|(path, field)| json!({"path":path,"fieldRef":{"apiVersion":"v1","fieldPath":field}}))
+        .collect::<Vec<_>>();
+    ensure!(
+        *volume
+            == json!({"name":"backup-job-inputs","downwardAPI":{"defaultMode":0o444,"items":items}}),
+        "backup_requester_job_input_projection"
+    );
+    let mounts = container
+        .get("volumeMounts")
+        .and_then(Value::as_array)
+        .context("backup_requester_mounts")?;
+    let actual = mounts
+        .iter()
+        .filter(|mount| mount.get("name").and_then(Value::as_str) == Some("backup-job-inputs"))
+        .collect::<Vec<_>>();
+    ensure!(actual.len() == 3, "backup_requester_job_input_mount_count");
+    for (path, _) in fields {
+        let expected = json!({"name":"backup-job-inputs","mountPath":format!("/etc/day2/backup-job/{path}"),"subPath":path,"readOnly":true});
+        ensure!(
+            actual.iter().filter(|mount| ***mount == expected).count() == 1,
+            "backup_requester_job_input_mount"
+        );
     }
     Ok(())
 }
