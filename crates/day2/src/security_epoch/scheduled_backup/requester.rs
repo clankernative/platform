@@ -755,7 +755,8 @@ pub(in crate::security_epoch) fn validate_workload_data(
 ) -> Result<WorkloadData> {
     selected.validate_data()?;
     let intent = Intent::decode_data(intent_bytes)?;
-    let data = collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)?;
+    let data =
+        collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)?;
     require_workload_intent(selected, &intent, &data)?;
     Ok(data)
 }
@@ -1358,16 +1359,31 @@ fn pod_profile(selected: &RequesterPolicy, policy_revision: u64, spec: &Value) -
             == 1,
         "backup_requester_job_inputs_missing"
     );
-    let expected_policy=json!({"name":"native-policy","configMap":{
+    let expected_policy = json!({"name":"native-policy","configMap":{
         "name":format!("day2-native-enrollment-policy-r{policy_revision}"),"defaultMode":0o444,
         "items":[{"key":"native-enrollment.json","path":"native-enrollment.json"}]}});
-    ensure!(volumes.iter().filter(|volume|**volume==expected_policy).count()==1,
-        "backup_requester_policy_reference");
-    let mounts=containers[0].get("volumeMounts").and_then(Value::as_array).context("backup_requester_mounts")?;
-    let policy_mounts=mounts.iter().filter(|mount|mount.get("name").and_then(Value::as_str)==Some("native-policy")).collect::<Vec<_>>();
-    let expected_mount=json!({"name":"native-policy","mountPath":"/etc/day2/native-enrollment.json",
+    ensure!(
+        volumes
+            .iter()
+            .filter(|volume| **volume == expected_policy)
+            .count()
+            == 1,
+        "backup_requester_policy_reference"
+    );
+    let mounts = containers[0]
+        .get("volumeMounts")
+        .and_then(Value::as_array)
+        .context("backup_requester_mounts")?;
+    let policy_mounts = mounts
+        .iter()
+        .filter(|mount| mount.get("name").and_then(Value::as_str) == Some("native-policy"))
+        .collect::<Vec<_>>();
+    let expected_mount = json!({"name":"native-policy","mountPath":"/etc/day2/native-enrollment.json",
         "subPath":"native-enrollment.json","readOnly":true});
-    ensure!(policy_mounts.as_slice()==[&expected_mount],"backup_requester_policy_mount");
+    ensure!(
+        policy_mounts.as_slice() == [&expected_mount],
+        "backup_requester_policy_mount"
+    );
     Ok(())
 }
 

@@ -312,7 +312,9 @@ impl CourierAttempt {
     ) -> Result<()> {
         let policy = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let current_policy = birth::load_policy(original)?;
-            issuer.policy.require_retained_revision_data(&current_policy)?;
+            issuer
+                .policy
+                .require_retained_revision_data(&current_policy)?;
             ensure!(
                 current_policy == issuer.policy,
                 "native_issuer_courier_ready_policy_changed"
@@ -2222,7 +2224,9 @@ impl IssuerConnectionAttempt {
         costs: &Costs,
     ) -> Result<()> {
         let current_policy = super::birth::load_policy(acquisition)?;
-        issuer.policy.require_retained_revision_data(&current_policy)?;
+        issuer
+            .policy
+            .require_retained_revision_data(&current_policy)?;
         ensure!(
             current_policy == issuer.policy,
             "native_enrollment_operator_selection_changed"
@@ -4251,7 +4255,9 @@ fn backup_observe(
         let observed =
             anchors.observe_runtime(&issuer.policy, hello.intent.as_bytes(), original, costs)?;
         let current_policy = birth::load_policy(original)?;
-        issuer.policy.require_retained_revision_data(&current_policy)?;
+        issuer
+            .policy
+            .require_retained_revision_data(&current_policy)?;
         ensure!(
             current_policy == issuer.policy,
             "native_backup_policy_changed"

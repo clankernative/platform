@@ -134,9 +134,14 @@ impl EnrollmentPolicy {
     /// DATA regression check only. The retained native caller must ALSO keep
     /// its stronger whole-policy equality and same actual file/owner checks.
     pub(super) fn require_retained_revision_data(&self, current: &Self) -> Result<()> {
-        ensure!(current.revision >= self.revision, "native_enrollment_policy_revision_rewind");
-        ensure!(current.revision != self.revision || current.digest()? == self.digest()?,
-            "native_enrollment_policy_revision_reused");
+        ensure!(
+            current.revision >= self.revision,
+            "native_enrollment_policy_revision_rewind"
+        );
+        ensure!(
+            current.revision != self.revision || current.digest()? == self.digest()?,
+            "native_enrollment_policy_revision_reused"
+        );
         Ok(())
     }
 
@@ -172,38 +177,77 @@ mod revision_tests {
 
     #[test]
     fn revision_is_required_nonzero_u64_and_is_covered_by_the_whole_policy_hash() -> Result<()> {
-        let key=super::super::protocol::KeyOwner::generate()?;
-        let policy=super::super::tests::policy(&key);
+        let key = super::super::protocol::KeyOwner::generate()?;
+        let policy = super::super::tests::policy(&key);
         policy.validate()?;
-        let raw=serde_json::to_value(&policy)?;
-        let mut missing=raw.clone();missing.as_object_mut().unwrap().remove("revision");
+        let raw = serde_json::to_value(&policy)?;
+        let mut missing = raw.clone();
+        missing.as_object_mut().unwrap().remove("revision");
         assert!(serde_json::from_value::<EnrollmentPolicy>(missing).is_err());
-        for invalid in [serde_json::json!(0),serde_json::json!(-1),serde_json::json!(1.0),
-            serde_json::json!("1"),serde_json::json!(null),serde_json::json!(true)] {
-            let mut changed=raw.clone();changed["revision"]=invalid;
+        for invalid in [
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!(1.0),
+            serde_json::json!("1"),
+            serde_json::json!(null),
+            serde_json::json!(true),
+        ] {
+            let mut changed = raw.clone();
+            changed["revision"] = invalid;
             assert!(match serde_json::from_value::<EnrollmentPolicy>(changed) {
-                Err(_)=>true,Ok(parsed)=>parsed.validate().is_err(),
+                Err(_) => true,
+                Ok(parsed) => parsed.validate().is_err(),
             });
         }
-        assert!(serde_json::from_str::<EnrollmentPolicy>(&serde_json::to_string(&raw)?.replace("\"revision\":1", "\"revision\":18446744073709551616")).is_err());
-        let mut changed=policy.clone();changed.revision=u64::MAX;changed.validate()?;
-        assert_ne!(changed.digest()?,policy.digest()?);
-        assert_eq!(serde_json::to_value(changed)?["revision"],serde_json::json!(u64::MAX));
+        assert!(
+            serde_json::from_str::<EnrollmentPolicy>(
+                &serde_json::to_string(&raw)?
+                    .replace("\"revision\":1", "\"revision\":18446744073709551616")
+            )
+            .is_err()
+        );
+        let mut changed = policy.clone();
+        changed.revision = u64::MAX;
+        changed.validate()?;
+        assert_ne!(changed.digest()?, policy.digest()?);
+        assert_eq!(
+            serde_json::to_value(changed)?["revision"],
+            serde_json::json!(u64::MAX)
+        );
         Ok(())
     }
 
     #[test]
-    fn retained_revision_and_full_hash_refuse_rewind_and_same_revision_substitution() -> Result<()> {
-        let key=super::super::protocol::KeyOwner::generate()?;
-        let mut retained=super::super::tests::policy(&key);retained.revision=2;
+    fn retained_revision_and_full_hash_refuse_rewind_and_same_revision_substitution() -> Result<()>
+    {
+        let key = super::super::protocol::KeyOwner::generate()?;
+        let mut retained = super::super::tests::policy(&key);
+        retained.revision = 2;
         retained.require_retained_revision_data(&retained)?;
-        let mut current=retained.clone();current.revision=1;
-        assert_eq!(retained.require_retained_revision_data(&current).unwrap_err().to_string(),"native_enrollment_policy_revision_rewind");
-        current=retained.clone();current.runtime.containerd_revision="different reviewed runtime".replace(' ',"-");
-        assert_eq!(retained.require_retained_revision_data(&current).unwrap_err().to_string(),"native_enrollment_policy_revision_reused");
-        current.revision=3;
+        let mut current = retained.clone();
+        current.revision = 1;
+        assert_eq!(
+            retained
+                .require_retained_revision_data(&current)
+                .unwrap_err()
+                .to_string(),
+            "native_enrollment_policy_revision_rewind"
+        );
+        current = retained.clone();
+        current.runtime.containerd_revision = "different reviewed runtime".replace(' ', "-");
+        assert_eq!(
+            retained
+                .require_retained_revision_data(&current)
+                .unwrap_err()
+                .to_string(),
+            "native_enrollment_policy_revision_reused"
+        );
+        current.revision = 3;
         retained.require_retained_revision_data(&current)?;
-        assert_ne!(current,retained,"a higher revision never passes the separate whole-policy equality or creates an owner");
+        assert_ne!(
+            current, retained,
+            "a higher revision never passes the separate whole-policy equality or creates an owner"
+        );
         Ok(())
     }
 }

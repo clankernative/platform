@@ -479,7 +479,10 @@ mod fixed_requester_source_tests {
                 "validate_workload_observation_data(selected, policy.revision, &subject, responses)?",
             ),
             ("match purpose", "match untrusted_purpose"),
-            ("validate_workload_data(selected, policy.revision, &subject, intent, responses)?", "validate_workload_data(selected, untrusted_revision, &subject, intent, responses)?"),
+            (
+                "validate_workload_data(selected, policy.revision, &subject, intent, responses)?",
+                "validate_workload_data(selected, untrusted_revision, &subject, intent, responses)?",
+            ),
         ] {
             assert_eq!(source.matches(old).count(), 1);
             assert!(

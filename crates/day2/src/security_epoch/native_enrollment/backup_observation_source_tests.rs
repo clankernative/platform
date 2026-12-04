@@ -3553,8 +3553,14 @@ fn actual_observation_requires_enrolled_current_controller_and_same_original_thr
             "&hello.request, &challenge",
         ),
         ("current_policy == issuer.policy", "true"),
-        ("issuer.policy.require_retained_revision_data(&current_policy)?;", ""),
-        ("let current_policy=birth::load_policy(original)?;", "let current_policy=foreign_policy;"),
+        (
+            "issuer.policy.require_retained_revision_data(&current_policy)?;",
+            "",
+        ),
+        (
+            "let current_policy=birth::load_policy(original)?;",
+            "let current_policy=foreign_policy;",
+        ),
         (
             "anchors.observe_runtime(&issuer.policy, hello.intent.as_bytes(), original, costs)?",
             "untrusted_runtime_data()",
@@ -10103,7 +10109,9 @@ fn fixed_issuer_prefix_contract(service: &str, root: &str) -> bool {
     );
     let expected: syn::Block = syn::parse_quote!({
         let current_policy = super::birth::load_policy(acquisition)?;
-        issuer.policy.require_retained_revision_data(&current_policy)?;
+        issuer
+            .policy
+            .require_retained_revision_data(&current_policy)?;
         ensure!(
             current_policy == issuer.policy,
             "native_enrollment_operator_selection_changed"
@@ -10199,12 +10207,15 @@ fn actual_issuer_prefix_keeps_all_native_checks_in_one_held_attempt_before_role_
     let root = include_str!("channel/issuer_request.rs");
     assert!(fixed_issuer_prefix_contract(service, root));
     for (from, to) in [
-        ("issuer.policy.require_retained_revision_data(&current_policy)?;", ""),
-        ("let current_policy=super::birth::load_policy(acquisition)?;", "let current_policy=foreign_policy;"),
         (
-            "current_policy == issuer.policy",
-            "true",
+            "issuer.policy.require_retained_revision_data(&current_policy)?;",
+            "",
         ),
+        (
+            "let current_policy=super::birth::load_policy(acquisition)?;",
+            "let current_policy=foreign_policy;",
+        ),
+        ("current_policy == issuer.policy", "true"),
         ("&mut self.process", "&mut None"),
         ("&mut self.namespace", "&mut None"),
         ("&mut self.current", "&mut None"),
@@ -12447,8 +12458,16 @@ fn actual_ready_signer_retains_exact_payload_and_signature_before_encoding_and_a
             "current_policy==issuer.policy",
             "true",
         ),
-        ("post_ready_boundary", "issuer.policy.require_retained_revision_data(&current_policy)?;", ""),
-        ("post_ready_boundary", "let current_policy=birth::load_policy(original)?;", "let current_policy=foreign_policy;"),
+        (
+            "post_ready_boundary",
+            "issuer.policy.require_retained_revision_data(&current_policy)?;",
+            "",
+        ),
+        (
+            "post_ready_boundary",
+            "let current_policy=birth::load_policy(original)?;",
+            "let current_policy=foreign_policy;",
+        ),
         (
             "post_ready_boundary",
             "issuer.parent.check_identity(original,&costs.hashes(Subject::ParentBefore))",
