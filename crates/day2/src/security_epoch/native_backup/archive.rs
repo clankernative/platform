@@ -26,6 +26,9 @@ const ARTIFACT_LIMIT: u64 = 256 * 1024 * 1024;
 const ENTRY_LIMIT: usize = 4096;
 mod container;
 mod container_reader;
+pub(in crate::security_epoch) use container_reader::{
+    ReceivedContainerData, ValidatedContainerData,
+};
 mod immutable;
 #[cfg(test)]
 pub(super) use immutable::resource_lifetime_fixture_data;

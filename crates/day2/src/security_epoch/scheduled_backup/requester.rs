@@ -229,23 +229,81 @@ pub(in crate::security_epoch) fn completion_binding_data(
     bytes: &[u8],
     image: &Digest,
 ) -> Result<day2_completion_page::Binding> {
+    let [
+        controller,
+        requester,
+        connection,
+        requester_nonce,
+        controller_nonce,
+        original,
+        operation,
+        intent,
+        destination,
+    ] = completion_context_data(bytes)?;
+    Ok(day2_completion_page::Binding {
+        controller,
+        requester,
+        connection,
+        requester_nonce,
+        controller_nonce,
+        original,
+        operation,
+        intent,
+        image: completion_digest_bytes_data(image)?,
+        destination,
+    })
+}
+
+// One definition of the nine non-image commitments for both the original
+// source projection and the received-copy's untrusted expectation comparison.
+fn completion_context_data(bytes: &[u8]) -> Result<[[u8; 32]; 9]> {
     let intent = Intent::decode_data(bytes)?;
     let destination = Digest::of(&(
         "day2-scheduled-backup-completion-destination-v1",
         &intent.destination,
     ))?;
-    Ok(day2_completion_page::Binding {
-        controller: completion_digest_bytes_data(&intent.transport.controller)?,
-        requester: completion_digest_bytes_data(&intent.requester.process)?,
-        connection: completion_digest_bytes_data(&intent.transport.connection)?,
-        requester_nonce: completion_digest_bytes_data(&intent.transport.requester_nonce)?,
-        controller_nonce: completion_digest_bytes_data(&intent.transport.controller_nonce)?,
-        original: completion_digest_bytes_data(&intent.transport.original)?,
-        operation: completion_digest_bytes_data(&intent.operation)?,
-        intent: completion_digest_bytes_data(&intent.commitment_data()?)?,
-        image: completion_digest_bytes_data(image)?,
-        destination: completion_digest_bytes_data(&destination)?,
-    })
+    Ok([
+        completion_digest_bytes_data(&intent.transport.controller)?,
+        completion_digest_bytes_data(&intent.requester.process)?,
+        completion_digest_bytes_data(&intent.transport.connection)?,
+        completion_digest_bytes_data(&intent.transport.requester_nonce)?,
+        completion_digest_bytes_data(&intent.transport.controller_nonce)?,
+        completion_digest_bytes_data(&intent.transport.original)?,
+        completion_digest_bytes_data(&intent.operation)?,
+        completion_digest_bytes_data(&intent.commitment_data()?)?,
+        completion_digest_bytes_data(&destination)?,
+    ])
+}
+
+/// Comparison DATA only, never a verified Binding or read permission. The
+/// native caller must FIRST authenticate the actual creator/Pending against
+/// this independently observed source envelope and exact settled Intent.
+/// The returned image value is only an EXPECTATION until the complete sealed
+/// received archive is independently hashed and validated under that owner.
+pub(in crate::security_epoch) fn completion_expected_image_data(
+    bytes: &[u8],
+    envelope: &[u8; day2_completion_page::FRAME_BYTES],
+) -> Result<Digest> {
+    ensure!(
+        &envelope[..16] == b"DAY2COMPLETEPAGE"
+            && envelope[16] == 1
+            && envelope[17..32].iter().all(|byte| *byte == 0),
+        "backup_completion_header_data"
+    );
+    for (offset, expected) in [32, 64, 96, 128, 160, 192, 224, 256, 320]
+        .into_iter()
+        .zip(completion_context_data(bytes)?)
+    {
+        ensure!(
+            envelope[offset..offset + 32] == expected,
+            "backup_completion_intent_data"
+        );
+    }
+    let hex = envelope[288..320]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    Digest::try_from(format!("sha256:{hex}"))
 }
 
 fn completion_digest_bytes_data(value: &Digest) -> Result<[u8; 32]> {

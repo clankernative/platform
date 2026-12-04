@@ -2,6 +2,537 @@
 //! is fabricated here; real kernel/resource conformance is Linux-only.
 use quote::ToTokens;
 
+fn copy_post_inputs(method: &syn::ImplItemFn, name: &str) -> Option<Vec<String>> {
+    method.block.stmts.iter().find_map(|statement| {
+        let syn::Stmt::Local(local) = statement else {
+            return None;
+        };
+        if !matches!(&local.pat, syn::Pat::Ident(p) if p.ident == name) {
+            return None;
+        }
+        let syn::Expr::Call(call) = &*local.init.as_ref()?.expr else {
+            return None;
+        };
+        if call.func.to_token_stream().to_string()
+            != "crate :: security_epoch :: bootstrap :: settle_scheduled_backup_posts"
+            || call.args.len() != 1
+        {
+            return None;
+        }
+        let syn::Expr::Array(array) = &call.args[0] else {
+            return None;
+        };
+        Some(
+            array
+                .elems
+                .iter()
+                .map(|value| canonical(value.to_token_stream()).to_string())
+                .collect(),
+        )
+    })
+}
+
+fn copy_signature_custody_contract(service: &str) -> bool {
+    let code = selected_method(
+        service,
+        "CourierAttempt",
+        "sign_received_introduction_fixed",
+    );
+    let method: syn::ImplItemFn = syn::parse_str(&code).unwrap();
+    let Some(syn::Expr::Block(requested)) = method
+        .block
+        .stmts
+        .iter()
+        .find_map(|s| warm_source_caught_body(s, "requested"))
+    else {
+        return false;
+    };
+    let body = canonical(requested.to_token_stream()).to_string();
+    let needles = [
+        "!std::mem::replace(&mut self.copy_signing_attempted, true)",
+        "self.post_copy_boundary(issuer, state, native, original, costs)?;",
+        "self.copy_comparison = Some",
+        "comparison.validate_signing_data()?;",
+        "self.copy_comparison_signature = Some",
+        "self.copy_comparison.as_mut().expect(\"same comparison\").signature = self.copy_comparison_signature.as_ref().expect(\"retained actual signature\").clone();",
+        "self.copy_introduction_nonce = Some",
+        "self.copy_introduction = Some",
+        "introduction.validate_signing_data()?;",
+        "self.copy_introduction_signature = Some",
+        "self.copy_introduction.as_mut().expect(\"retained whole introduction\").signature = self.copy_introduction_signature.as_ref().expect(\"retained actual introduction signature\").clone();",
+        "self.copy_introduction_wire = Some",
+    ];
+    let positions = needles
+        .iter()
+        .map(|n| body.find(&fragment(n)))
+        .collect::<Option<Vec<_>>>();
+    positions.is_some_and(|p| p.windows(2).all(|pair| pair[0] < pair[1]))
+        && body.contains(&fragment("backup_handoff::controller_process_commitment_data(self.copy_key.as_ref().expect(\"same enrolled key\"), self.copy_controller.as_ref().expect(\"same actual controller\"),)"))
+        && body.contains(&fragment("day2_capabilities::Digest::new(self.copy_intent.as_ref().expect(\"same authenticated Intent\").as_bytes(),)"))
+        && body.contains(&fragment("self.copy_page_envelope.as_ref().expect(\"same actual private issuer page\").clone()"))
+        && body.contains(&fragment("issuer.key.sign(backup_handoff::COMPARISON_PURPOSE, &comparison.data)"))
+        && body.contains(&fragment("issuer.key.sign(backup_handoff::ISSUER_CONTROLLER_CHALLENGE_PURPOSE, &introduction.data,)"))
+        && method.block.stmts.iter().any(|s| warm_source_caught_body(s, "posts").is_some())
+        && code.contains(&fragment("self.refuse(); native.refuse_exchange(None, original);"))
+        && copy_post_inputs(&method, "unused").is_none()
+        && code.contains(&fragment("settle_scheduled_backup_posts([requested, posts])"))
+}
+
+#[test]
+fn actual_copy_signer_retains_payload_and_signatures_before_fallible_work_and_independent_posts() {
+    let source = include_str!("service.rs");
+    assert!(copy_signature_custody_contract(source));
+    for (from, to) in [
+        (
+            "!std::mem::replace(&mut self.copy_signing_attempted, true)",
+            "true",
+        ),
+        ("comparison.validate_signing_data()?;", ""),
+        ("introduction.validate_signing_data()?;", ""),
+        (
+            "self.copy_key.as_ref().expect(\"same enrolled key\")",
+            "unrelated_key",
+        ),
+        (
+            "self.copy_controller.as_ref().expect(\"same actual controller\")",
+            "unrelated_process",
+        ),
+        (
+            "self.copy_intent.as_ref().expect(\"same authenticated Intent\")",
+            "unrelated_intent",
+        ),
+        (
+            "self.copy_page_envelope.as_ref().expect(\"same actual private issuer page\").clone()",
+            "unrelated_page()",
+        ),
+        ("&comparison.data", "&unrelated.data"),
+        ("&introduction.data", "&unrelated.data"),
+        ("self.refuse();", ""),
+    ] {
+        let changed = outer_mutate_method(
+            source,
+            "CourierAttempt",
+            "sign_received_introduction_fixed",
+            from,
+            to,
+        );
+        assert!(!copy_signature_custody_contract(&changed), "{from}");
+    }
+}
+
+fn issuer_copy_pipeline_contract(service: &str, anchors: &str, reader: &str) -> bool {
+    let prepare = selected_method(service, "CourierAttempt", "prepare_received_page_fixed");
+    let page = selected_method(service, "CourierAttempt", "prepare_private_page_fixed");
+    let guard = selected_method(service, "CourierAttempt", "post_copy_boundary");
+    let closed = selected_method(service, "CourierAttempt", "serve_closed");
+    let binding = selected_method(reader, "ValidatedContainerData", "binding_for_intent_data");
+    let exclusion = selected_method(anchors, "ForwardedJobAnchors", "check_copy_exclusion");
+    let method: syn::ImplItemFn = syn::parse_str(&prepare).unwrap();
+    let copied = method
+        .block
+        .stmts
+        .iter()
+        .find_map(|s| warm_source_caught_body(s, "copied"));
+    let Some(syn::Expr::Block(copied)) = copied else {
+        return false;
+    };
+    let loops = copied
+        .block
+        .stmts
+        .iter()
+        .filter_map(|s| match s {
+            syn::Stmt::Expr(syn::Expr::Loop(v), _) => Some(v),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if loops.len() != 1 || loops[0].body.stmts.len() != 5 {
+        return false;
+    }
+    let statements = &loops[0].body.stmts;
+    let is_post = |expression: &syn::Expr| {
+        let expression = if let syn::Expr::Try(t) = expression {
+            &*t.expr
+        } else {
+            expression
+        };
+        let syn::Expr::MethodCall(call) = expression else {
+            return false;
+        };
+        call.method == "post_copy_boundary"
+            && canonical(call.receiver.to_token_stream()).to_string() == fragment("self")
+            && call
+                .args
+                .iter()
+                .map(|arg| fragment(&arg.to_token_stream().to_string()))
+                .collect::<Vec<_>>()
+                == ["issuer", "state", "native", "original", "costs"]
+    };
+    let first_post = matches!(&statements[0], syn::Stmt::Expr(syn::Expr::Try(t), _)
+        if is_post(&t.expr));
+    let read = warm_source_caught_body(&statements[1], "read");
+    let post = warm_source_caught_body(&statements[2], "post");
+    let step = read.is_some_and(|read| {
+        canonical(read.to_token_stream()).to_string()
+            == fragment("self.copy_reader.as_mut().expect(\"same image reader\").step_data()")
+    });
+    let after = post.as_ref().is_some_and(&is_post);
+    let ordered = |code: &str, needles: &[&str]| {
+        let positions = needles
+            .iter()
+            .map(|needle| code.find(&fragment(needle)))
+            .collect::<Option<Vec<_>>>();
+        positions.is_some_and(|positions| positions.windows(2).all(|p| p[0] < p[1]))
+    };
+    first_post
+        && step
+        && after
+        && prepare.matches("step_data").count() == 1
+        && ordered(
+            &prepare,
+            &[
+                "receive_copy_capture_once",
+                "admit_copy_controller",
+                "check_copy_actors",
+                "prepare_copy_exclusion",
+                "check_copy_pending_creator_data",
+                "observe_copy_source_envelope_data",
+                "check_copy_comparisons",
+                "self.copy_context_checked = true",
+                "begin_data",
+                "validate_complete_data",
+                "into_validated_data",
+                "binding_for_intent_data",
+                "prepare_private_page_fixed",
+                "sign_received_introduction_fixed",
+            ],
+        )
+        && ordered(
+            &page,
+            &[
+                "self.copy_page_attempted",
+                "post_copy_boundary",
+                "self.copy_binding",
+                "validate_data",
+                "state_data",
+                "FreshPage::create",
+                "self.copy_page_envelope = Some",
+            ],
+        )
+        && page.contains(&fragment("self.copy_context_checked"))
+        && page.contains(&fragment(
+            "self.copy_validated.as_ref().is_some_and(Result::is_ok)",
+        ))
+        && ordered(
+            &binding,
+            &[
+                "!self.owner.refused && self.owner.validated",
+                "check_complete_data",
+                "completion_binding_data",
+            ],
+        )
+        && binding.contains(&fragment("intent, &reader.expected"))
+        && binding.contains(&fragment(
+            "if checked.is_err() { self.owner.refuse_data(); }",
+        ))
+        && copy_post_inputs(&syn::parse_str(&guard).unwrap(), "result").as_deref()
+            == Some(
+                [
+                    "issuer_post",
+                    "generation",
+                    "creator",
+                    "exclusion",
+                    "resources",
+                    "comparisons",
+                ]
+                .map(str::to_owned)
+                .as_slice(),
+            )
+        && [
+            "issuer_post",
+            "generation",
+            "creator",
+            "exclusion",
+            "resources",
+            "comparisons",
+        ]
+        .iter()
+        .all(|name| {
+            let method: syn::ImplItemFn = syn::parse_str(&guard).unwrap();
+            method
+                .block
+                .stmts
+                .iter()
+                .any(|s| warm_source_caught_body(s, name).is_some())
+        })
+        && exclusion.contains(&fragment("ns::open_task(&self.proc, original)"))
+        && exclusion.contains(&fragment("exclusion.as_raw_fd().to_string()"))
+        && exclusion.contains(&fragment(
+            "namespace_protocol::require_backup_exclusion_fdinfo_data",
+        ))
+        && !exclusion.contains("try_lock")
+        && !exclusion.contains("flock")
+        && !exclusion.contains("unlock")
+        && closed.contains(&fragment(
+            "anyhow::bail!(\"native_backup_issuer_ready_unavailable\")",
+        ))
+        && !closed.contains("prepare_received_page_fixed")
+        && !closed.contains(&fragment("net::send"))
+        && !closed.contains("send_pending")
+}
+
+#[test]
+fn actual_issuer_copy_guard_precedes_each_read_and_full_validation_precedes_private_page() {
+    let service = include_str!("service.rs");
+    let anchors = include_str!("process/backup_anchor.rs");
+    let reader = include_str!("../native_backup/archive/container_reader.rs");
+    assert!(issuer_copy_pipeline_contract(service, anchors, reader));
+    for (method, from, to) in [
+        (
+            "prepare_received_page_fixed",
+            "self.copy_context_checked = true;",
+            "",
+        ),
+        (
+            "prepare_received_page_fixed",
+            "self.copy_reader.as_mut().expect(\"same image reader\").step_data()",
+            "unrelated.step_data()",
+        ),
+        (
+            "prepare_private_page_fixed",
+            "self.copy_context_checked",
+            "true",
+        ),
+        (
+            "prepare_private_page_fixed",
+            "self.copy_validated.as_ref().is_some_and(Result::is_ok)",
+            "true",
+        ),
+    ] {
+        let changed = outer_mutate_method(service, "CourierAttempt", method, from, to);
+        assert!(
+            !issuer_copy_pipeline_contract(&changed, anchors, reader),
+            "{method}: {from}"
+        );
+    }
+    let target = outer_actual_call_target(
+        service,
+        "CourierAttempt",
+        "post_copy_boundary",
+        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts",
+    );
+    let changed = outer_mutate_method(
+        service,
+        "CourierAttempt",
+        "post_copy_boundary",
+        &target,
+        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([issuer_post, generation, creator, exclusion, resources])",
+    );
+    assert!(!issuer_copy_pipeline_contract(&changed, anchors, reader));
+    for (from, to) in [
+        (
+            "!self.owner.refused && self.owner.validated",
+            "self.owner.validated",
+        ),
+        (
+            "!self.owner.refused && self.owner.validated",
+            "!self.owner.refused",
+        ),
+        ("reader.check_complete_data(&self.owner.file)?;", ""),
+        ("&reader.expected", "&other.expected"),
+        ("if checked.is_err() { self.owner.refuse_data(); }", ""),
+    ] {
+        let changed = outer_mutate_method(
+            reader,
+            "ValidatedContainerData",
+            "binding_for_intent_data",
+            from,
+            to,
+        );
+        assert!(
+            !issuer_copy_pipeline_contract(service, anchors, &changed),
+            "{from}"
+        );
+    }
+    let wrong_table = outer_mutate_method(
+        anchors,
+        "ForwardedJobAnchors",
+        "check_copy_exclusion",
+        "ns::open_task(&self.proc, original)",
+        "ns::open_task(&self.forwarder.process, original)",
+    );
+    assert!(!issuer_copy_pipeline_contract(
+        service,
+        &wrong_table,
+        reader
+    ));
+}
+
+fn settled_observer_anchor_contract(service: &str, root: &str) -> bool {
+    struct Uses {
+        methods: usize,
+        paths: usize,
+    }
+    impl<'ast> syn::visit::Visit<'ast> for Uses {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            if call.method == "retain_backup_observer_after_posts" {
+                self.methods += 1;
+            }
+            syn::visit::visit_expr_method_call(self, call);
+        }
+        fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+            if path
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "retain_backup_observer_after_posts")
+            {
+                self.paths += 1;
+            }
+            syn::visit::visit_expr_path(self, path);
+        }
+    }
+    let uses = |source: &str| {
+        let mut uses = Uses {
+            methods: 0,
+            paths: 0,
+        };
+        syn::visit::Visit::visit_file(&mut uses, &syn::parse_file(source).unwrap());
+        (uses.methods, uses.paths)
+    };
+    let retain = selected_method(service, "IssuerState", "retain_backup_observer_after_posts");
+    let run = selected_method(root, "IssuerRequestRoot < 'issuer >", "run_once");
+    let tail = fragment(
+        r#"
+        original.remaining()?;
+        entry.backup_intent = attempt.observer_intent.take();
+        entry.backup_anchors = attempt.anchors.take();
+        attempt.observer_entry = None;
+        Ok(())
+    "#,
+    );
+    let conditional = fragment(
+        r#"
+        let retained = if !request_failed && !health_failed {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                state.retain_backup_observer_after_posts(
+                    self.issuer, &mut self.native,
+                    self.original.as_mut().expect("same request original"),
+                )
+            }))
+        } else { Ok(Ok(())) };
+    "#,
+    );
+    let posts = fragment("let posts = self.posts(&costs);");
+    let health = fragment("let health_failed = !matches!(&checked, Ok(Ok(())));");
+    let position = |needle: &str| run.find(needle).unwrap_or(usize::MAX);
+    uses(service) == (0, 0)
+        && uses(root) == (1, 0)
+        && retain.contains(&tail)
+        && retain.matches("take").count() == 2
+        && retain.matches("remaining").count() == 1
+        && [
+            "self.require_issuer(issuer)?;",
+            "identity.2 == NativeRole::EpochController",
+            "entry.process == *peer.data()",
+            "attempt.observer_intent.is_some()",
+            "attempt.anchors.is_some()",
+            "entry.backup_intent.is_none()",
+            "entry.backup_anchors.is_none()",
+            "!entry.backup_spent",
+        ]
+        .iter()
+        .all(|needle| {
+            let needle = fragment(needle);
+            retain
+                .find(&needle)
+                .is_some_and(|at| at < retain.find(&tail).unwrap())
+        })
+        && !retain.contains("NativeAcquisition :: begin")
+        && run.matches("retain_backup_observer_after_posts").count() == 1
+        && run.contains(&conditional)
+        && position(&posts) < position(&health)
+        && position(&health) < position(&conditional)
+        && run.contains(&fragment(
+            "let request_failed = request_failed || !matches!(&retained, Ok(Ok(())));",
+        ))
+        && copy_post_inputs(&syn::parse_str(&run).unwrap(), "settled").as_deref()
+            == Some(
+                ["served", "posts", "checked", "retained"]
+                    .map(str::to_owned)
+                    .as_slice(),
+            )
+}
+
+#[test]
+fn actual_observer_anchor_moves_only_after_whole_root_posts_health_and_same_old_clock() {
+    let service = include_str!("service.rs");
+    let root = include_str!("channel/issuer_request.rs");
+    assert!(settled_observer_anchor_contract(service, root));
+    for (from, to) in [
+        ("self.require_issuer(issuer)?;", ""),
+        ("identity.2 == NativeRole::EpochController", "true"),
+        ("entry.process == *peer.data()", "true"),
+        ("attempt.observer_intent.is_some()", "true"),
+        ("attempt.anchors.is_some()", "true"),
+        ("entry.backup_intent.is_none()", "true"),
+        ("entry.backup_anchors.is_none()", "true"),
+        ("!entry.backup_spent", "true"),
+        ("original.remaining()?;", ""),
+        (
+            "entry.backup_anchors = attempt.anchors.take();",
+            "entry.backup_anchors = unrelated();",
+        ),
+        (
+            "entry.backup_intent = attempt.observer_intent.take();",
+            "entry.backup_intent = unrelated();",
+        ),
+    ] {
+        let changed = outer_mutate_method(
+            service,
+            "IssuerState",
+            "retain_backup_observer_after_posts",
+            from,
+            to,
+        );
+        assert!(!settled_observer_anchor_contract(&changed, root), "{from}");
+    }
+    for (from, to) in [
+        ("!request_failed && !health_failed", "!request_failed"),
+        ("!request_failed && !health_failed", "!health_failed"),
+        ("!request_failed && !health_failed", "true"),
+        (
+            "state.retain_backup_observer_after_posts",
+            "unrelated.retain_backup_observer_after_posts",
+        ),
+        ("&mut self.native", "&mut unrelated"),
+        (
+            "request_failed || !matches!(&retained, Ok(Ok(())))",
+            "request_failed",
+        ),
+    ] {
+        let changed =
+            outer_mutate_method(root, "IssuerRequestRoot < 'issuer >", "run_once", from, to);
+        assert!(
+            !settled_observer_anchor_contract(service, &changed),
+            "{from}"
+        );
+    }
+    let selected = outer_selected_method(root, "IssuerRequestRoot < 'issuer >", "run_once");
+    let call = selected.block.stmts.iter().find_map(|statement| match statement {
+        syn::Stmt::Local(local) if matches!(&local.pat, syn::Pat::Ident(p) if p.ident == "settled") =>
+            Some(local.init.as_ref().unwrap().expr.to_token_stream().to_string()),
+        _ => None,
+    }).unwrap();
+    let changed = outer_mutate_method(
+        root,
+        "IssuerRequestRoot < 'issuer >",
+        "run_once",
+        &call,
+        "crate::security_epoch::bootstrap::settle_scheduled_backup_posts([served, posts, checked])",
+    );
+    assert!(!settled_observer_anchor_contract(service, &changed));
+}
+
 fn warm_source_caught_body(statement: &syn::Stmt, name: &str) -> Option<syn::Expr> {
     let syn::Stmt::Local(local) = statement else {
         return None;

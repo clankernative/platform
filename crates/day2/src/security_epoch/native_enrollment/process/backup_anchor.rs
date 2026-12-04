@@ -1019,6 +1019,13 @@ pub(in crate::security_epoch::native_enrollment) struct ForwardedJobAnchors {
     cookie: u64,
     user: u32,
     group: u32,
+    copy_root: Option<File>,
+    copy_volume: Option<File>,
+    copy_directory: Option<File>,
+    copy_directory_identity: Option<[u64; 7]>,
+    copy_name: Option<String>,
+    copy_exclusion_identity: Option<[u64; 13]>,
+    copy_exclusion_attempted: bool,
     refused: bool,
 }
 
@@ -1053,6 +1060,325 @@ const _: () = {
 };
 
 impl ForwardedJobAnchors {
+    /// Fixed received-copy creator comparison. The controller key/runtime
+    /// expected here comes from the SAME preexisting enrolled entry selected
+    /// by the actual forwarded endpoint, never from its Pending statement.
+    pub(in crate::security_epoch::native_enrollment) fn admit_copy_controller(
+        &mut self,
+        expected: (&ProcessData, &super::super::runtime::RuntimeBinding),
+        policy: &EnrollmentPolicy,
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(original, &costs.hashes(Subject::Requester))?;
+            ensure!(
+                self.forwarder.data() == expected.0,
+                "backup_copy_controller_changed"
+            );
+            let actual = super::super::runtime::current(
+                policy,
+                super::super::NativeRole::EpochController,
+                &mut self.forwarder,
+                original,
+                costs,
+            )?;
+            ensure!(
+                &actual == expected.1,
+                "backup_copy_controller_runtime_changed"
+            );
+            Ok(())
+        }));
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(original, &costs.hashes(Subject::Requester))
+        }));
+        let result =
+            crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, checked]);
+        if !matches!(&result, Ok(Ok(()))) {
+            self.refuse_copy();
+            original.refuse();
+        }
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// Recheck actual actors and endpoint resources on every copy boundary.
+    /// The old Bind SCM anchor is real; a later response must STILL contribute
+    /// and join its own new actual SCM_PIDFD rather than borrowing this one.
+    pub(in crate::security_epoch::native_enrollment) fn check_copy_actors(
+        &mut self,
+        sender: &mut PendingJobSender,
+        endpoint: (&File, &File),
+        original: &mut NativeAcquisition,
+        costs: &Costs,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(original, &costs.hashes(Subject::Requester))?;
+            sender.require_checked()?;
+            let job = sender.sender.as_mut().context("backup_copy_job_missing")?;
+            MessageProcess::check_same_actor(
+                &mut [
+                    &mut self.process,
+                    &mut self.connector,
+                    &mut job.process,
+                    &mut job.connector,
+                ],
+                original,
+                &costs.hashes(Subject::Requester),
+            )?;
+            socket_profile(endpoint.0, original)?;
+            let credentials = nix::sys::socket::getsockopt(
+                endpoint.0,
+                nix::sys::socket::sockopt::PeerCredentials,
+            )?;
+            ensure!(
+                u32::try_from(credentials.pid())? == self.forwarder.data.process
+                    && credentials.uid() == 10001
+                    && credentials.gid() == 10001,
+                "backup_copy_controller_endpoint_changed"
+            );
+            require_proc_root_view(&self.proc, original)?;
+            ensure!(
+                ns::proc_identity(&self.proc)? == ns::proc_identity(&self.forwarder.proc)?,
+                "backup_copy_controller_proc_view_changed"
+            );
+            ensure!(
+                pidfs_data(endpoint.1.as_fd(), original)?
+                    == pidfs_data(self.forwarder.pidfd.as_fd(), original)?,
+                "backup_copy_controller_root_changed"
+            );
+            require_pidfd(
+                &self.proc,
+                endpoint.1,
+                NonZeroU32::new(self.forwarder.data.process)
+                    .context("backup_copy_controller_pid")?,
+                original,
+            )
+        }));
+        let old = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(original, &costs.hashes(Subject::Requester))
+        }));
+        let job = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sender.post_retained(original)
+        }));
+        let endpoint_post = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pidfs_data(endpoint.1.as_fd(), original).map(|_| ())
+        }));
+        let result = crate::security_epoch::bootstrap::settle_scheduled_backup_posts([
+            requested,
+            old,
+            job,
+            endpoint_post,
+        ]);
+        if !matches!(&result, Ok(Ok(()))) {
+            self.refuse_copy();
+            sender.refuse();
+            original.refuse();
+        }
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// Pin only the actual creator's canonical source directory. Following
+    /// its fixed proc `root` is metadata inspection, never setns or a caller
+    /// path. Each acquired File is installed before the next fallible step.
+    pub(in crate::security_epoch::native_enrollment) fn prepare_copy_exclusion(
+        &mut self,
+        exclusion: &File,
+        scope: &day2_capabilities::security_epoch::AuthorityScope,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        let requested = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ensure!(
+                !std::mem::replace(&mut self.copy_exclusion_attempted, true)
+                    && self.copy_root.is_none()
+                    && self.copy_volume.is_none()
+                    && self.copy_directory.is_none()
+                    && self.copy_exclusion_identity.is_none(),
+                "backup_copy_exclusion_spent"
+            );
+            self.check(original, &HashCosts::disabled())?;
+            self.copy_name = Some(crate::deployment::operation_file_name_data(
+                scope.app.as_str(),
+            )?);
+            original.remaining()?;
+            self.copy_root = Some(File::from(rustix::fs::openat(
+                &self.forwarder.process,
+                "root",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )?));
+            self.copy_volume = Some(File::from(rustix::fs::openat2(
+                self.copy_root.as_ref().expect("held actual creator root"),
+                "state",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+                rustix::fs::ResolveFlags::BENEATH
+                    | rustix::fs::ResolveFlags::NO_SYMLINKS
+                    | rustix::fs::ResolveFlags::NO_MAGICLINKS,
+            )?));
+            self.copy_directory = Some(File::from(rustix::fs::openat2(
+                self.copy_volume
+                    .as_ref()
+                    .expect("held actual creator volume"),
+                "day2-native",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+                rustix::fs::ResolveFlags::BENEATH
+                    | rustix::fs::ResolveFlags::NO_XDEV
+                    | rustix::fs::ResolveFlags::NO_SYMLINKS
+                    | rustix::fs::ResolveFlags::NO_MAGICLINKS,
+            )?));
+            self.copy_directory_identity = Some(
+                copy_file_identity_data(
+                    self.copy_directory
+                        .as_ref()
+                        .expect("held actual creator directory"),
+                    true,
+                )?[..7]
+                    .try_into()?,
+            );
+            self.copy_exclusion_identity = Some(copy_file_identity_data(exclusion, false)?);
+            self.check_copy_exclusion(exclusion, scope, original)
+        }));
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.check(original, &HashCosts::disabled())
+        }));
+        let result =
+            crate::security_epoch::bootstrap::settle_scheduled_backup_posts([requested, checked]);
+        if !matches!(&result, Ok(Ok(()))) {
+            self.refuse_copy();
+            original.refuse();
+        }
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// Observe the received OFD's OWN lock record. No flock/F_SETLK, new lock,
+    /// conversion, unlock or repair is permitted. Association is a snapshot,
+    /// not a source-loan owner or proof of uninterrupted past exclusion.
+    pub(in crate::security_epoch::native_enrollment) fn check_copy_exclusion(
+        &mut self,
+        exclusion: &File,
+        scope: &day2_capabilities::security_epoch::AuthorityScope,
+        original: &mut NativeAcquisition,
+    ) -> Result<()> {
+        use rustix::fs::{AtFlags, StatxFlags};
+        let checked = (|| {
+            ensure!(
+                !self.refused && self.copy_exclusion_attempted,
+                "backup_copy_exclusion_refused"
+            );
+            self.forwarder
+                .check_identity(original, &HashCosts::disabled())?;
+            let root = self
+                .copy_root
+                .as_ref()
+                .context("backup_copy_root_missing")?;
+            let volume = self
+                .copy_volume
+                .as_ref()
+                .context("backup_copy_volume_missing")?;
+            let directory = self
+                .copy_directory
+                .as_ref()
+                .context("backup_copy_directory_missing")?;
+            let name = self
+                .copy_name
+                .as_ref()
+                .context("backup_copy_name_missing")?;
+            ensure!(
+                *name == crate::deployment::operation_file_name_data(scope.app.as_str())?,
+                "backup_copy_name_changed"
+            );
+            let stat = |parent: &File, name: &str, flags| {
+                rustix::fs::statx(
+                    parent,
+                    name,
+                    flags,
+                    StatxFlags::BASIC_STATS | StatxFlags::MNT_ID,
+                )
+            };
+            let root_now = stat(&self.forwarder.process, "root", AtFlags::empty())?;
+            let root_held = stat(root, "", AtFlags::EMPTY_PATH)?;
+            let volume_now = stat(root, "state", AtFlags::SYMLINK_NOFOLLOW)?;
+            let volume_held = stat(volume, "", AtFlags::EMPTY_PATH)?;
+            ensure!(
+                copy_stat_identity_data(&root_now)?[..7]
+                    == copy_stat_identity_data(&root_held)?[..7]
+                    && copy_stat_identity_data(&volume_now)?[..7]
+                        == copy_stat_identity_data(&volume_held)?[..7],
+                "backup_copy_creator_root_replaced"
+            );
+            let held_directory = copy_file_identity_data(directory, true)?;
+            let named_directory = stat(volume, "day2-native", AtFlags::SYMLINK_NOFOLLOW)?;
+            ensure!(
+                self.copy_directory_identity
+                    .as_ref()
+                    .is_some_and(|old| old == &held_directory[..7])
+                    && copy_stat_identity_data(&named_directory)?[..7] == held_directory[..7],
+                "backup_copy_directory_replaced"
+            );
+            let held = copy_file_identity_data(exclusion, false)?;
+            let named = stat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            ensure!(
+                self.copy_exclusion_identity == Some(held)
+                    && copy_stat_identity_data(&named)? == held
+                    && held[..3] == held_directory[..3],
+                "backup_copy_exclusion_replaced"
+            );
+            require_proc_root_view(&self.proc, original)?;
+            // SELF task chooses the issuer's actual descriptor table. The
+            // Controller proc root above NEVER selects this numeric fdinfo.
+            let task = ns::open_task(&self.proc, original)?;
+            let directory = File::from(rustix::fs::openat(
+                &task,
+                "fdinfo",
+                OFlags::RDONLY
+                    | OFlags::DIRECTORY
+                    | OFlags::NOFOLLOW
+                    | OFlags::CLOEXEC
+                    | OFlags::NONBLOCK,
+                Mode::empty(),
+            )?);
+            ns::require_proc(&directory)?;
+            let mut info = File::from(rustix::fs::openat(
+                &directory,
+                exclusion.as_raw_fd().to_string(),
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            )?);
+            ns::require_proc(&info)?;
+            let bytes = ns::read_proc(&mut info, 4096, original)?;
+            let flags = u64::from((rustix::fs::fcntl_getfl(exclusion)? | OFlags::CLOEXEC).bits());
+            namespace_protocol::require_backup_exclusion_fdinfo_data(
+                &bytes,
+                self.forwarder.data.process,
+                (
+                    u32::try_from(held[0])?,
+                    u32::try_from(held[1])?,
+                    held[3],
+                    held[2],
+                    flags,
+                ),
+            )?;
+            ensure!(
+                copy_file_identity_data(exclusion, false)? == held,
+                "backup_copy_exclusion_changed"
+            );
+            self.forwarder
+                .check_identity(original, &HashCosts::disabled())
+        })();
+        if checked.is_err() {
+            self.refuse_copy();
+            original.refuse();
+        }
+        checked
+    }
+
+    pub(in crate::security_epoch::native_enrollment) fn refuse_copy(&mut self) {
+        self.refused = true;
+        self.forwarder.refused = true;
+        self.process.refused = true;
+        self.connector.refused = true;
+    }
     pub(in crate::security_epoch::native_enrollment) fn receive(
         received: ReceivedPidfdRightsPacket,
         admitted_forwarder: &mut MessageProcess,
@@ -1415,6 +1741,13 @@ impl PendingForwardedAnchors {
             cookie,
             user: credentials.uid(),
             group: credentials.gid(),
+            copy_root: None,
+            copy_volume: None,
+            copy_directory: None,
+            copy_directory_identity: None,
+            copy_name: None,
+            copy_exclusion_identity: None,
+            copy_exclusion_attempted: false,
             refused: false,
         });
         self.anchors
@@ -1577,6 +1910,69 @@ impl PendingForwardedAnchors {
             actor.refused = true;
         }
     }
+}
+
+// Kernel metadata only, not a creator or a read permission. The actual native
+// guard retains the input File and compares current name/profile separately.
+fn copy_stat_identity_data(stat: &rustix::fs::Statx) -> Result<[u64; 13]> {
+    let mask = rustix::fs::StatxFlags::BASIC_STATS | rustix::fs::StatxFlags::MNT_ID;
+    ensure!(
+        stat.stx_mask & mask.bits() == mask.bits() && stat.stx_ino != 0,
+        "backup_copy_statx_profile"
+    );
+    Ok([
+        u64::from(stat.stx_dev_major),
+        u64::from(stat.stx_dev_minor),
+        stat.stx_mnt_id,
+        stat.stx_ino,
+        u64::from(stat.stx_uid),
+        u64::from(stat.stx_gid),
+        u64::from(stat.stx_mode),
+        u64::from(stat.stx_nlink),
+        stat.stx_size,
+        u64::try_from(stat.stx_ctime.tv_sec)?,
+        u64::from(stat.stx_ctime.tv_nsec),
+        u64::try_from(stat.stx_mtime.tv_sec)?,
+        u64::from(stat.stx_mtime.tv_nsec),
+    ])
+}
+
+fn copy_file_identity_data(file: &File, directory: bool) -> Result<[u64; 13]> {
+    let stat = rustix::fs::statx(
+        file,
+        "",
+        rustix::fs::AtFlags::EMPTY_PATH,
+        rustix::fs::StatxFlags::BASIC_STATS | rustix::fs::StatxFlags::MNT_ID,
+    )?;
+    let mode = u32::from(stat.stx_mode);
+    ensure!(
+        stat.stx_uid == 10001
+            && stat.stx_gid == 10001
+            && mode & 0o7777 == if directory { 0o700 } else { 0o600 }
+            && rustix::io::fcntl_getfd(file)?.contains(rustix::io::FdFlags::CLOEXEC)
+            && if directory {
+                rustix::fs::FileType::from_raw_mode(mode) == rustix::fs::FileType::Directory
+            } else {
+                rustix::fs::FileType::from_raw_mode(mode) == rustix::fs::FileType::RegularFile
+                    && stat.stx_nlink == 1
+                    && stat.stx_size == 0
+                    && rustix::fs::fcntl_getfl(file)? & OFlags::ACCMODE == OFlags::RDWR
+            },
+        "backup_copy_exclusion_profile"
+    );
+    for name in [
+        "system.posix_acl_access",
+        "system.posix_acl_default",
+        "security.capability",
+    ] {
+        let mut bytes = [0; 256];
+        match rustix::fs::fgetxattr(file, name, &mut bytes[..]) {
+            Err(rustix::io::Errno::NODATA) => (),
+            Ok(_) => anyhow::bail!("backup_copy_extended_grants"),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    copy_stat_identity_data(&stat)
 }
 
 impl Drop for PendingForwardedAnchors {

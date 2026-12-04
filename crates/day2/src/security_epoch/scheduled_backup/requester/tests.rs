@@ -1,6 +1,69 @@
 use super::*;
 use crate::security_epoch::scheduled_backup::{Destination, Requester, Slot, Source, Transport};
 
+fn completion_frame_data(
+    binding: day2_completion_page::Binding,
+) -> [u8; day2_completion_page::FRAME_BYTES] {
+    let mut bytes = [0; day2_completion_page::FRAME_BYTES];
+    bytes[..16].copy_from_slice(b"DAY2COMPLETEPAGE");
+    bytes[16] = 1;
+    for (slot, value) in bytes[32..352].chunks_exact_mut(32).zip([
+        binding.controller,
+        binding.requester,
+        binding.connection,
+        binding.requester_nonce,
+        binding.controller_nonce,
+        binding.original,
+        binding.operation,
+        binding.intent,
+        binding.image,
+        binding.destination,
+    ]) {
+        slot.copy_from_slice(&value);
+    }
+    // Identity is only inert fixture DATA, never a real page/creator owner.
+    bytes[352..360].copy_from_slice(&11_u64.to_le_bytes());
+    bytes[360..].copy_from_slice(&22_u64.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn received_page_image_is_only_an_expectation_after_all_nine_intent_fields_match() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let intent = complete_offer_intent_data(&serde_json::to_vec(&fixture.intent)?, &offer_data())?;
+    let image = digest("fully verified image is still a separate obligation");
+    let frame = completion_frame_data(completion_binding_data(&intent, &image)?);
+    assert_eq!(completion_expected_image_data(&intent, &frame)?, image);
+    for offset in [32, 64, 96, 128, 160, 192, 224, 256, 320] {
+        let mut wrong = frame;
+        wrong[offset] ^= 1;
+        assert!(
+            completion_expected_image_data(&intent, &wrong).is_err(),
+            "offset {offset}"
+        );
+    }
+    for offset in 0..32 {
+        let mut wrong = frame;
+        wrong[offset] ^= 1;
+        assert!(
+            completion_expected_image_data(&intent, &wrong).is_err(),
+            "header {offset}"
+        );
+    }
+    let mut wrong_image = frame;
+    wrong_image[288] ^= 1;
+    // Deliberately ACCEPT a different EXPECTED digest: this projection cannot
+    // validate the image or construct a completed/native read owner.
+    assert_ne!(
+        completion_expected_image_data(&intent, &wrong_image)?,
+        image
+    );
+    let mut other: serde_json::Value = serde_json::from_slice(&intent)?;
+    other["operation"] = serde_json::json!(digest("another exact request"));
+    assert!(completion_expected_image_data(&serde_json::to_vec(&other)?, &frame).is_err());
+    Ok(())
+}
+
 #[test]
 fn submit_wire_is_one_canonical_purpose_and_preserves_the_complete_intent() -> Result<()> {
     let fixture = Fixture::new()?;

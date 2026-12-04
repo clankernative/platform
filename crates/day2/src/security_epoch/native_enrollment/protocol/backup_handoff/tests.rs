@@ -5,6 +5,77 @@ use crate::security_epoch::native_enrollment::protocol::{IssuerData, KeyOwner, P
 use serde_json::{Value, json};
 
 #[test]
+fn fixed_copy_signing_checks_bound_shapes_without_completing_unsigned_records() -> Result<()> {
+    let f = fixture()?;
+    let (_, mut introduction) = issuer_challenge(&f)?;
+    introduction.validate_signing_data()?;
+    introduction.data.comparison.validate_signing_data()?;
+    introduction.signature.clear();
+    introduction.validate_signing_data()?;
+    assert!(introduction.encode_data().is_err());
+    assert!(
+        verify(
+            &f.issuer.public(),
+            ISSUER_CONTROLLER_CHALLENGE_PURPOSE,
+            &introduction.data,
+            &introduction.signature
+        )
+        .is_err()
+    );
+    introduction.data.comparison.signature.clear();
+    introduction.data.comparison.validate_signing_data()?;
+    assert!(introduction.validate_signing_data().is_err());
+    for changed in 0..4 {
+        let (_, mut bad) = issuer_challenge(&f)?;
+        match changed {
+            0 => bad.data.issuer = Digest::new(b"foreign issuer"),
+            1 => bad.data.issuer_challenge = bad.data.receiver_challenge.clone(),
+            2 => bad.data.comparison.data.issuer_page = Digest::new(b"foreign page"),
+            3 => bad.data.comparison.signature = "x".repeat(86),
+            _ => unreachable!(),
+        }
+        assert!(bad.validate_signing_data().is_err());
+    }
+    let (_, good) = issuer_challenge(&f)?;
+    let mut malformed = serde_json::to_value(&good)?;
+    malformed["data"]["intent"] = json!("sha256:invalid");
+    assert!(serde_json::from_value::<SignedIssuerControllerChallengeData>(malformed).is_err());
+    Ok(())
+}
+
+#[test]
+fn existing_capture_maximum_owns_1140_bytes_and_refuses_extra_or_clipped_payloads() -> Result<()> {
+    let f = fixture()?;
+    let mut pending = f.pending;
+    let old = serde_json::to_vec(&pending)?.len();
+    assert!(old < MAX_DATA_BYTES);
+    pending
+        .data
+        .controller_key
+        .push_str(&"x".repeat(MAX_DATA_BYTES - old));
+    assert_eq!(serde_json::to_vec(&pending)?.len(), MAX_DATA_BYTES);
+    // Framing-only fixture: the enlarged key is deliberately not a genuine
+    // authenticated creator. Its verifier remains a separate obligation.
+    let mut image = [0; 96];
+    image[..16].copy_from_slice(b"DAY2BACKUPIMAGE\0");
+    image[16..18].copy_from_slice(&[1, 1]);
+    image[64..72].copy_from_slice(&1_u64.to_le_bytes());
+    let packet = encode_capture_data(&pending, &image)?;
+    assert_eq!(MAX_CAPTURE_BYTES, 16 + 96 + 4 + MAX_DATA_BYTES);
+    assert_eq!(packet.len(), MAX_CAPTURE_BYTES);
+    assert!(decode_capture_data(&packet)?.pending == pending);
+    let mut extra = packet.clone();
+    extra.push(0);
+    assert!(decode_capture_data(&extra).is_err());
+    for length in 0..packet.len() {
+        assert!(decode_capture_data(&packet[..length]).is_err());
+    }
+    pending.data.controller_key.push('x');
+    assert!(encode_capture_data(&pending, &image).is_err());
+    Ok(())
+}
+
+#[test]
 fn controller_roots_are_validated_full_width_maps_without_owner_construction() -> Result<()> {
     let root = super::super::PidfsComparisonData {
         device: u64::MAX,
