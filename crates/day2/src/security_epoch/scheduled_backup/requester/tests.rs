@@ -167,6 +167,10 @@ fn job_label_slot_parser_is_canonical_checked_and_never_a_scheduler_proof() -> R
     // A manual actor can pick this exact name. Parsing is only an earlier
     // expectation; actual authenticated CREATE remains separately unavailable.
     assert!(slot_from_job_name_data("calendar-backup", "calendar-backup-29922780").is_ok());
+    let mut dotted=Fixture::new()?;
+    dotted.policy.cron_job.name="calendar.backup".into();
+    assert!(dotted.policy.validate_data().is_err(), "existing selected DNS-label profile is unchanged");
+    assert!(slot_from_job_name_data("calendar.backup","calendar.backup-29922780").is_err());
     Ok(())
 }
 
@@ -851,8 +855,21 @@ impl Fixture {
         let pod_spec = json!({"serviceAccountName":"backup","automountServiceAccountToken":false,"restartPolicy":"Never","enableServiceLinks":false,
             "containers":[{"name":"backup","image":format!("fixture.invalid/image@{}",policy.image.as_str()),"command":["/usr/local/bin/day2-backup"],
               "securityContext":{"runAsNonRoot":true,"runAsUser":10001,"runAsGroup":10001,"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"privileged":false,"capabilities":{"drop":["ALL"]},"seccompProfile":{"type":"RuntimeDefault"}},
-              "volumeMounts":[{"name":"socket","mountPath":"/run/day2-backup","readOnly":true},{"name":"scratch","mountPath":"/tmp"}]}],
-            "volumes":[{"name":"socket","hostPath":{"path":"/run/day2-backup/calendar","type":"Directory"}},{"name":"scratch","emptyDir":{"sizeLimit":"64Mi"}}]});
+              "volumeMounts":[{"name":"scheduled-backup-peer","mountPath":"/run/day2-native-enrollment/scheduled-backup","readOnly":true},{"name":"tmp","mountPath":"/tmp"},
+                {"name":"instance","mountPath":"/srv/day2/instance.json","subPath":"instance.json","readOnly":true},
+                {"name":"native-policy","mountPath":"/etc/day2/native-enrollment.json","subPath":"native-enrollment.json","readOnly":true},
+                {"name":"backup-job-inputs","mountPath":"/etc/day2/backup-job/job-name","subPath":"job-name","readOnly":true},
+                {"name":"backup-job-inputs","mountPath":"/etc/day2/backup-job/job-uid","subPath":"job-uid","readOnly":true},
+                {"name":"backup-job-inputs","mountPath":"/etc/day2/backup-job/pod-uid","subPath":"pod-uid","readOnly":true},
+                {"name":"backup","mountPath":"/backup"}]}],
+            "volumes":[{"name":"scheduled-backup-peer","hostPath":{"path":"/run/day2-native-enrollment/scheduled-backup","type":"Directory"}},{"name":"tmp","emptyDir":{"medium":"Memory","sizeLimit":"64Mi"}},
+                {"name":"instance","configMap":{"name":"fixture-instance","defaultMode":292}},
+                {"name":"native-policy","configMap":{"name":"fixture-policy-selection-only","defaultMode":292,"items":[{"key":"native-enrollment.json","path":"native-enrollment.json"}]}},
+                {"name":"backup-job-inputs","downwardAPI":{"defaultMode":292,"items":[
+                    {"path":"job-name","fieldRef":{"apiVersion":"v1","fieldPath":"metadata.labels['batch.kubernetes.io/job-name']"}},
+                    {"path":"job-uid","fieldRef":{"apiVersion":"v1","fieldPath":"metadata.labels['batch.kubernetes.io/controller-uid']"}},
+                    {"path":"pod-uid","fieldRef":{"apiVersion":"v1","fieldPath":"metadata.uid"}}]}},
+                {"name":"backup","emptyDir":{"sizeLimit":"64Mi"}}]});
         let mut running = pod_spec.clone();
         running["nodeName"] = json!("node-one");
         let cron_spec = json!({"suspend":false,"schedule":"0 * * * *","timeZone":"Etc/UTC","concurrencyPolicy":"Forbid","startingDeadlineSeconds":60,
@@ -1116,6 +1133,50 @@ fn full_approved_specs_refuse_unknown_mutators_and_never_hash_them_into_selectio
         f.policy.running_pod_spec = Digest::of(spec)?;
         assert!(f.check().is_err(), "forbidden {path}");
     }
+    Ok(())
+}
+
+#[test]
+fn actual_workload_profile_requires_only_the_fixed_downward_files_and_current_socket() -> Result<()> {
+    assert!(Fixture::new()?.check().is_ok());
+    for (path,value,error) in [
+        ("/volumes/4/downwardAPI/items/0/fieldRef/fieldPath",json!("metadata.name"),"backup_requester_job_input_projection"),
+        ("/volumes/4/downwardAPI/items/1/fieldRef/fieldPath",json!("metadata.uid"),"backup_requester_job_input_projection"),
+        ("/volumes/4/downwardAPI/items/2/path",json!("other"),"backup_requester_job_input_projection"),
+        ("/volumes/4/downwardAPI/defaultMode",json!(420),"backup_requester_job_input_projection"),
+        ("/containers/0/volumeMounts/4/readOnly",json!(false),"backup_requester_job_input_mount"),
+        ("/containers/0/volumeMounts/4/subPath",json!("pod-uid"),"backup_requester_job_input_mount"),
+        ("/containers/0/volumeMounts/4/mountPath",json!("/etc/day2/backup-job/other"),"backup_requester_job_input_mount"),
+        ("/volumes/4",json!({"name":"backup-job-inputs","projected":{"sources":[{"serviceAccountToken":{"path":"token"}}]}}),"backup_requester_volume_kind"),
+        ("/volumes/4",json!({"name":"backup-job-inputs","emptyDir":{}}),"backup_requester_job_inputs_missing"),
+        ("/volumes/0/hostPath/path",json!("/run/day2-backup/calendar"),"backup_requester_socket_directory"),
+    ] {
+        let mut fixture=Fixture::new()?;
+        let mut template=fixture.objects[3]["spec"]["template"]["spec"].clone();
+        *template.pointer_mut(path).expect("exact fixture field")=value;
+        fixture.objects[3]["spec"]["template"]["spec"]=template.clone();
+        fixture.objects[2]["spec"]["jobTemplate"]["spec"]["template"]["spec"]=template.clone();
+        template["nodeName"]=json!("node-one");
+        fixture.objects[4]["spec"]=template;
+        // Re-select ALL changed complete specs. Only the actual independent
+        // profile may reject: stale digest or Pod derivation is not the oracle.
+        fixture.policy.cron_spec=Digest::of(&fixture.objects[2]["spec"])?;
+        fixture.policy.job_pod_spec=Digest::of(&fixture.objects[3]["spec"]["template"]["spec"])?;
+        fixture.policy.running_pod_spec=Digest::of(&fixture.objects[4]["spec"])?;
+        fixture.intent.cron_job_spec=fixture.policy.cron_spec.clone();
+        fixture.intent.admission_generation=fixture.policy.admission_generation_data()?;
+        let failure=fixture.check().unwrap_err();
+        assert_eq!(failure.to_string(),error,"{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn actual_receiver_recomputes_operation_from_its_checked_slot_generation_and_job() -> Result<()> {
+    let mut fixture=Fixture::new()?;
+    assert!(fixture.check().is_ok());
+    fixture.intent.operation=digest("foreign operation with otherwise identical request");
+    assert_eq!(fixture.check().unwrap_err().to_string(),"backup_requester_intent_join");
     Ok(())
 }
 

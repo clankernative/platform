@@ -361,7 +361,9 @@ fn actual_submit_freeze_spends_before_inputs_and_retains_exact_wire_until_all_po
     }
     let mut once = method(SOURCE, "prepare_submit_once").unwrap();
     let spent = once.block.stmts.remove(0);
-    once.block.stmts.push(spent);
+    // Keep valid Rust: place the late spend before the final expression,
+    // rather than after an unterminated tail expression.
+    once.block.stmts.insert(once.block.stmts.len()-1,spent);
     assert!(!submit_preparation_contract(&replace_body(
         SOURCE,
         "prepare_submit_once",
@@ -378,6 +380,18 @@ fn actual_submit_freeze_spends_before_inputs_and_retains_exact_wire_until_all_po
 }
 
 fn projected_input_contract(source: &str) -> bool {
+    let Ok(file)=syn::parse_file(source) else {return false;};
+    for (name,expected) in [
+        ("JOB_INPUT_PATHS",syn::parse_quote!(["/etc/day2/backup-job/job-name","/etc/day2/backup-job/job-uid","/etc/day2/backup-job/pod-uid"])),
+        ("MAX_JOB_INPUT_BYTES",syn::parse_quote!(63)),
+    ] {
+        let actual=file.items.iter().filter_map(|item| match item {
+            syn::Item::Const(item) if item.ident==name=>Some(item),_=>None,
+        }).collect::<Vec<_>>();
+        let [actual]=actual.as_slice() else {return false;};
+        let expected:syn::Expr=expected;
+        if root_tokens(actual.expr.to_token_stream())!=root_tokens(expected.to_token_stream()) {return false;}
+    }
     let Some(capture) = method(source, "capture_job_inputs") else {
         return false;
     };
@@ -484,6 +498,11 @@ fn projected_input_contract(source: &str) -> bool {
 #[test]
 fn actual_projected_inputs_are_fixed_readonly_bounded_and_owned_before_metadata_or_reads() {
     assert!(projected_input_contract(SOURCE));
+    for (from,to) in [("/etc/day2/backup-job/job-name","/etc/day2/backup-job/other"),
+        ("const MAX_JOB_INPUT_BYTES: u64 = 63;","const MAX_JOB_INPUT_BYTES: u64 = 64;")] {
+        assert_eq!(SOURCE.matches(from).count(),1);
+        assert!(!projected_input_contract(&SOURCE.replacen(from,to,1)),"{from}");
+    }
     for (name, from, to) in [
         ("capture_job_inputs", "OFlags::RDONLY", "OFlags::RDWR"),
         (
@@ -548,6 +567,42 @@ fn actual_projected_inputs_are_fixed_readonly_bounded_and_owned_before_metadata_
             !projected_input_contract(&file.to_token_stream().to_string()),
             "{from}"
         );
+    }
+}
+
+fn frozen_submit_contract(source:&str)->bool {
+    let Some(actual)=method(source,"require_frozen_submit_data") else {return false;};
+    let expected:syn::Block=syn::parse_quote!({
+        self.check_window()?;
+        let intent=self.courier_intent.as_ref().context("backup_client_submit_intent_missing")?;
+        let wire=self.submit_wire.as_ref().context("backup_client_submit_wire_missing")?;
+        ensure!(requester::decode_submit_data(wire)?==*intent,"backup_client_frozen_submit_changed");
+        let policy=self.policy.as_ref().context("backup_client_policy_missing")?;
+        let offer=self.offer.as_ref().context("backup_client_offer_missing")?;
+        offer.verify_key_lineage_data(policy,self.requester_nonce.as_ref().context("backup_client_requester_nonce_missing")?)?;
+        requester::require_submit_offer_data(intent,&offer.data.offer)?;
+        requester::require_issuer_cohort_data(intent,&offer.data.certificate.digest()?)
+    });
+    root_tokens(actual.block.to_token_stream())==root_tokens(expected.to_token_stream())
+}
+
+#[test]
+fn actual_frozen_submit_rechecks_entire_wire_intent_same_offer_nonce_and_cohort() {
+    assert!(frozen_submit_contract(SOURCE));
+    let body=method(SOURCE,"require_frozen_submit_data").unwrap().block.to_token_stream().to_string();
+    for (from,to) in [
+        ("self.check_window()?;",""),
+        ("requester::decode_submit_data(wire)?","requester::decode_submit_data(foreign_wire)?"),
+        ("requester::decode_submit_data(wire)?==*intent","requester::decode_submit_data(wire)?==*foreign_intent"),
+        ("self.offer.as_ref()","foreign_offer.as_ref()"),
+        ("self.requester_nonce.as_ref()","foreign_nonce.as_ref()"),
+        ("offer.verify_key_lineage_data(policy,self.requester_nonce.as_ref().context(\"backup_client_requester_nonce_missing\")?)?;",""),
+        ("requester::require_submit_offer_data(intent,&offer.data.offer)?;",""),
+        ("requester::require_issuer_cohort_data(intent,&offer.data.certificate.digest()?)","Ok(())"),
+    ] {
+        let from=mutation_fragment(from);let to=mutation_fragment(to);
+        assert_eq!(body.matches(&from).count(),1,"{from}");
+        assert!(!frozen_submit_contract(&replace_body(SOURCE,"require_frozen_submit_data",&body.replacen(&from,&to,1))),"{from}");
     }
 }
 

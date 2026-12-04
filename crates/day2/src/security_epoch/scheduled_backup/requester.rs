@@ -179,12 +179,7 @@ pub(in crate::security_epoch) fn complete_offer_intent_data(
     };
     let job_uid: WorkloadUid = job_uid.to_owned().try_into()?;
     let pod_uid: WorkloadUid = pod_uid.to_owned().try_into()?;
-    let operation = Digest::of(&(
-        "day2-scheduled-backup-operation-v1",
-        &selected.generation,
-        slot.key_data()?,
-        &job_uid,
-    ))?;
+    let operation = operation_data(&selected.generation, &slot, &job_uid)?;
     let EpochIam::GkeWorkloadIdentityV1 {
         service_account_uid,
         ..
@@ -265,6 +260,10 @@ pub(in crate::security_epoch) fn slot_from_job_name_data(
     let slot: ScheduledSlot = text.try_into()?;
     ensure!(slot.0.ends_with(":00Z"), "backup_job_name_minute_alignment");
     Ok(slot)
+}
+
+fn operation_data(generation: &Digest, slot: &Slot, job_uid: &WorkloadUid) -> Result<Digest> {
+    Digest::of(&("day2-scheduled-backup-operation-v1", generation, slot.key_data()?, job_uid))
 }
 
 pub(in crate::security_epoch) fn require_submit_offer_data(
@@ -1004,8 +1003,15 @@ fn require_workload_intent(
         service_account_uid,
         ..
     } = &selected.uploader;
+    let observed_slot = Slot {
+        scope: selected.scope.clone(),
+        cron_job_uid: selected.cron_job.uid.clone().try_into()?,
+        scheduled_at: data.scheduled_slot.clone().try_into()?,
+    };
+    let observed_job: WorkloadUid = data.job_uid.clone().try_into()?;
     ensure!(
-        intent.policy_generation == selected.generation
+        intent.operation == operation_data(&selected.generation, &observed_slot, &observed_job)?
+            && intent.policy_generation == selected.generation
             && intent.slot.scope == selected.scope
             && intent.slot.cron_job_uid.0 == selected.cron_job.uid
             && intent.slot.scheduled_at.0 == data.scheduled_slot
@@ -1300,6 +1306,7 @@ fn pod_profile(selected: &RequesterPolicy, spec: &Value) -> Result<()> {
                 && map.contains_key("name")
                 && (map.contains_key("emptyDir")
                     || map.contains_key("configMap")
+                    || map.contains_key("downwardAPI")
                     || map.contains_key("hostPath")),
             "backup_requester_volume_kind"
         );
@@ -1307,9 +1314,7 @@ fn pod_profile(selected: &RequesterPolicy, spec: &Value) -> Result<()> {
             ensure!(
                 host.as_object().is_some_and(|v| v.len() == 2)
                     && host.get("path").and_then(Value::as_str)
-                        == Some(
-                            format!("/run/day2-backup/{}", selected.scope.app.as_str()).as_str()
-                        )
+                        == Some("/run/day2-native-enrollment/scheduled-backup")
                     && host.get("type").and_then(Value::as_str) == Some("Directory"),
                 "backup_requester_socket_directory"
             );
@@ -1326,12 +1331,36 @@ fn pod_profile(selected: &RequesterPolicy, spec: &Value) -> Result<()> {
                 matching.len() == 1
                     && matching[0].get("readOnly") == Some(&Value::Bool(true))
                     && matching[0].get("mountPath").and_then(Value::as_str)
-                        == Some("/run/day2-backup")
+                        == Some("/run/day2-native-enrollment/scheduled-backup")
                     && matching[0].get("subPath").is_none()
                     && matching[0].get("subPathExpr").is_none(),
                 "backup_requester_socket_mount"
             );
         }
+        if map.contains_key("downwardAPI") {
+            require_job_input_projection_data(volume, &containers[0])?;
+        }
+    }
+    ensure!(volumes.iter().filter(|volume| volume.get("downwardAPI").is_some()).count()==1,
+        "backup_requester_job_inputs_missing");
+    Ok(())
+}
+
+fn require_job_input_projection_data(volume: &Value, container: &Value) -> Result<()> {
+    // This one exact public projection, never a generic downward/credential
+    // grant. Complete actual spec hashes remain independently mandatory.
+    let fields=[("job-name","metadata.labels['batch.kubernetes.io/job-name']"),
+        ("job-uid","metadata.labels['batch.kubernetes.io/controller-uid']"),
+        ("pod-uid","metadata.uid")];
+    let items=fields.iter().map(|(path,field)|json!({"path":path,"fieldRef":{"apiVersion":"v1","fieldPath":field}})).collect::<Vec<_>>();
+    ensure!(*volume==json!({"name":"backup-job-inputs","downwardAPI":{"defaultMode":0o444,"items":items}}),
+        "backup_requester_job_input_projection");
+    let mounts=container.get("volumeMounts").and_then(Value::as_array).context("backup_requester_mounts")?;
+    let actual=mounts.iter().filter(|mount|mount.get("name").and_then(Value::as_str)==Some("backup-job-inputs")).collect::<Vec<_>>();
+    ensure!(actual.len()==3,"backup_requester_job_input_mount_count");
+    for (path,_) in fields {
+        let expected=json!({"name":"backup-job-inputs","mountPath":format!("/etc/day2/backup-job/{path}"),"subPath":path,"readOnly":true});
+        ensure!(actual.iter().filter(|mount|***mount==expected).count()==1,"backup_requester_job_input_mount");
     }
     Ok(())
 }
