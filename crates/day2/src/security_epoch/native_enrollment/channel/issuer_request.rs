@@ -203,14 +203,18 @@ impl<'issuer> IssuerRequestRoot<'issuer> {
                 self.native.capture_courier_self_root(
                     self.original.as_mut().expect("same request original"),
                 )?;
-                self.serve_courier_closed(costs).map(|never| match never {})
+                self.serve_courier_closed(state, costs).map(|never| match never {})
             }
         }
     }
 
-    fn serve_courier_closed(&mut self, costs: &Costs) -> Result<std::convert::Infallible> {
+    fn serve_courier_closed(
+        &mut self,
+        state: &mut IssuerState,
+        costs: &Costs,
+    ) -> Result<std::convert::Infallible> {
         self.courier
-            .serve_closed(self.issuer, &mut self.native, &mut self.original, costs)
+            .serve_closed(self.issuer, state, &mut self.native, &mut self.original, costs)
     }
 
     fn post_greeting(&mut self) -> Result<()> {
