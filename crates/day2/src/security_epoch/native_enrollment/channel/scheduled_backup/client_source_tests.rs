@@ -5,6 +5,141 @@ use syn::{parse::Parser, visit::Visit};
 const SOURCE: &str = include_str!("client.rs");
 const ROOT_SOURCE: &str = include_str!("../../process.rs");
 
+fn courier_free_function(source: &str, name: &str) -> Option<syn::ItemFn> {
+    let file = syn::parse_file(source).ok()?;
+    let mut selected = file.items.into_iter().filter_map(|item| match item {
+        syn::Item::Fn(item) if item.sig.ident == name => Some(item),
+        _ => None,
+    });
+    let actual = selected.next()?;
+    if selected.next().is_some() { return None; }
+    Some(actual)
+}
+
+fn closed_courier_receiver_contract(source: &str) -> bool {
+    for (name, error) in [
+        ("require_frozen_courier_submit_closed", "backup_courier_frozen_submit_unavailable"),
+        ("require_courier_clock_qualification_closed", "backup_courier_native_clock_qualification_unavailable"),
+    ] {
+        let Some(gate) = courier_free_function(source, name) else { return false; };
+        let expected: syn::Block = syn::parse_quote!({ anyhow::bail!(#error) });
+        if !gate.sig.inputs.is_empty() || !matches!(gate.vis, syn::Visibility::Inherited)
+            || root_tokens(gate.block.to_token_stream()) != root_tokens(expected.to_token_stream()) { return false; }
+    }
+    let Some(root) = method(source, "receive_ready_and_handoff_closed") else { return false; };
+    let Some(receive) = method(source, "receive_courier_ready_once") else { return false; };
+    let Some(narrow) = method(source, "narrow_ready_original") else { return false; };
+    let Some(handoff) = method(source, "handoff_capture_closed") else { return false; };
+    let expected_requested = "{require_frozen_courier_submit_closed()?;self.require_courier_context()?;self.receive_courier_ready_once()?;self.handoff_capture_closed()}";
+    if caught_producer(&root, "requested", expected_requested).is_none() { return false; }
+    let posts = [
+        ("controller_socket", "self.check_socket()"),
+        ("controller_message", "self.check_offer_packet()"),
+        ("controller_connection", "self.check_connection_root()"),
+        ("capture_packets", "self.post_courier_capture_packets()"),
+        ("own_root", "self.check_self_root()"),
+        ("courier_socket", "self.post_courier_socket()"),
+        ("courier_message", "self.post_courier_message()"),
+        ("courier_connector", "self.post_courier_connector()"),
+        ("courier_job", "self.post_courier_ready_job()"),
+        ("originals", "self.post_courier_originals()"),
+    ];
+    if posts.iter().any(|(name, call)| caught_producer(&root, name, call).is_none()) { return false; }
+    let root_body = root_tokens(root.block.to_token_stream());
+    let parse = |text: &str| root_tokens(text.parse().unwrap());
+    let expected_results = parse("let results=[requested,controller_socket,controller_message,controller_connection,capture_packets,own_root,native_self,courier_socket,courier_message,courier_connector,courier_job,originals];");
+    if !root_body.contains(&expected_results)
+        || !root_body.contains(&parse("let native_self=self.post_reviewed_self();"))
+        || !root_body.contains(&parse("self.refuse();")) { return false; }
+    let missing: syn::Stmt = syn::parse_quote! { require_frozen_courier_submit_closed()?; };
+    let physical: syn::Stmt = syn::parse_quote! { require_courier_clock_qualification_closed()?; };
+    if receive.block.stmts.first().map(|s|root_tokens(s.to_token_stream())) != Some(root_tokens(missing.to_token_stream()))
+        || narrow.block.stmts.first().map(|s|root_tokens(s.to_token_stream())) != Some(root_tokens(physical.to_token_stream())) { return false; }
+    let receive_body = root_tokens(receive.block.to_token_stream());
+    let ordered_calls = [
+        "std::mem::replace(&mut self.courier_receive_attempted,true)",
+        "BackupSubmitOriginal::capture(&mut self.original)",
+        "self.require_courier_context()",
+        "receive_ready_packet_once_data(self.courier_socket.as_ref().context(\"backup_courier_socket_missing\")?,&mut self.courier_receive,&mut self.courier_packet,&mut self.courier_wire,&mut self.original)",
+        "backup_handoff::decode_courier_ready_data(&self.courier_wire[..count])",
+        "ready.verify_data(policy,&offer.data.certificate.digest()?,self.courier_request_wire.as_ref().expect(\"same frozen request\"))",
+        "self.post_courier_message()",
+        "self.post_courier_connector()",
+        "self.check_self_root()",
+        "self.post_courier_ready_job()",
+        "require_courier_clock_qualification_closed()",
+        "self.narrow_ready_original()",
+    ];
+    let mut previous = 0;
+    for call in ordered_calls {
+        let target = parse(call);
+        let Some(at) = receive_body[previous..].find(&target) else { return false; };
+        previous += at + target.len();
+    }
+    let expected_handoff: syn::Block = syn::parse_quote!({ anyhow::bail!("backup_courier_forwarding_unavailable") });
+    root_tokens(handoff.block.to_token_stream()) == root_tokens(expected_handoff.to_token_stream())
+}
+
+fn courier_socket_post_contract(source: &str) -> bool {
+    let Some(actual) = method(source, "post_courier_socket") else { return false; };
+    let expected: syn::Block = syn::parse_quote!({
+        if let Some(socket) = &self.courier_socket {
+            self.original.remaining()?;
+            require_idle_socket_profile(socket)?;
+            ensure!(rustix::fs::fcntl_getfl(socket)?.contains(OFlags::NONBLOCK), "backup_courier_socket_blocking");
+            idle_open(socket)?;
+            self.original.remaining()?;
+        } else {
+            ensure!(!self.courier_receive_attempted, "backup_courier_socket_missing");
+        }
+        Ok(())
+    });
+    root_tokens(actual.block.to_token_stream()) == root_tokens(expected.to_token_stream())
+}
+
+#[test]
+fn actual_closed_courier_receiver_pins_all_missing_prerequisites_and_independent_posts() {
+    assert!(closed_courier_receiver_contract(SOURCE));
+    for (name, before, after) in [
+        ("receive_courier_ready_once", "require_frozen_courier_submit_closed()?;", "Ok(())?;"),
+        ("narrow_ready_original", "require_courier_clock_qualification_closed()?;", "Ok(())?;"),
+        ("receive_courier_ready_once", "backup_handoff::decode_courier_ready_data", "unrelated_decoder"),
+        ("receive_courier_ready_once", "&mut self.courier_packet", "&mut other_packet"),
+        ("receive_courier_ready_once", "&mut self.courier_wire,&mut self.original", "&mut self.courier_wire,&mut fresh_original"),
+        ("receive_courier_ready_once", "self.post_courier_ready_job()?;", ""),
+        ("receive_courier_ready_once", "require_courier_clock_qualification_closed()?;", ""),
+        ("handoff_capture_closed", "anyhow::bail!(\"backup_courier_forwarding_unavailable\")", "Ok(())"),
+        ("receive_ready_and_handoff_closed", "self.post_courier_connector()", "Ok(())"),
+        ("receive_ready_and_handoff_closed", "self.post_courier_message()", "Ok(())"),
+        ("receive_ready_and_handoff_closed", "self.post_courier_originals()", "Ok(())"),
+    ] {
+        let actual = method(SOURCE, name).unwrap().block.to_token_stream().to_string();
+        let before = before.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        let after = after.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        assert_eq!(actual.matches(&before).count(), 1, "{name}: {before}");
+        assert!(!closed_courier_receiver_contract(&replace_body(SOURCE, name, &actual.replacen(&before, &after, 1))), "{name}: {before}");
+    }
+}
+
+#[test]
+fn actual_courier_socket_checks_live_in_held_branch_and_cannot_move_to_missing_branch() {
+    assert!(courier_socket_post_contract(SOURCE));
+    let actual = method(SOURCE,"post_courier_socket").unwrap().block.to_token_stream().to_string();
+    for (from, to) in [
+        ("require_idle_socket_profile(socket)?;", ""),
+        ("idle_open(socket)?;", ""),
+        ("rustix::fs::fcntl_getfl(socket)?", "unrelated_flags()?"),
+        ("&self.courier_socket", "&other_socket"),
+    ] {
+        let from = from.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        let to = to.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        assert_eq!(actual.matches(&from).count(),1);
+        assert!(!courier_socket_post_contract(&replace_body(SOURCE,"post_courier_socket",&actual.replacen(&from,&to,1))));
+    }
+    assert!(!courier_socket_post_contract(&replace_body(SOURCE,"post_courier_socket",
+        "{if let Some(socket)=&self.courier_socket{self.original.remaining()?;}else{require_idle_socket_profile(socket)?;}Ok(())}")));
+}
+
 fn shared_root_binding(source: &str) -> bool {
     let Ok(file) = syn::parse_file(source) else {
         return false;
@@ -454,6 +589,8 @@ fn retained_factory(source: &str) -> bool {
         && e.functions.iter().all(|f| {
             [
                 "NativeAcquisition :: begin",
+                "net :: PidfdReceiveAttempt :: new",
+                "PendingNativeNarrow :: empty",
                 "std :: process :: id",
                 "std :: thread :: current",
                 "std :: panic :: catch_unwind",
@@ -1062,10 +1199,19 @@ fn same_local_original(source: &str) -> bool {
     };
     let negative: syn::Block = syn::parse_quote!({
         self.progress = Progress::Refused;
+        self.courier_receive.refuse();
+        self.courier_narrow.refuse();
+        if let Some(child) = &mut self.courier_child { child.refuse(); }
         self.original.refuse();
     });
     let mut all = Events::default();
-    all.visit_file(&syn::parse_file(source).unwrap());
+    for item in &syn::parse_file(source).unwrap().items {
+        // Real mechanical tests create their own actual bounded clocks. No
+        // production item or client method may create a second original.
+        if matches!(item, syn::Item::Mod(module) if module.attrs.iter().any(|a|
+            a.meta.to_token_stream().to_string() == "cfg (test)")) { continue; }
+        all.visit_item(item);
+    }
     window.block.to_token_stream().to_string() == expected.to_token_stream().to_string()
         && refuse.block.to_token_stream().to_string() == negative.to_token_stream().to_string()
         && all
@@ -1198,6 +1344,7 @@ fn actual_unadmitted_client_installs_one_fixed_socket_and_spends_hello_before_se
 #[test]
 fn actual_unadmitted_factory_runs_both_retained_posts_before_primary_settlement() {
     assert!(retained_factory(SOURCE));
+    let actual = method(SOURCE, "connect_hello").unwrap().block.to_token_stream().to_string();
     for (old, new) in [
         (
             "NativeAcquisition::begin(5)",
@@ -1212,9 +1359,11 @@ fn actual_unadmitted_factory_runs_both_retained_posts_before_primary_settlement(
         ("client.check_connection_root()", "Ok(())"),
         ("client.original.remaining().map(|_| ())", "Ok(())"),
     ] {
-        assert_eq!(SOURCE.matches(old).count(), 1, "mutation target {old}");
+        let old = old.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        let new = new.parse::<proc_macro2::TokenStream>().unwrap().to_string();
+        assert_eq!(actual.matches(&old).count(), 1, "mutation target {old}");
         assert!(
-            !retained_factory(&SOURCE.replacen(old, new, 1)),
+            !retained_factory(&replace_body(SOURCE, "connect_hello", &actual.replacen(&old, &new, 1))),
             "mutation {old}"
         );
     }
@@ -1301,6 +1450,22 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
             offer_packet: Option<net::ReceivedPidfdPacket>,
             offer_root_data: Option<PidfsComparisonData>,
             offer: Option<backup_handoff::SignedControllerOfferData>,
+            courier_intent: Option<Vec<u8>>,
+            courier_request_wire: Option<Vec<u8>>,
+            courier_socket: Option<File>,
+            courier_connector: Option<File>,
+            courier_receive_attempted: bool,
+            courier_receive: net::PidfdReceiveAttempt,
+            courier_packet: Option<net::ReceivedPidfdTransferPacket>,
+            courier_wire: [u8; backup_handoff::MAX_COURIER_READY_BYTES],
+            courier_ready: Option<backup_handoff::SignedCourierReadyData>,
+            courier_parent: Option<BackupSubmitOriginal>,
+            courier_narrow: PendingNativeNarrow,
+            courier_narrow_attempted: bool,
+            courier_child: Option<NativeAcquisition>,
+            courier_child_guard: Option<BackupSubmitOriginal>,
+            courier_capture: Option<net::ReceivedPidfdTransferPacket>,
+            courier_source_page: Option<net::ReceivedPidfdTransferPacket>,
             progress: Progress,
             process: u32,
             thread: ThreadId,
@@ -1335,6 +1500,17 @@ fn actual_unadmitted_resource_exposes_no_owner_fd_clock_or_positive_disposition(
         [
             "connect_hello",
             "receive_offer_data",
+            "receive_ready_and_handoff_closed",
+            "require_courier_context",
+            "receive_courier_ready_once",
+            "narrow_ready_original",
+            "post_courier_originals",
+            "post_courier_socket",
+            "post_courier_message",
+            "post_courier_connector",
+            "post_courier_ready_job",
+            "post_courier_capture_packets",
+            "handoff_capture_closed",
             "receive_offer_once",
             "check_offer_packet",
             "capture_reviewed_self",
