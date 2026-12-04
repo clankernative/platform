@@ -16,10 +16,12 @@ pub(in crate::security_epoch::native_enrollment) const MAX_DATA_BYTES: usize = 1
 const CAPTURE_MAGIC: &[u8; 16] = b"DAY2BACKUPTAKE\0\0";
 const IMAGE_BYTES: usize = 96;
 const CAPTURE_PREFIX_BYTES: usize = CAPTURE_MAGIC.len() + IMAGE_BYTES + 4;
-const MAX_CAPTURE_BYTES: usize = CAPTURE_PREFIX_BYTES + MAX_DATA_BYTES;
+pub(in crate::security_epoch::native_enrollment) const MAX_CAPTURE_BYTES: usize =
+    CAPTURE_PREFIX_BYTES + MAX_DATA_BYTES;
 pub(in crate::security_epoch::native_enrollment) const PENDING_PURPOSE: &str =
     "scheduled-backup-pending-completion-v1";
-const COMPARISON_PURPOSE: &str = "scheduled-backup-issuer-settlement-v1";
+pub(in crate::security_epoch::native_enrollment) const COMPARISON_PURPOSE: &str =
+    "scheduled-backup-issuer-settlement-v1";
 const ISSUER_REPLY_MAGIC: &[u8; 16] = b"DAY2ISSUERREPLY\x01";
 const ISSUER_REPLY_PREFIX: usize = ISSUER_REPLY_MAGIC.len() + day2_completion_page::FRAME_BYTES + 4;
 const MAX_ISSUER_REPLY_BYTES: usize = ISSUER_REPLY_PREFIX + MAX_DATA_BYTES;
@@ -384,7 +386,9 @@ pub(in crate::security_epoch::native_enrollment) struct SignedIssuerControllerCh
 }
 
 impl SignedIssuerControllerChallengeData {
-    fn require_shape_data(&self) -> Result<()> {
+    /// Fixed pre-key comparison only; an absent signature still cannot encode
+    /// or verify as a complete introduction.
+    pub(in crate::security_epoch::native_enrollment) fn validate_signing_data(&self) -> Result<()> {
         let d = &self.data;
         let c = &d.comparison.data;
         ensure!(
@@ -397,11 +401,28 @@ impl SignedIssuerControllerChallengeData {
                 && c.issuer_page == d.issuer_page.issuer_reply_digest_data()?,
             "backup_issuer_introduction_changed"
         );
-        signature_wire_data(&self.signature)?;
+        for digest in [
+            &d.issuer,
+            &d.policy,
+            &d.controller_process,
+            &d.courier_request,
+            &d.intent,
+            &d.pending,
+            &d.receiver_challenge,
+            &d.issuer_challenge,
+        ] {
+            digest_wire_data(digest)?;
+        }
+        d.comparison.validate_signing_data()?;
         signature_wire_data(&d.comparison.signature)?;
-        // Same existing signing frame/purpose; no signature or size shortcut.
+        d.issuer_page.bytes_data()?;
         super::frame(ISSUER_CONTROLLER_CHALLENGE_PURPOSE, d)?;
-        super::frame(COMPARISON_PURPOSE, c)?;
+        Ok(())
+    }
+
+    fn require_shape_data(&self) -> Result<()> {
+        self.validate_signing_data()?;
+        signature_wire_data(&self.signature)?;
         Ok(())
     }
 
@@ -1078,7 +1099,9 @@ impl EnvelopeData {
         Self(URL_SAFE_NO_PAD.encode(bytes))
     }
 
-    fn bytes_data(&self) -> Result<[u8; day2_completion_page::FRAME_BYTES]> {
+    pub(in crate::security_epoch::native_enrollment) fn bytes_data(
+        &self,
+    ) -> Result<[u8; day2_completion_page::FRAME_BYTES]> {
         let mut bytes = [0; day2_completion_page::FRAME_BYTES];
         ensure!(
             URL_SAFE_NO_PAD.decode_slice(&self.0, &mut bytes).ok() == Some(bytes.len()),
@@ -1087,7 +1110,9 @@ impl EnvelopeData {
         Ok(bytes)
     }
 
-    fn issuer_reply_digest_data(&self) -> Result<Digest> {
+    pub(in crate::security_epoch::native_enrollment) fn issuer_reply_digest_data(
+        &self,
+    ) -> Result<Digest> {
         Digest::of(&("day2-backup-issuer-reply-page-data-v1", self))
     }
 }
@@ -1187,6 +1212,23 @@ pub(in crate::security_epoch::native_enrollment) struct SignedRecipientData {
 }
 
 impl SignedRecipientData {
+    /// Same canonical purpose/frame bound as verification, before the fixed
+    /// native signer uses its held key. This returns no authority or signature.
+    pub(in crate::security_epoch::native_enrollment) fn validate_signing_data(&self) -> Result<()> {
+        for digest in [
+            &self.data.issuer,
+            &self.data.policy,
+            &self.data.pending,
+            &self.data.courier_request,
+            &self.data.receiver_challenge,
+            &self.data.issuer_page,
+        ] {
+            digest_wire_data(digest)?;
+        }
+        super::frame(COMPARISON_PURPOSE, &self.data)?;
+        Ok(())
+    }
+
     /// The caller passes the SAME actual Controller-held certificate cohort,
     /// not a certificate selected by this reply or merely the configured root.
     /// No native owner, creator proof or upload disposition is returned.

@@ -49,7 +49,7 @@ struct PendingContainerData {
 /// Preinstalled actual received resource. Construction is only an inert move;
 /// all fallible profile/byte/completion checks borrow this owner. The native
 /// caller keeps it (including failure) until every independent post finishes.
-pub(super) struct ReceivedContainerData {
+pub(in crate::security_epoch) struct ReceivedContainerData {
     // Never moved out or replaced, including allocation failure and unwind.
     file: File,
     reading: Option<Box<PendingContainerData>>,
@@ -59,7 +59,7 @@ pub(super) struct ReceivedContainerData {
 }
 
 impl ReceivedContainerData {
-    pub(super) fn capture_data(file: File) -> Self {
+    pub(in crate::security_epoch) fn capture_data(file: File) -> Self {
         Self {
             file,
             reading: None,
@@ -69,7 +69,7 @@ impl ReceivedContainerData {
         }
     }
 
-    pub(super) fn begin_data(&mut self, expected: Digest) -> Result<()> {
+    pub(in crate::security_epoch) fn begin_data(&mut self, expected: Digest) -> Result<()> {
         let was_attempted = std::mem::replace(&mut self.attempted, true);
         let was_refused = std::mem::replace(&mut self.refused, true);
         ensure!(
@@ -112,7 +112,7 @@ impl ReceivedContainerData {
         requested
     }
 
-    pub(super) fn step_data(&mut self) -> Result<bool> {
+    pub(in crate::security_epoch) fn step_data(&mut self) -> Result<bool> {
         let was_refused = std::mem::replace(&mut self.refused, true);
         ensure!(
             !was_refused && self.attempted && !self.validated,
@@ -131,7 +131,7 @@ impl ReceivedContainerData {
 
     /// The caller still owns the actual descriptor on every error or unwind.
     /// This is byte/profile validation only, never ACK or native completion.
-    pub(super) fn validate_complete_data(&mut self) -> Result<()> {
+    pub(in crate::security_epoch) fn validate_complete_data(&mut self) -> Result<()> {
         let was_refused = std::mem::replace(&mut self.refused, true);
         ensure!(
             !was_refused && self.attempted && !self.validated,
@@ -146,7 +146,7 @@ impl ReceivedContainerData {
         Ok(())
     }
 
-    pub(super) fn refuse_data(&mut self) {
+    pub(in crate::security_epoch) fn refuse_data(&mut self) {
         self.refused = true;
         if let Some(reader) = &mut self.reading {
             reader.refused = true;
@@ -156,7 +156,7 @@ impl ReceivedContainerData {
     /// Pure local owning transition. The WHOLE successful/failed result must
     /// stay in its native parent before any fallible independent post. A failed
     /// result retains the exact File and can never resume or validate again.
-    pub(super) fn into_validated_data(
+    pub(in crate::security_epoch) fn into_validated_data(
         mut self,
     ) -> std::result::Result<ValidatedContainerData, Self> {
         if !self.refused && self.validated && self.reading.is_some() {
@@ -169,10 +169,45 @@ impl ReceivedContainerData {
 
 /// Complete historical byte comparison only. The file stays owned and private;
 /// no descriptor, ACK, source, genuine creator or uploader constructor exists.
-pub(super) struct ValidatedContainerData {
+pub(in crate::security_epoch) struct ValidatedContainerData {
     // Keep the whole File parent and its parser allocation. Completion performs
     // no allocation or buffer cleanup before the caller's final posts.
     owner: ReceivedContainerData,
+}
+
+impl ValidatedContainerData {
+    /// A complete mechanical byte-validation result only. The fixed native
+    /// caller still holds and posts its real creator/request/actor/original
+    /// operands. No File, source/read grant or native owner can escape here.
+    pub(in crate::security_epoch) fn binding_for_intent_data(
+        &mut self,
+        intent: &[u8],
+    ) -> Result<day2_completion_page::Binding> {
+        let checked = (|| {
+            ensure!(
+                !self.owner.refused && self.owner.validated,
+                "backup_container_read_incomplete"
+            );
+            let reader = self
+                .owner
+                .reading
+                .as_ref()
+                .context("backup_container_read_incomplete")?;
+            reader.check_complete_data(&self.owner.file)?;
+            crate::security_epoch::scheduled_backup::requester::completion_binding_data(
+                intent,
+                &reader.expected,
+            )
+        })();
+        if checked.is_err() {
+            self.owner.refuse_data();
+        }
+        checked
+    }
+
+    pub(in crate::security_epoch) fn refuse_data(&mut self) {
+        self.owner.refuse_data();
+    }
 }
 
 #[cfg(target_os = "linux")]
