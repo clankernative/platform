@@ -748,13 +748,14 @@ pub(in crate::security_epoch) fn policy_fixture_data() -> Result<RequesterPolicy
 
 pub(in crate::security_epoch) fn validate_workload_data(
     selected: &RequesterPolicy,
+    policy_revision: u64,
     runtime_subject: &ReviewedSubject,
     intent_bytes: &[u8],
     responses: WorkloadResponses<'_>,
 ) -> Result<WorkloadData> {
     selected.validate_data()?;
     let intent = Intent::decode_data(intent_bytes)?;
-    let data = collect_workload_observation_data(selected, runtime_subject, responses)?;
+    let data = collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)?;
     require_workload_intent(selected, &intent, &data)?;
     Ok(data)
 }
@@ -766,18 +767,21 @@ pub(in crate::security_epoch) fn validate_workload_data(
 /// the later full intent, rather than fabricate an Intent to call this helper.
 pub(in crate::security_epoch) fn validate_workload_observation_data(
     selected: &RequesterPolicy,
+    policy_revision: u64,
     runtime_subject: &ReviewedSubject,
     responses: WorkloadResponses<'_>,
 ) -> Result<WorkloadData> {
     selected.validate_data()?;
-    collect_workload_observation_data(selected, runtime_subject, responses)
+    collect_workload_observation_data(selected, policy_revision, runtime_subject, responses)
 }
 
 fn collect_workload_observation_data(
     selected: &RequesterPolicy,
+    policy_revision: u64,
     runtime_subject: &ReviewedSubject,
     responses: WorkloadResponses<'_>,
 ) -> Result<WorkloadData> {
+    ensure!(policy_revision >= 1, "backup_requester_policy_revision");
     let namespace = decode(responses.namespace)?;
     object(&namespace, "v1", "Namespace", &selected.namespace)?;
     let account = decode(responses.service_account)?;
@@ -907,7 +911,7 @@ fn collect_workload_observation_data(
         cron_spec.pointer("/jobTemplate/spec/template/spec") == Some(job_spec),
         "backup_requester_cron_job_template_changed"
     );
-    pod_profile(selected, job_spec)?;
+    pod_profile(selected, policy_revision, job_spec)?;
     ensure!(
         Digest::of(job_spec)? == selected.job_pod_spec,
         "backup_requester_job_spec"
@@ -931,7 +935,7 @@ fn collect_workload_observation_data(
     );
     let spec = pod.get("spec").context("backup_requester_pod_spec")?;
     require_pod_derivation(selected, job_spec, spec)?;
-    pod_profile(selected, spec)?;
+    pod_profile(selected, policy_revision, spec)?;
     ensure!(
         Digest::of(spec)? == selected.running_pod_spec
             && spec.get("nodeName").and_then(Value::as_str) == Some(selected.node_name.as_str())
@@ -1163,7 +1167,7 @@ fn require_pod_derivation(selected: &RequesterPolicy, template: &Value, pod: &Va
     Ok(())
 }
 
-fn pod_profile(selected: &RequesterPolicy, spec: &Value) -> Result<()> {
+fn pod_profile(selected: &RequesterPolicy, policy_revision: u64, spec: &Value) -> Result<()> {
     only_fields(
         spec,
         &[
@@ -1354,6 +1358,16 @@ fn pod_profile(selected: &RequesterPolicy, spec: &Value) -> Result<()> {
             == 1,
         "backup_requester_job_inputs_missing"
     );
+    let expected_policy=json!({"name":"native-policy","configMap":{
+        "name":format!("day2-native-enrollment-policy-r{policy_revision}"),"defaultMode":0o444,
+        "items":[{"key":"native-enrollment.json","path":"native-enrollment.json"}]}});
+    ensure!(volumes.iter().filter(|volume|**volume==expected_policy).count()==1,
+        "backup_requester_policy_reference");
+    let mounts=containers[0].get("volumeMounts").and_then(Value::as_array).context("backup_requester_mounts")?;
+    let policy_mounts=mounts.iter().filter(|mount|mount.get("name").and_then(Value::as_str)==Some("native-policy")).collect::<Vec<_>>();
+    let expected_mount=json!({"name":"native-policy","mountPath":"/etc/day2/native-enrollment.json",
+        "subPath":"native-enrollment.json","readOnly":true});
+    ensure!(policy_mounts.as_slice()==[&expected_mount],"backup_requester_policy_mount");
     Ok(())
 }
 

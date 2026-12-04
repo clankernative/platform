@@ -231,10 +231,10 @@ pub(super) fn current(
         };
         let workload = match purpose {
             WorkloadPurpose::FinalIntent(intent) => {
-                validate_workload_data(selected, &subject, intent, responses)?
+                validate_workload_data(selected, policy.revision, &subject, intent, responses)?
             }
             WorkloadPurpose::BeforeSource => {
-                validate_workload_observation_data(selected, &subject, responses)?
+                validate_workload_observation_data(selected, policy.revision, &subject, responses)?
             }
         };
         ensure!(
@@ -394,10 +394,10 @@ mod fixed_requester_source_tests {
         let expected: syn::Stmt = syn::parse_quote! {
             let workload = match purpose {
                 WorkloadPurpose::FinalIntent(intent) => {
-                    validate_workload_data(selected, &subject, intent, responses)?
+                    validate_workload_data(selected, policy.revision, &subject, intent, responses)?
                 }
                 WorkloadPurpose::BeforeSource => {
-                    validate_workload_observation_data(selected, &subject, responses)?
+                    validate_workload_observation_data(selected, policy.revision, &subject, responses)?
                 }
             };
         };
@@ -471,14 +471,15 @@ mod fixed_requester_source_tests {
         assert!(workload_choice_is_fixed(source));
         for (old, new) in [
             (
-                "validate_workload_observation_data(selected, &subject, responses)?",
-                "validate_workload_data(selected, &subject, fake, responses)?",
+                "validate_workload_observation_data(selected, policy.revision, &subject, responses)?",
+                "validate_workload_data(selected, policy.revision, &subject, fake, responses)?",
             ),
             (
-                "validate_workload_data(selected, &subject, intent, responses)?",
-                "validate_workload_observation_data(selected, &subject, responses)?",
+                "validate_workload_data(selected, policy.revision, &subject, intent, responses)?",
+                "validate_workload_observation_data(selected, policy.revision, &subject, responses)?",
             ),
             ("match purpose", "match untrusted_purpose"),
+            ("validate_workload_data(selected, policy.revision, &subject, intent, responses)?", "validate_workload_data(selected, untrusted_revision, &subject, intent, responses)?"),
         ] {
             assert_eq!(source.matches(old).count(), 1);
             assert!(

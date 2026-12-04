@@ -6,6 +6,7 @@ variables {
   kube_context = "selected-test-context"
   image        = "example.test/day2@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   policy_json = jsonencode({
+    revision = 1,
     root = {
       public_key = "K1LWBLgueNdsJ1JDGau-QH1rmS3zMub7JfnFMnIQTgI"
       version    = "projects/example/locations/us-central1/keyRings/enrollment/cryptoKeys/root/cryptoKeyVersions/1"

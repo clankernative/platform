@@ -117,6 +117,25 @@ fn submit_wire_is_one_canonical_purpose_and_preserves_the_complete_intent() -> R
     Ok(())
 }
 
+#[test]
+fn largest_new_request_fields_fit_the_unchanged_intent_and_submit_bounds() -> Result<()> {
+    let mut fixture=Fixture::new()?;
+    fixture.policy.request.epoch=u64::MAX.try_into()?;
+    fixture.policy.request.bucket="b".repeat(63);
+    fixture.policy.cron_job.name="c".repeat(52);
+    fixture.policy.scope.app="a".repeat(63).try_into()?;
+    fixture.store.scope=fixture.policy.scope.clone();
+    let name=format!("{}-29922780",fixture.policy.cron_job.name);
+    let bytes=complete_offer_intent_data(&fixture.policy,&fixture.store,&name,&uid(3),&uid(4),&offer_data())?;
+    let intent=Intent::decode_data(&bytes)?;
+    assert_eq!(intent.destination.prefix.len(),80);
+    assert!(bytes.len()<=super::super::MAX_PAYLOAD);
+    let submit=encode_submit_data(&bytes)?;
+    assert!(submit.len()<=MAX_SUBMIT_BYTES);
+    assert_eq!(decode_submit_data(&submit)?,bytes);
+    Ok(())
+}
+
 fn offer_data() -> SubmitOfferData {
     SubmitOfferData::new_data(
         digest("actual-controller"),
@@ -867,7 +886,7 @@ impl Fixture {
                 {"name":"backup","mountPath":"/backup"}]}],
             "volumes":[{"name":"scheduled-backup-peer","hostPath":{"path":"/run/day2-native-enrollment/scheduled-backup","type":"Directory"}},{"name":"tmp","emptyDir":{"medium":"Memory","sizeLimit":"64Mi"}},
                 {"name":"instance","configMap":{"name":"fixture-instance","defaultMode":292}},
-                {"name":"native-policy","configMap":{"name":"fixture-policy-selection-only","defaultMode":292,"items":[{"key":"native-enrollment.json","path":"native-enrollment.json"}]}},
+                {"name":"native-policy","configMap":{"name":"day2-native-enrollment-policy-r1","defaultMode":292,"items":[{"key":"native-enrollment.json","path":"native-enrollment.json"}]}},
                 {"name":"backup-job-inputs","downwardAPI":{"defaultMode":292,"items":[
                     {"path":"job-name","fieldRef":{"apiVersion":"v1","fieldPath":"metadata.labels['batch.kubernetes.io/job-name']"}},
                     {"path":"job-uid","fieldRef":{"apiVersion":"v1","fieldPath":"metadata.labels['batch.kubernetes.io/controller-uid']"}},
@@ -966,6 +985,7 @@ impl Fixture {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         validate_workload_observation_data(
             &self.policy,
+            1,
             &ReviewedSubject {
                 pod_name: "calendar-backup-29922780-abc".into(),
                 pod_uid: uid(4),
@@ -990,6 +1010,7 @@ impl Fixture {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         validate_workload_data(
             &self.policy,
+            1,
             &ReviewedSubject {
                 pod_name: "calendar-backup-29922780-abc".into(),
                 pod_uid: uid(4),
@@ -1144,6 +1165,11 @@ fn actual_workload_profile_requires_only_the_fixed_downward_files_and_current_so
 {
     assert!(Fixture::new()?.check().is_ok());
     for (path, value, error) in [
+        ("/volumes/3/configMap/name",json!("day2-native-enrollment-policy-r2"),"backup_requester_policy_reference"),
+        ("/volumes/3/configMap/name",json!("day2-native-enrollment-policy-r01"),"backup_requester_policy_reference"),
+        ("/volumes/3/configMap/items/0/path",json!("other"),"backup_requester_policy_reference"),
+        ("/containers/0/volumeMounts/3/readOnly",json!(false),"backup_requester_policy_mount"),
+        ("/containers/0/volumeMounts/3/mountPath",json!("/etc/day2/other.json"),"backup_requester_policy_mount"),
         (
             "/volumes/4/downwardAPI/items/0/fieldRef/fieldPath",
             json!("metadata.name"),

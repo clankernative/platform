@@ -16,7 +16,7 @@ locals {
   native_policy      = try(one(local.native_policies), null)
   native_role        = try(local.native_policy.app, null)
   native_enrollment  = try(jsondecode(var.native_enrollment_json), null)
-  native_config_name = "${local.workload_name}-native-${substr(sha256(var.native_enrollment_json == null ? "" : var.native_enrollment_json), 0, 16)}"
+  native_config_name = "day2-native-enrollment-policy-r${try(local.native_enrollment.revision, 0)}"
   native_node_selector = merge(var.native_enrollment_placement == null ? {} : {
     "cloud.google.com/gke-nodepool"                      = var.native_enrollment_placement.pool_name
     "day2.dev.node-restriction.kubernetes.io/enrollment" = var.native_enrollment_placement.profile
@@ -68,6 +68,7 @@ resource "terraform_data" "native_admission" {
       condition = local.native_enabled ? try(
         var.native_enrollment_json != null && var.native_enrollment_placement != null && !var.release_managed &&
         local.native_policy.scope == { installation = var.installation, environment = var.environment, app = var.app_id } &&
+        local.native_enrollment.revision >= 1 && floor(local.native_enrollment.revision) == local.native_enrollment.revision && local.native_enrollment.revision <= 18446744073709551615 &&
         jsonencode(local.native_enrollment.bootstrap) == jsonencode(local.native_policy) &&
         jsonencode(local.native_enrollment.store) == jsonencode(local.instance.control.security_epochs[local.native_policy.epoch_store.id]) &&
         local.native_enrollment.runtime.architecture == "amd64" &&
@@ -91,6 +92,11 @@ resource "terraform_data" "native_admission" {
 }
 
 resource "kubernetes_config_map_v1" "native_policy" {
+  lifecycle {
+    # Create the new immutable revision before updating App/Job references;
+    # Terraform retains the old object until those dependency updates finish.
+    create_before_destroy = true
+  }
   count      = local.native_enabled ? 1 : 0
   depends_on = [terraform_data.native_admission]
   immutable  = true
