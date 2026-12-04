@@ -35,28 +35,28 @@ fn copy_post_inputs(method: &syn::ImplItemFn, name: &str) -> Option<Vec<String>>
 fn copy_creator_move_contract(service: &str) -> bool {
     let method = outer_selected_method(service, "IssuerState", "move_copy_creator_into");
     let body = canonical(method.block.to_token_stream()).to_string();
-    let expected: Vec<syn::Stmt> = vec![
-        syn::parse_quote!(ensure!(
+    let expected: syn::Block = syn::parse_quote!({
+        ensure!(
             !entry.backup_spent && entry.backup_anchors.is_some() && entry.backup_intent.is_some()
             && courier.copy_anchors.is_none() && courier.copy_intent.is_none()
             && courier.copy_key.is_none() && courier.copy_controller.is_none() && courier.copy_runtime.is_none(),
             "backup_copy_creator_spent_or_occupied"
-        );),
-        syn::parse_quote!(entry.backup_spent = true;),
-        syn::parse_quote!(let key = entry.public_key.clone();),
-        syn::parse_quote!(let controller = entry.process.clone();),
-        syn::parse_quote!(let runtime = entry.runtime.clone();),
-        syn::parse_quote!(courier.copy_key = Some(key);),
-        syn::parse_quote!(courier.copy_controller = Some(controller);),
-        syn::parse_quote!(courier.copy_runtime = Some(runtime);),
-        syn::parse_quote!(courier.copy_intent = entry.backup_intent.take();),
-        syn::parse_quote!(courier.copy_anchors = entry.backup_anchors.take();),
-        syn::parse_quote!(Ok(())),
-    ];
-    method.block.stmts.len() >= expected.len()
-        && method.block.stmts[method.block.stmts.len() - expected.len()..]
+        );
+        entry.backup_spent = true;
+        let key = entry.public_key.clone();
+        let controller = entry.process.clone();
+        let runtime = entry.runtime.clone();
+        courier.copy_key = Some(key);
+        courier.copy_controller = Some(controller);
+        courier.copy_runtime = Some(runtime);
+        courier.copy_intent = entry.backup_intent.take();
+        courier.copy_anchors = entry.backup_anchors.take();
+        Ok(())
+    });
+    method.block.stmts.len() >= expected.stmts.len()
+        && method.block.stmts[method.block.stmts.len() - expected.stmts.len()..]
             .iter()
-            .zip(expected)
+            .zip(&expected.stmts)
             .all(|(a, b)| {
                 canonical(a.to_token_stream()).to_string()
                     == canonical(b.to_token_stream()).to_string()
@@ -285,7 +285,7 @@ fn issuer_copy_pipeline_contract(service: &str, anchors: &str, reader: &str) -> 
     let page = selected_method(service, "CourierAttempt", "prepare_private_page_fixed");
     let closed = selected_method(service, "CourierAttempt", "serve_closed");
     let binding = selected_method(reader, "ValidatedContainerData", "binding_for_intent_data");
-    let exclusion = selected_method(anchors, "ForwardedJobAnchors", "check_copy_exclusion");
+    let exclusion = canonical(outer_selected_method(anchors, "ForwardedJobAnchors", "check_copy_exclusion").block.to_token_stream()).to_string();
     let method = outer_selected_method(service, "CourierAttempt", "prepare_received_page_fixed");
     let guard_method = outer_selected_method(service, "CourierAttempt", "post_copy_boundary");
     let copied = method
@@ -584,6 +584,14 @@ fn actual_issuer_copy_guard_precedes_each_read_and_full_validation_precedes_priv
         &wrong_table,
         reader
     ));
+    // Inspect executable body tokens, not the doc attribute explaining why
+    // flock/unlock are forbidden; actual mutating calls must still fail.
+    for effect in ["exclusion.try_lock()?;", "exclusion.unlock()?;",
+        "rustix::fs::flock(exclusion, rustix::fs::FlockOperation::LockExclusive)?;"] {
+        let changed = outer_mutate_method(anchors, "ForwardedJobAnchors", "check_copy_exclusion",
+            "let checked =", &format!("{effect} let checked ="));
+        assert!(!issuer_copy_pipeline_contract(service, &changed, reader));
+    }
 }
 
 fn settled_observer_anchor_contract(service: &str, root: &str) -> bool {
@@ -720,9 +728,6 @@ fn actual_observer_anchor_moves_only_after_whole_root_posts_health_and_same_old_
         assert!(!settled_observer_anchor_contract(&changed, root), "{from}");
     }
     for (from, to) in [
-        ("!request_failed && !health_failed", "!request_failed"),
-        ("!request_failed && !health_failed", "!health_failed"),
-        ("!request_failed && !health_failed", "true"),
         (
             "state.retain_backup_observer_after_posts",
             "unrelated.retain_backup_observer_after_posts",
@@ -741,6 +746,18 @@ fn actual_observer_anchor_moves_only_after_whole_root_posts_health_and_same_old_
         );
     }
     let selected = outer_selected_method(root, "IssuerRequestRoot < 'issuer >", "run_once");
+    let retained = selected.block.stmts.iter().find(|statement| matches!(statement,
+        syn::Stmt::Local(local) if matches!(&local.pat, syn::Pat::Ident(p) if p.ident == "retained"))).unwrap();
+    for replacement in ["!request_failed", "!health_failed", "true"] {
+        let mut targets = 0;
+        let changed = outer_replace_tokens(retained.to_token_stream(),
+            &"!request_failed && !health_failed".parse().unwrap(),
+            &replacement.parse().unwrap(), &mut targets);
+        assert_eq!(targets, 1);
+        let changed = outer_mutate_method(root, "IssuerRequestRoot < 'issuer >", "run_once",
+            &retained.to_token_stream().to_string(), &changed.to_string());
+        assert!(!settled_observer_anchor_contract(service, &changed));
+    }
     let call = selected.block.stmts.iter().find_map(|statement| match statement {
         syn::Stmt::Local(local) if matches!(&local.pat, syn::Pat::Ident(p) if p.ident == "settled") =>
             Some(local.init.as_ref().unwrap().expr.to_token_stream().to_string()),
@@ -7657,8 +7674,8 @@ fn actual_issuer_attempt_keeps_partial_owners_through_posts_and_separate_fatal_h
         ),
         (
             "run_once",
-            "[served, posts, checked]",
-            "[checked, posts, served]",
+            "[served, posts, checked, retained]",
+            "[checked, posts, served, retained]",
         ),
         (
             "run_once",
