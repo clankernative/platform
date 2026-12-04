@@ -2280,18 +2280,32 @@ fn courier_ready_signing_shape_is_not_a_signature_or_a_receiver_shortcut() -> Re
     held.signature.clear();
     held.validate_signing_data()?;
     assert!(held.encode_data().is_err());
-    assert!(held.verify_data(&f.policy, &f.certificate.digest()?, &request).is_err());
-    for which in ["generation", "policy", "certificate_signature", "issuer_namespace", "interval"] {
+    assert!(
+        held.verify_data(&f.policy, &f.certificate.digest()?, &request)
+            .is_err()
+    );
+    for which in [
+        "generation",
+        "policy",
+        "certificate_signature",
+        "issuer_namespace",
+        "interval",
+    ] {
         let mut changed = held.clone();
         match which {
             "generation" => changed.data.issuer_generation = Digest::new(b"other generation"),
             "policy" => changed.data.policy = Digest::new(b"other policy"),
             "certificate_signature" => changed.certificate.signature.clear(),
             "issuer_namespace" => changed.data.issuer.namespaces.time.inode += 1,
-            "interval" => changed.data.issuer_original.sample_ns = changed.data.issuer_original.deadline_ns,
+            "interval" => {
+                changed.data.issuer_original.sample_ns = changed.data.issuer_original.deadline_ns
+            }
             _ => unreachable!(),
         }
-        assert!(changed.validate_signing_data().is_err(), "unsigned shape accepted {which}");
+        assert!(
+            changed.validate_signing_data().is_err(),
+            "unsigned shape accepted {which}"
+        );
     }
     held.signature = f.issuer.sign(COURIER_READY_PURPOSE, &held.data)?;
     let wire = held.encode_data()?;
