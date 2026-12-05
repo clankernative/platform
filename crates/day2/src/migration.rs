@@ -281,6 +281,32 @@ fn apply_plan(
     {
         tx.execute_batch(&index.ddl())?;
     }
+    if !supplied.convert_ids {
+        let indexes = |schema: &crate::schema::Schema| {
+            schema
+                .page_indexes
+                .iter()
+                .flat_map(|path| {
+                    path.scopes(schema)
+                        .map(|owner| (path.index_name(owner), path.ddl(owner)))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let old = indexes(source);
+        let new = indexes(target);
+        for (name, ddl) in &old {
+            if new.get(name) != Some(ddl) {
+                tx.execute_batch(&format!("DROP INDEX \"{name}\""))?;
+            }
+        }
+        for (name, ddl) in &new {
+            if old.get(name) != Some(ddl) {
+                tx.execute_batch(ddl)?;
+            }
+        }
+    }
+    crate::store::index_page::install_key(&tx, target)?;
+    crate::store::index_page::validate_storage(&tx, target)?;
     for rollup in target
         .rollups
         .iter()

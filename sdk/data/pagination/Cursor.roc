@@ -12,15 +12,19 @@ Cursor :: { value : Str }.{
 		if raw.is_empty() {
 			return Ok(start)
 		}
-		if raw.starts_with("cm1_") {
+		indexed = raw.starts_with("idx1_")
+		if raw.starts_with("cm1_") or indexed {
 			bytes = raw.to_utf8()
+			prefix = if indexed 5 else 4
+			minimum = if indexed 45 else 5
+			maximum = if indexed 261 else 2200
 			if
 				bytes.len()
-					<= 4
+					< minimum
 					or bytes.len()
-						> 2200
+						> maximum
 						or !bytes
-							.drop_first(4)
+							.drop_first(prefix)
 							.all(
 								|
 									byte,

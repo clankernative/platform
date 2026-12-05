@@ -211,6 +211,9 @@ impl Schema {
             "import pf.Model\nimport pf.Ref\nimport pf.Selection\nimport pf.Predicate\nimport pf.Order\nimport pf.Cursor\nimport pf.PageSize\nimport pf.WebUrl\n{}\nData :: [].{{\n",
             self.imports()
         );
+        if !self.page_indexes.is_empty() {
+            result.insert_str(0, "import pf.IndexedPage\n");
+        }
         for (name, record) in &self.models {
             let ty = self.value_type(record)?;
             let body = format!(
@@ -224,6 +227,32 @@ impl Schema {
             result.push_str(&format!(
                 "    all_{name} : Cursor, PageSize -> Selection({ty})\n    all_{name} = {body}\n"
             ));
+            for path in self.page_indexes.iter().filter(|path| path.model == *name) {
+                let handle = path.handle();
+                let path_name = &path.name;
+                let (signature, args, partition, through) = match &path.partition {
+                    Some(field) => {
+                        let kind = &record.fields[field];
+                        let (ty, encode) = match kind {
+                            Kind::Reference { target } | Kind::ModelReference { target, .. } => (
+                                format!("Ref({})", self.value_type(&self.models[target])?),
+                                "Json.to_str(Ref.to_str(value))",
+                            ),
+                            _ => (kind.wire_type(false).into(), "Json.to_str(value)"),
+                        };
+                        (
+                            format!("{ty}, I64, "),
+                            "value, through, ",
+                            encode,
+                            "through",
+                        )
+                    }
+                    None => (String::new(), "", "\"null\"", "0"),
+                };
+                result.push_str(&format!(
+                    "    {handle} : {signature}Cursor, PageSize -> IndexedPage({ty})\n    {handle} = |{args}after, limit| IndexedPage.{prefix}define({name}, \"{path_name}\", {partition}, {through}, after, limit)\n"
+                ));
+            }
             for (field, kind) in &record.fields {
                 let field_type = match kind {
                     Kind::Reference { target } | Kind::ModelReference { target, .. } => format!(

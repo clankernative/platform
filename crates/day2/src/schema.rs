@@ -67,6 +67,17 @@ pub struct Index {
     pub unique: bool,
 }
 
+/// A live cursor page. The partition and integer order are explicit roles;
+/// their absence denotes an ID-ordered page.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PageIndex {
+    pub model: String,
+    pub name: String,
+    pub partition: Option<String>,
+    pub order: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Schema {
@@ -75,12 +86,14 @@ pub struct Schema {
     pub foreign_keys: Vec<ForeignKey>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indexes: Vec<Index>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_indexes: Vec<PageIndex>,
     /// Totals the host maintains from each model's rows; see [`crate::rollup`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rollups: Vec<crate::rollup::Rollup>,
     /// The text column holding the person each row belongs to, by model, declared
-    /// as `owned_by: Table.owner({ column: row.column })`. Authority metadata
-    /// only: it creates no storage and is not part of the schema digest.
+    /// as `owned_by: Table.owner({ column: row.column })`. It affects the
+    /// storage digest of models that declare owner-scoped page indexes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub owners: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -122,6 +135,7 @@ struct Node {
 /// optional owner column.
 struct TableDeclarations {
     indexes: Vec<Index>,
+    page_indexes: Vec<PageIndex>,
     rollups: Vec<crate::rollup::Rollup>,
     owners: BTreeMap<String, String>,
 }
@@ -144,6 +158,7 @@ impl Table {
         let Some(entry) = entries.first() else {
             return Ok(TableDeclarations {
                 indexes: Vec::new(),
+                page_indexes: Vec::new(),
                 rollups: Vec::new(),
                 owners: BTreeMap::new(),
             });
@@ -179,6 +194,7 @@ impl Table {
             Ok(list.item)
         };
         let mut indexes = Vec::new();
+        let mut page_indexes = Vec::new();
         let mut rollups = Vec::new();
         let mut owners = BTreeMap::new();
         for declared in &tables.fields {
@@ -208,6 +224,41 @@ impl Table {
                     "a key requires Table.unique or Table.non_unique"
                 );
                 let tag = &key.tags[0];
+                if tag.name == "PageBy" {
+                    let [partition, order] = tag.payload.as_slice() else {
+                        bail!("page path requires two witnesses");
+                    };
+                    let column = |payload| -> Result<Option<String>> {
+                        let list = self.node(payload)?;
+                        ensure!(list.kind == "list", "invalid page path witness");
+                        let record = self.node(list.item)?;
+                        if record.kind == "unit"
+                            || record.kind == "record" && record.fields.is_empty()
+                        {
+                            return Ok(None);
+                        }
+                        ensure!(
+                            record.kind == "record" && record.name.starts_with("__"),
+                            "page path requires literal column records"
+                        );
+                        let [field] = record.fields.as_slice() else {
+                            bail!("page path requires one column per role");
+                        };
+                        ensure!(
+                            model.fields.get(&field.name)
+                                == Some(&self.kind(field.type_id, model_types)?),
+                            "page path column must match its model"
+                        );
+                        Ok(Some(field.name.clone()))
+                    };
+                    page_indexes.push(PageIndex {
+                        model: declared.name.clone(),
+                        name: definition.name.clone(),
+                        partition: column(*partition)?,
+                        order: column(*order)?,
+                    });
+                    continue;
+                }
                 if tag.name == "Owner" {
                     ensure!(
                         definition.name == "owned_by",
@@ -307,9 +358,12 @@ impl Table {
             }
         }
         indexes.sort_by(|left, right| (&left.model, &left.name).cmp(&(&right.model, &right.name)));
+        page_indexes
+            .sort_by(|left, right| (&left.model, &left.name).cmp(&(&right.model, &right.name)));
         rollups.sort_by(|left, right| (&left.model, &left.name).cmp(&(&right.model, &right.name)));
         Ok(TableDeclarations {
             indexes,
+            page_indexes,
             rollups,
             owners,
         })
@@ -1003,6 +1057,7 @@ impl Schema {
             .collect();
         let TableDeclarations {
             indexes,
+            page_indexes,
             rollups,
             owners,
         } = table.indexes(&models, &model_types)?;
@@ -1011,6 +1066,7 @@ impl Schema {
             inputs,
             foreign_keys,
             indexes,
+            page_indexes,
             rollups,
             owners,
             domains: table.domains()?,
@@ -1019,6 +1075,7 @@ impl Schema {
         Ok(schema)
     }
     pub fn validate(&self) -> Result<()> {
+        self.validate_page_indexes()?;
         ensure!(self.indexes.len() <= 128, "index count budget");
         for (model, field) in &self.owners {
             ensure!(
@@ -1243,11 +1300,20 @@ impl Schema {
     pub fn hash(&self) -> Result<String> {
         // Rollups are storage the host must create, so they bind the database like
         // models do. Absent, the digest is unchanged from before rollups existed.
-        let value = if self.rollups.is_empty() {
+        let mut value = if self.rollups.is_empty() {
             serde_json::json!({"models":self.models,"foreign_keys":self.foreign_keys})
         } else {
             serde_json::json!({"models":self.models,"foreign_keys":self.foreign_keys,"rollups":self.rollups})
         };
+        if !self.page_indexes.is_empty() {
+            value["page_indexes"] = serde_json::to_value(&self.page_indexes)?;
+            value["page_owners"] = serde_json::to_value(
+                self.page_indexes
+                    .iter()
+                    .filter_map(|path| self.owners.get_key_value(&path.model))
+                    .collect::<BTreeMap<_, _>>(),
+            )?;
+        }
         Ok(crate::digest(&serde_json::to_vec(&value)?))
     }
 
@@ -1282,6 +1348,12 @@ impl Schema {
             "snapshot".to_string(),
             "verification_snapshot".to_string(),
         ]);
+        for index in &self.page_indexes {
+            ensure!(
+                handles.insert(index.handle()),
+                "generated page handle collision"
+            );
+        }
         for (model, record) in &self.models {
             ensure!(
                 handles.insert(model.clone()) && handles.insert(format!("all_{model}")),
@@ -1492,6 +1564,11 @@ impl Schema {
             for rollup in &self.rollups {
                 statements.extend(rollup.ddl(&self.models[&rollup.model])?);
             }
+            for index in &self.page_indexes {
+                for owner in index.scopes(self) {
+                    statements.push(index.ddl(owner));
+                }
+            }
         }
         Ok(statements)
     }
@@ -1592,6 +1669,7 @@ impl Kind {
                 raw.is_empty()
                     || crate::identity::parse(raw).is_ok()
                     || crate::protocol::valid_selection_cursor(raw)
+                    || crate::store::index_page::valid_cursor(raw)
                     || crate::credential_codegen::cursor_shape(raw)
             }),
             Self::ModelReference { prefix, .. } => value
@@ -1789,6 +1867,7 @@ mod empty_input_tests {
             inputs: BTreeMap::from([("empty".into(), input(unit())?)]),
             foreign_keys: vec![],
             rollups: Vec::new(),
+            page_indexes: Vec::new(),
             indexes: vec![],
             domains: BTreeMap::new(),
             owners: Default::default(),
@@ -1843,6 +1922,7 @@ mod structured_input_tests {
             inputs: BTreeMap::from([("update".into(), record)]),
             foreign_keys: vec![],
             rollups: Vec::new(),
+            page_indexes: Vec::new(),
             indexes: vec![],
             domains: BTreeMap::new(),
             owners: Default::default(),
@@ -2266,6 +2346,7 @@ mod owner_tests {
     fn owners(label: &str, tag: &str, columns: &[&str]) -> Result<BTreeMap<String, String>> {
         let TableDeclarations {
             indexes,
+            page_indexes: _,
             rollups,
             owners,
         } = table(label, tag, columns)?.indexes(&models(), &BTreeMap::new())?;
@@ -2325,6 +2406,7 @@ mod owner_tests {
             models: models(),
             inputs: BTreeMap::new(),
             foreign_keys: vec![],
+            page_indexes: Vec::new(),
             indexes: vec![],
             rollups: Vec::new(),
             owners: BTreeMap::new(),

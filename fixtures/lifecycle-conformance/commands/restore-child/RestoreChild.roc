@@ -28,8 +28,8 @@ RestoreChild :: [].{
 	handle : Context, RestoreChildTypes.Input -> Tx(LifecycleView.ChildSaved)
 	handle = |_context, input| {
 		observed = if input.attempt_other {
-			Tx.page(Selection.only_deleted(Data.all_children(Cursor.start, PageSize.maximum))).and_then(
-				|page| match page.items().find_first(|candidate| candidate.id != input.child_id) {
+			Tx.collect(Selection.only_deleted(Data.all_children(Cursor.start, PageSize.maximum)), 100).and_then(
+				|rows| match rows.find_first(|candidate| candidate.id != input.child_id) {
 					Ok(other) => Tx.succeed(other)
 					Err(_) => Tx.get(Data.children, input.child_id)
 				},

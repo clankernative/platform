@@ -735,6 +735,8 @@
     "crates/day2/src/simulation/coverage.rs",
     "crates/day2/src/simulations.rs",
     "crates/day2/src/store.rs",
+    "crates/day2/src/store/index_page.rs",
+    "crates/day2/src/store/index_page/qualification.rs",
     "crates/day2/src/store/native_storage.rs",
     "crates/day2/src/store/native_storage/authentication_store.rs",
     "crates/day2/src/store/native_storage/controller_admins.rs",

@@ -285,8 +285,10 @@ pub(crate) fn observed_target(observation: &Observation, model: &str, target: &R
             "get" | "create" | "update" => {
                 serde_json::from_str::<Row>(&observation.result).is_ok_and(|row| row == *target)
             }
-            "page" | "select_page" => serde_json::from_str::<ObservedPage>(&observation.result)
-                .is_ok_and(|page| page.items.contains(target)),
+            "page" | "select_page" | "index_page" => {
+                serde_json::from_str::<ObservedPage>(&observation.result)
+                    .is_ok_and(|page| page.items.contains(target))
+            }
             "find" => serde_json::from_str::<Vec<Row>>(&observation.result)
                 .is_ok_and(|rows| rows.len() == 1 && rows[0] == *target),
             _ => false,
@@ -399,6 +401,7 @@ mod unsigned_storage_tests {
             inputs: BTreeMap::from([("counts".into(), record.clone())]),
             foreign_keys: vec![],
             rollups: Vec::new(),
+            page_indexes: Vec::new(),
             indexes: vec![],
             owners: Default::default(),
         };
@@ -1011,6 +1014,7 @@ impl SchemaInitialization<'_> {
             for statement in self.artifact.contract().schema.ddl()? {
                 tx.execute_batch(&statement)?;
             }
+            index_page::install_key(tx, &self.artifact.contract().schema)?;
             for (key, value) in [
                 ("scope", self.scope.to_owned()),
                 ("schema", self.artifact.contract().schema_digest.clone()),
@@ -1041,6 +1045,7 @@ impl SchemaInitialization<'_> {
                 &desired,
             )?;
         }
+        index_page::validate_storage(tx, &self.artifact.contract().schema)?;
         if self.fresh_selection.is_none() {
             crate::rollout::install(tx)?;
         }
@@ -1487,6 +1492,7 @@ impl Runtime {
                 .document
                 .validate(self.artifact())?;
             crate::rollout::verify_storage_shape(self, &tx, &expected)?;
+            index_page::validate_storage(&tx, &self.artifact.contract().schema)?;
             tx.rollback()?;
             return Ok(());
         }
@@ -2896,6 +2902,7 @@ pub(crate) fn validate_storage_in(
     scope: &str,
 ) -> Result<()> {
     check_storage_binding(snapshot, artifact, scope)?;
+    index_page::validate_storage(snapshot, &artifact.contract().schema)?;
     for (name, record) in &artifact.contract().schema.models {
         let sql = format!("SELECT {} FROM \"{name}\" ORDER BY id", projection(record));
         let mut statement = snapshot.prepare(&sql)?;
@@ -4141,6 +4148,8 @@ fn validate_live_relationships(connection: &Connection, schema: &Schema) -> Resu
     Ok(())
 }
 
+pub(crate) mod index_page;
+
 #[cfg(test)]
 mod selection_tests {
     use super::*;
@@ -4177,6 +4186,7 @@ mod selection_tests {
             foreign_keys: vec![],
             domains: BTreeMap::new(),
             rollups: Vec::new(),
+            page_indexes: Vec::new(),
             indexes: vec![crate::schema::Index {
                 model: "links".into(),
                 name: "selection".into(),
@@ -5707,6 +5717,21 @@ fn effect_at(
             Ok(serde_json::to_string(&row)?)
         }
         Database::Count { data, .. } => count_rows(connection, schema, model, data, row_filter),
+        Database::IndexPage { data, .. } => index_page::read(
+            connection,
+            schema,
+            model,
+            index_page::PageRequest::parse(data)?,
+            row_filter,
+            scope,
+            SelectionContext {
+                entropy,
+                invocation: &request.context.invocation_id,
+                actor: &request.context.actor,
+                operation,
+                now: request.context.now,
+            },
+        ),
         Database::Select { data, find, .. } => select_rows(
             connection,
             schema,

@@ -2,6 +2,7 @@ import Wire
 import Model
 import Ref
 import Selection
+import IndexedPage
 import CollectionPage
 import Cursor
 import PageSize
@@ -267,8 +268,15 @@ Tx(a) :: { resume : List(Wire.Observation), U64 -> Step(a) }.{
 			})
 				.and_then(|raw| decode_entity(model, raw))
 
-	page : Selection(a) -> Tx(CollectionPage(Model.Entity(a)))
-	page = |selection| {
+	page : IndexedPage(a) -> Tx(CollectionPage(Model.Entity(a)))
+	page = |access| {
+		model = access.model()
+		request({ ..Wire.empty, kind: "index_page", model: model.name(), data: access.encode() })
+			.and_then(|raw| decode_page(model, raw))
+	}
+
+	selection_page : Selection(a) -> Tx(CollectionPage(Model.Entity(a)))
+	selection_page = |selection| {
 		model = selection.model()
 		bounds = selection.bounds()
 		if bounds.limit.to_i64() < 1 or bounds.limit.to_i64() > 100 {
@@ -287,34 +295,7 @@ Tx(a) :: { resume : List(Wire.Observation), U64 -> Step(a) }.{
 			} else {
 				{ ..Wire.empty, kind: "select_page", model: model.name(), data: selection.encode() }
 			}
-			request(instruction)
-				.and_then(
-					|raw| {
-						parsed : Try(RowPage, _)
-						parsed = Json.parse(raw)
-						match parsed {
-							Err(_) => host_reject("invalid_storage_response")
-							Ok(page_data) => {
-								decoded = page_data.items.map_try(|row| model.decode_row(row))
-								from_host(decoded).and_then(
-									|items| {
-										next =
-											Cursor.from_str(page_data.next_after).map_err(|_| "invalid_storage_cursor")
-										from_host(next)
-											.and_then(
-												|
-													cursor,
-												|
-													from_host(
-														CollectionPage.from_parts(items, page_data.has_more, cursor),
-													),
-											)
-									},
-								)
-							}
-						}
-					},
-				)
+			request(instruction).and_then(|raw| decode_page(model, raw))
 		}
 	}
 
@@ -324,7 +305,7 @@ Tx(a) :: { resume : List(Wire.Observation), U64 -> Step(a) }.{
 }
 
 collect_page : Selection(a), U64 -> Tx(List(Model.Entity(a)))
-collect_page = |selection, remaining| Tx.page(selection).and_then(
+collect_page = |selection, remaining| Tx.selection_page(selection).and_then(
 	|current| {
 		items = current.items()
 		if items.len() > remaining or (current.has_more() and items.len() == remaining) {
@@ -337,6 +318,23 @@ collect_page = |selection, remaining| Tx.page(selection).and_then(
 		}
 	},
 )
+
+decode_page : Model(a), Str -> Tx(CollectionPage(Model.Entity(a)))
+decode_page = |model, raw| {
+	parsed : Try(Tx.RowPage, _)
+	parsed = Json.parse(raw)
+	match parsed {
+		Err(_) => Tx.host_reject("invalid_storage_response")
+		Ok(page_data) => Tx.from_host(page_data.items.map_try(|row| model.decode_row(row))).and_then(
+			|items| {
+				next = Cursor.from_str(page_data.next_after).map_err(|_| "invalid_storage_cursor")
+				Tx.from_host(next).and_then(
+					|cursor| Tx.from_host(CollectionPage.from_parts(items, page_data.has_more, cursor)),
+				)
+			},
+		)
+	}
+}
 
 request : Wire.Instruction -> Tx(Str)
 request = |instruction| {

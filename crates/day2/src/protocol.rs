@@ -59,6 +59,10 @@ pub(crate) enum Database<'a> {
         data: &'a str,
         find: bool,
     },
+    IndexPage {
+        model: &'a str,
+        data: &'a str,
+    },
     Count {
         model: &'a str,
         data: &'a str,
@@ -76,6 +80,7 @@ impl<'a> Database<'a> {
             Self::Get { model, .. }
             | Self::Page { model, .. }
             | Self::Select { model, .. }
+            | Self::IndexPage { model, .. }
             | Self::Count { model, .. }
             | Self::Write { model, .. } => model,
         }
@@ -165,6 +170,7 @@ impl Phase {
                     Database::Get { .. }
                     | Database::Page { .. }
                     | Database::Select { .. }
+                    | Database::IndexPage { .. }
                     | Database::Count { .. },
                 )
                 | Step::Observe { .. },
@@ -422,6 +428,17 @@ impl Instruction {
                     }),
                     after: &self.after,
                     limit: self.limit as u16,
+                })
+            }
+            "index_page" => {
+                ensure!(
+                    named && empty_row && empty_page && payload,
+                    "invalid_index_page"
+                );
+                crate::store::index_page::PageRequest::parse(&self.data)?;
+                Step::Database(Database::IndexPage {
+                    model: &self.model,
+                    data: &self.data,
                 })
             }
             "select_page" | "find" => {
