@@ -20,6 +20,8 @@ UniqueKey(fields) := [Unique(List(fields))]
 
 NonUniqueKey(fields) := [NonUnique(List(fields))]
 
+PageKey(partition, order) := [PageBy(List(partition), List(order))]
+
 RollupKey(group, measures) := [Rollup(List(group), List(measures))]
 
 OwnerColumn(column) := [Owner(List(column))]
@@ -49,6 +51,15 @@ Table(row, keys) :: { row_witness : List(row), key_witness : List(keys) }.{
 	non_unique : { ..fields } -> NonUniqueKey({ ..fields })
 	non_unique = |_selected| NonUnique([])
 
+	# A live page with an equality partition, an ascending integer order and
+	# an upper bound on that order. The host appends the row ID to break ties.
+	page_by : { ..partition }, { ..order } -> PageKey({ ..partition }, { ..order })
+	page_by = |_partition, _order| PageBy([], [])
+
+	# A live page in row ID order, across the operation's visible rows.
+	page_by_id : {} -> PageKey({}, {})
+	page_by_id = |{}| PageBy([], [])
+
 	# Totals the platform keeps from this table's rows, grouped by some of its
 	# columns and read like a table of their own:
 	#
@@ -70,8 +81,8 @@ Table(row, keys) :: { row_witness : List(row), key_witness : List(keys) }.{
 	# exactly one text column, labelled with the column it reads, and a model has
 	# at most one. The rendered company policy scopes an `Employees` command that
 	# updates or soft-deletes these rows to the row's owner, unless the command
-	# declares `.any_owner(model)`; admins are not scoped. It is authority metadata
-	# only: no index and no storage change.
+	# declares `.any_owner(model)`; admins are not scoped. Declared page paths get
+	# an owner-prefixed index for that scope.
 	owner : { ..column } -> OwnerColumn({ ..column })
 	owner = |_selected| Owner([])
 

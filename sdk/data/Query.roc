@@ -23,7 +23,7 @@ Query(a) :: { transaction : Tx(a) }.{
 	from_try = |result| { transaction: Tx.from_try(result) }
 
 	page : Selection(a) -> Query(CollectionPage(Model.Entity(a)))
-	page = |selection| { transaction: Tx.page(selection) }
+	page = |selection| { transaction: Tx.selection_page(selection) }
 
 	# Collect the complete visible selection from its beginning. Predicate/order are
 	# retained; cursor/page size are replaced. Exceeding 1..256 rows fails closed.

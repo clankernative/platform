@@ -395,6 +395,11 @@ const MODULES: &[Module] = &[
         app_export: true,
     },
     Module {
+        file: "IndexedPage.roc",
+        source: "data/IndexedPage.roc",
+        app_export: true,
+    },
+    Module {
         file: "Predicate.roc",
         source: "data/Predicate.roc",
         app_export: true,

@@ -194,6 +194,16 @@ const SEALED: &[(&str, &str, &str)] = &[
         "f7f94d4f2a181a8fb789bb6cfd4bb91798aa4ca0993da64a01d76045cf3e7287",
     ),
     (
+        "IndexedPage.roc",
+        "define",
+        "cccbb1c2cfdcd6c5185ca9067a1d16fe10c2c1f848cc5c095dd54e4e980a7391",
+    ),
+    (
+        "Query.roc",
+        "",
+        "c78f76f6425f6d657b338f2bb5887a06073d80fbca104a9d57ef6aea33ed7777",
+    ),
+    (
         "Api.roc",
         "",
         "460eb0ee59968979a74e4768964aa7e09425437e2ee8049d6db7867ddf7690b5",
@@ -266,7 +276,7 @@ const SEALED: &[(&str, &str, &str)] = &[
     (
         "Tx.roc",
         "evaluate",
-        "9bae186525220793f4804f9a0188861e75e5a71dd9c55d5c4ef9672a8d208a0f",
+        "563be3ee5d6b0b4ea2c859be028fc62f8a653ab48a998bb699888b4985581b48",
     ),
     (
         "Operation.roc",
@@ -299,6 +309,7 @@ const RESTRICTED_CALLS: &[(&str, &str)] = &[
     ("Tx", "begin_effects"),
     ("Tx", "begin_completion"),
     ("Tx", "capability"),
+    ("Tx", "selection_page"),
     ("Handler", "program"),
     ("Effects", "program"),
     ("Effects", "capability"),
@@ -344,6 +355,7 @@ fn restrict_sealed(module: &str, source: &str) -> Result<String> {
             "begin_effects",
             "begin_completion",
             "capability",
+            "selection_page",
         ] {
             ensure!(
                 source.matches(&format!("\t{method} :")).count() == 1,
@@ -539,6 +551,7 @@ pub fn prepare(
     ] {
         fs::write(target.join("app").join(module), source)?;
     }
+    crate::store::index_page::qualify(schema)?;
     if stage.join("registry.json").exists() {
         let catalog: crate::registry::Catalog =
             serde_json::from_slice(&fs::read(stage.join("registry.json"))?)?;

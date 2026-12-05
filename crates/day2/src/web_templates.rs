@@ -2814,6 +2814,7 @@ mod tests {
                 },
             )]),
             foreign_keys: vec![],
+            page_indexes: Vec::new(),
             indexes: vec![],
             rollups: vec![],
             domains: BTreeMap::new(),

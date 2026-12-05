@@ -9,6 +9,7 @@ Models :: [].{
 		table = Table.keyed(
 			|row| {
 				by_name: Table.unique({ name: row.name }),
+				by_id: Table.page_by_id({}),
 			},
 		)
 	}
@@ -18,6 +19,7 @@ Models :: [].{
 		table = Table.keyed(
 			|row| {
 				by_stage_title: Table.unique({ stage_id: row.stage_id, title: row.title }),
+				by_id: Table.page_by_id({}),
 			},
 		)
 	}
@@ -26,6 +28,7 @@ Models :: [].{
 		table : Table(History, _)
 		table = Table.keyed(
 			|row| {
+				by_deal_time: Table.page_by({ deal_id: row.deal_id }, { occurred_at: row.occurred_at }),
 				by_time: Table.non_unique({
 					deal_id: row.deal_id,
 					from_stage_id: row.from_stage_id,

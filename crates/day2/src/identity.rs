@@ -780,6 +780,7 @@ mod tests {
             inputs: BTreeMap::new(),
             foreign_keys: vec![],
             rollups: Vec::new(),
+            page_indexes: Vec::new(),
             indexes: vec![],
             owners: Default::default(),
         };
@@ -795,6 +796,7 @@ mod tests {
             inputs: BTreeMap::new(),
             foreign_keys: vec![],
             rollups: Vec::new(),
+            page_indexes: Vec::new(),
             indexes: vec![],
             owners: Default::default(),
         };

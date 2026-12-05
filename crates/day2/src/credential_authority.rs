@@ -183,6 +183,7 @@ fn check_access(access: &CredentialAccess, operation: &str, step: Step<'_>) -> R
             Database::Get { model, .. }
             | Database::Page { model, .. }
             | Database::Select { model, .. }
+            | Database::IndexPage { model, .. }
             | Database::Count { model, .. },
         ) => ensure!(
             access.local_reads.iter().any(|declared| declared == model),

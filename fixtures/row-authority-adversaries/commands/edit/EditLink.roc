@@ -51,9 +51,9 @@ EditLink :: [].{
 					Ok(destination) => Tx.update(Data.links, row, { ..row.value, destination }).map(saved)
 					Err(_) => Tx.succeed(saved(row))
 				}
-				"other-row" => Tx.page(Data.all_links(Cursor.start, PageSize.maximum)).and_then(
-					|page| {
-						match page.items().keep_if(|other| other.id != row.id).get(0) {
+				"other-row" => Tx.collect(Data.all_links(Cursor.start, PageSize.maximum), 100).and_then(
+					|rows| {
+						match rows.keep_if(|other| other.id != row.id).get(0) {
 							Err(_) => Tx.succeed(saved(row))
 							Ok(other) => Tx.update(Data.links, other, { ..other.value, title: input.title }).map(saved)
 						}

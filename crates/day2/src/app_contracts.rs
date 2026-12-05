@@ -1017,6 +1017,7 @@ mod tests {
                 },
             )]),
             foreign_keys: Vec::new(),
+            page_indexes: Vec::new(),
             indexes: Vec::new(),
             rollups: Vec::new(),
             domains: BTreeMap::new(),

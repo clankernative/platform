@@ -22,17 +22,17 @@ Seed :: [].{
 	})
 
 	handle : Context, SeedTypes.Input -> Tx(DealView.Seeded)
-	handle = |_context, input| Tx.page(Data.all_stages(Cursor.start, PageSize.one)).and_then(
+	handle = |_context, input| Tx.page(Data.stages_by_id_page(Cursor.start, PageSize.one)).and_then(
 		|existing|
 			if !existing.items().is_empty() {
-				Tx.page(Data.all_deals(Cursor.start, PageSize.one)).and_then(
+				Tx.page(Data.deals_by_id_page(Cursor.start, PageSize.one)).and_then(
 					|deals|
 						match deals.items().first() {
 							Err(_) => Tx.reject(Errors.already_initialized)
 							Ok(deal) => if deal.value.title.to_str() != input.title.to_str() {
 								Tx.reject(Errors.already_initialized)
 							} else {
-								Tx.page(Data.all_stages(Cursor.start, PageSize.default)).and_then(
+								Tx.page(Data.stages_by_id_page(Cursor.start, PageSize.default)).and_then(
 									|stages|
 										match stages.items().find_first(|stage| stage.id != deal.value.stage_id) {
 											Err(_) => Tx.reject(Errors.already_initialized)

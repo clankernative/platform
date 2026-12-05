@@ -302,9 +302,23 @@ fn checked_nominal_types_generate_typed_references_codecs_and_indexes() -> Resul
     let ddl = schema.ddl()?;
     assert_eq!(
         ddl.iter()
-            .filter(|statement| statement.starts_with("CREATE INDEX"))
+            .filter(|statement| {
+                statement.starts_with("CREATE INDEX")
+                    && !statement.starts_with("CREATE INDEX \"day2_page_")
+            })
             .count(),
         5
+    );
+    assert_eq!(
+        ddl.iter()
+            .filter(|statement| statement.starts_with("CREATE INDEX \"day2_page_"))
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "CREATE INDEX \"day2_page_all_deals_by_id_page\" ON \"deals\"(\"id\") WHERE deleted_at=0",
+            "CREATE INDEX \"day2_page_all_history_by_deal_time_page\" ON \"history\"(\"deal_id\",\"occurred_at\",\"id\") WHERE deleted_at=0",
+            "CREATE INDEX \"day2_page_all_stages_by_id_page\" ON \"stages\"(\"id\") WHERE deleted_at=0",
+        ]
     );
     assert_eq!(
         ddl.iter()
@@ -318,6 +332,9 @@ fn checked_nominal_types_generate_typed_references_codecs_and_indexes() -> Resul
     let data = schema.data_module()?;
     assert!(data.contains(
         "deals_by_stage_id : Ref(Models.Stage), Cursor, PageSize -> Selection(Models.Deal)"
+    ));
+    assert!(data.contains(
+        "history_by_deal_time_page : Ref(Models.Deal), I64, Cursor, PageSize -> IndexedPage(Models.History)"
     ));
     assert!(
         data.contains("Domains.title(day2_value.title)")
@@ -445,11 +462,21 @@ fn checked_storage_index_declarations_reject_forged_model_fields_and_markers() -
                 .unwrap() as usize;
             table["types"][list]["item"].as_u64().unwrap() as usize
         };
-        let declared = table["types"][tables]["fields"][0]["type_id"]
+        let declared = table["types"][tables]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["name"] == "deals")
+            .unwrap()["type_id"]
             .as_u64()
             .unwrap() as usize;
         let keys = witness(table, declared, "key_witness");
-        let key = table["types"][keys]["fields"][0]["type_id"]
+        let key = table["types"][keys]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["name"] == "by_stage_title")
+            .unwrap()["type_id"]
             .as_u64()
             .unwrap() as usize;
         let payload = table["types"][key]["tags"][0]["payload"][0]

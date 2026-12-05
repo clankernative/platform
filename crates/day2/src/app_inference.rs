@@ -424,12 +424,14 @@ fn table_declaration(model: &str, block: &[Token<'_>]) -> Result<bool> {
                         Token::Punct(b':'),
                         Token::Word("Table"),
                         Token::Punct(b'.'),
-                        Token::Word("unique" | "non_unique" | "rollup" | "owner"),
+                        Token::Word(
+                            "unique" | "non_unique" | "rollup" | "owner" | "page_by" | "page_by_id"
+                        ),
                         Token::Punct(b'('),
                         Token::Punct(b'{')
                     ])
                 ),
-                "{model}.table entries require Table.unique, Table.non_unique, Table.rollup or Table.owner"
+                "{model}.table entries must use a Table declaration"
             );
             let owner = block.get(cursor + 4) == Some(&Token::Word("owner"));
             ensure!(
@@ -459,7 +461,10 @@ fn table_declaration(model: &str, block: &[Token<'_>]) -> Result<bool> {
             block.get(at + 4),
         ) {
             ensure!(
-                matches!(*kind, "unique" | "non_unique" | "rollup" | "owner"),
+                matches!(
+                    *kind,
+                    "unique" | "non_unique" | "rollup" | "owner" | "page_by" | "page_by_id"
+                ),
                 "{model}.table: unknown key kind Table.{kind}"
             );
             let open = at + 4;
@@ -474,6 +479,19 @@ fn table_declaration(model: &str, block: &[Token<'_>]) -> Result<bool> {
                 let measures = closing(block, end + 2)?;
                 rollup_columns(model, parameter, &block[end + 3..measures], true)?;
                 at = measures;
+            } else if *kind == "page_by" {
+                key_columns(model, parameter, &block[open + 1..end])?;
+                ensure!(
+                    block.get(end + 1) == Some(&Token::Punct(b','))
+                        && block.get(end + 2) == Some(&Token::Punct(b'{')),
+                    "{model}.table: Table.page_by takes a partition and an order record"
+                );
+                let order = closing(block, end + 2)?;
+                key_columns(model, parameter, &block[end + 3..order])?;
+                at = order;
+            } else if *kind == "page_by_id" {
+                ensure!(end == open + 1, "{model}.table: use Table.page_by_id({{}})");
+                at = end;
             } else {
                 if *kind == "owner" {
                     ensure!(

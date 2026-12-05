@@ -42,6 +42,7 @@ fn schema() -> Schema {
         foreign_keys: vec![],
         rollups: Vec::new(),
         indexes: vec![],
+        page_indexes: vec![],
         owners: Default::default(),
     }
 }

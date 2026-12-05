@@ -488,7 +488,7 @@ pub(crate) fn validate_local(
         if observation.error.is_empty()
             && matches!(
                 observation.instruction.kind.as_str(),
-                "get" | "page" | "find" | "select_page" | "count"
+                "get" | "page" | "find" | "select_page" | "index_page" | "count"
             )
         {
             let current = store::effect(
@@ -507,10 +507,17 @@ pub(crate) fn validate_local(
                     entropy: runtime.inputs().entropy.as_ref(),
                 },
             )?;
-            ensure!(
-                current == observation.result,
-                crate::error::Failure::PreparationConflict
-            );
+            let same = if observation.instruction.kind == "index_page" {
+                // The host seals a fresh token for the same logical boundary.
+                // The returned rows in order and the lookahead decision define it.
+                let previous: serde_json::Value = serde_json::from_str(&observation.result)?;
+                let refreshed: serde_json::Value = serde_json::from_str(&current)?;
+                previous["items"] == refreshed["items"]
+                    && previous["has_more"] == refreshed["has_more"]
+            } else {
+                current == observation.result
+            };
+            ensure!(same, crate::error::Failure::PreparationConflict);
         }
     }
     Ok(())

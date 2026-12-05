@@ -26,6 +26,7 @@ fn fixture(db: &Connection) -> Result<Schema> {
         inputs: BTreeMap::new(),
         foreign_keys: vec![],
         rollups: Vec::new(),
+        page_indexes: Vec::new(),
         indexes: vec![],
         domains: BTreeMap::new(),
         owners: Default::default(),

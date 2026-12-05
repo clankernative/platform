@@ -174,6 +174,7 @@ mod tests {
             domains: BTreeMap::from([("title".into(), "Title".into())]),
             foreign_keys: vec![],
             rollups: Vec::new(),
+            page_indexes: Vec::new(),
             indexes: vec![],
             owners: Default::default(),
         };
