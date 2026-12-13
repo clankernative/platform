@@ -743,6 +743,7 @@
     "crates/day2/src/ui_lock.rs",
     "crates/day2/src/ui_values.rs",
     "crates/day2/src/web.rs",
+    "crates/day2/src/web/service_query.rs",
     "crates/day2/src/web_api.rs",
     "crates/day2/src/web_app_secrets.rs",
     "crates/day2/src/web_assets.rs",
