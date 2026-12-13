@@ -153,20 +153,20 @@ crate.annotation(
 )
 crate.annotation(
     crate = "serde",
-    version = "1.0.229",
-    patches = ["//build/bazel:patches/serde-1.0.229-cargo-context.patch"],
+    version = "1.0.230",
+    patches = ["//build/bazel:patches/serde-1.0.230-cargo-context.patch"],
     patch_args = ["-p1"],
 )
 crate.annotation(
     crate = "serde_core",
-    version = "1.0.229",
-    patches = ["//build/bazel:patches/serde_core-1.0.229-cargo-context.patch"],
+    version = "1.0.230",
+    patches = ["//build/bazel:patches/serde_core-1.0.230-cargo-context.patch"],
     patch_args = ["-p1"],
 )
 crate.annotation(
     crate = "serde_json",
-    version = "1.0.151",
-    patches = ["//build/bazel:patches/serde_json-1.0.151-cargo-context.patch"],
+    version = "1.0.157",
+    patches = ["//build/bazel:patches/serde_json-1.0.157-cargo-context.patch"],
     patch_args = ["-p1"],
 )
 crate.annotation(

@@ -3240,7 +3240,7 @@
     ],
     "repository": "https://github.com/serde-rs/serde",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
-    "version": "1.0.229"
+    "version": "1.0.230"
   },
   {
     "license": "MIT OR Apache-2.0",
@@ -3251,7 +3251,7 @@
     ],
     "repository": "https://github.com/serde-rs/serde",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
-    "version": "1.0.229"
+    "version": "1.0.230"
   },
   {
     "license": "MIT OR Apache-2.0",
@@ -3262,7 +3262,7 @@
     ],
     "repository": "https://github.com/serde-rs/serde",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
-    "version": "1.0.229"
+    "version": "1.0.230"
   },
   {
     "license": "MIT OR Apache-2.0",
@@ -3273,7 +3273,7 @@
     ],
     "repository": "https://github.com/serde-rs/json",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
-    "version": "1.0.151"
+    "version": "1.0.157"
   },
   {
     "license": "MIT OR Apache-2.0",
