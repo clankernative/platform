@@ -10,7 +10,7 @@ use day2::{
         Artifact, Endpoint, EndpointBinding, Instance, LoadedArtifact, Schedule, ScheduleBinding,
     },
     authority::{Mode, Policy, RowFilter, Rows},
-    authority_render::{Inputs, Rendered, RenderedAuthority, render},
+    authority_render::{Inputs, Rendered, RenderedAuthority, ServiceQueryCaller, render},
     authority_state::AuthorityDocument,
 };
 use serde_json::{Value, json};
@@ -33,6 +33,7 @@ fn admins() -> RenderedAuthority {
     RenderedAuthority {
         admins: BTreeSet::from([ADA.to_owned(), CI.to_owned()]),
         org_admins: BTreeSet::new(),
+        service_queries: BTreeMap::new(),
     }
 }
 
@@ -100,6 +101,44 @@ fn effect(kind: &str, model: &str, command: &str, fields: &[&str]) -> Effect {
         model: model.into(),
         fields: fields.iter().map(|field| (*field).to_owned()).collect(),
     }
+}
+
+#[test]
+fn a_service_grant_covers_one_query_and_no_human_or_write_permissions() -> Result<()> {
+    let artifact = artifact()?;
+    let mut authority = admins();
+    let caller = ServiceQueryCaller {
+        email: "comp@peer.iam.gserviceaccount.com".into(),
+        unique_id: "123".into(),
+    };
+    let actor = "svc:comp@peer.iam.gserviceaccount.com:123";
+    authority
+        .service_queries
+        .insert("links.detail".into(), caller.clone());
+    let Rendered {
+        readers,
+        writers,
+        policy,
+    } = rendered(artifact.contract(), &authority, &BTreeMap::new())?;
+    ensure!(readers.contains(actor) && !writers.contains(actor));
+    ensure!(!policy.admins.contains(actor));
+    ensure!(policy.authorize("links.detail", actor).is_ok());
+    ensure!(refused(&policy, "links.detail", BOB));
+    ensure!(refused(
+        &policy,
+        "links.detail",
+        "svc:comp@peer.iam.gserviceaccount.com:456"
+    ));
+    ensure!(refused(&policy, "links.list", actor));
+    ensure!(refused(&policy, "links.edit", actor));
+    authority.service_queries.clear();
+    let without = rendered(artifact.contract(), &authority, &BTreeMap::new())?;
+    ensure!(refused(&without.policy, "links.detail", actor));
+    authority
+        .service_queries
+        .insert("links.edit".into(), caller);
+    ensure!(rendered(artifact.contract(), &authority, &BTreeMap::new()).is_err());
+    Ok(())
 }
 
 #[test]
@@ -475,7 +514,8 @@ fn rendering_refuses_a_contract_without_audiences_and_unusable_admins() -> Resul
                 &admitted,
                 &RenderedAuthority {
                     admins,
-                    org_admins: BTreeSet::new()
+                    org_admins: BTreeSet::new(),
+                    service_queries: BTreeMap::new(),
                 },
                 &BTreeMap::new()
             )
@@ -515,6 +555,7 @@ fn activation_renders_the_authority_an_instance_binding_asks_for() -> Result<()>
         &RenderedAuthority {
             admins: set(&["ada@example.com"]),
             org_admins: set(&["it@example.com"]),
+            service_queries: BTreeMap::new(),
         },
         &BTreeMap::new(),
     )?;

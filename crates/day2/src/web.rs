@@ -37,6 +37,7 @@ pub(crate) mod live;
 mod prototype;
 #[path = "web_restored_listener.rs"]
 mod restored_listener;
+mod service_query;
 pub(crate) use restored_listener::{
     BoundRestoredListener, InstalledRestoredListener, RestoredListenerOptions,
 };
@@ -131,6 +132,7 @@ fn page_content_or_acknowledgement(
 }
 
 pub(crate) struct Host {
+    service_queries: BTreeMap<String, String>,
     app_secrets: crate::app_secrets::Port,
     entropy: Arc<dyn Entropy>,
     clock: Arc<dyn Clock>,
@@ -657,6 +659,11 @@ impl LocalServer {
             PresentationSource::Test(port) => Some(port),
         };
         let host = Arc::new(Host {
+            service_queries: if matches!(sign_in, SignIn::Edge(_)) {
+                service_query::bindings(&runtime)?
+            } else {
+                BTreeMap::new()
+            },
             serving_health: (runtime.rolling() && !runtime.uses_native_storage())
                 .then(|| crate::rollout::health::Health::new(&runtime)),
             inflight: std::sync::atomic::AtomicUsize::new(0),
@@ -1185,6 +1192,12 @@ async fn handle_timed(
             timing.respond(StatusCode::SERVICE_UNAVAILABLE.as_u16(), "not_admitting");
         }
         return secure(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    }
+    if request.uri().path().starts_with(service_query::PREFIX) {
+        if let Some(timing) = timing {
+            timing.attribute("category", serde_json::json!("service_query"));
+        }
+        return service_query::handle(host, request).await;
     }
     if request.uri().path().starts_with("/_platform/app-") {
         if let Some(timing) = timing {

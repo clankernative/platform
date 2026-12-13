@@ -236,6 +236,25 @@ impl Verifier {
         })
     }
 
+    /// Authenticate a machine on the separate service-query route. The result
+    /// can only match an exact service grant in the active operation policy.
+    pub(crate) fn verify_service_query(&self, assertion: &str, now: i64) -> Result<String> {
+        ensure!(matches!(self.mode, Mode::Human { .. }), refuse());
+        let claims = self.verify_claims(assertion, now)?;
+        let google_account = |value: String| {
+            value
+                .strip_prefix("accounts.google.com:")
+                .unwrap_or(&value)
+                .to_owned()
+        };
+        crate::authority_render::ServiceQueryCaller {
+            email: google_account(claims.email),
+            unique_id: google_account(claims.sub),
+        }
+        .actor()
+        .map_err(|_| refuse())
+    }
+
     fn verify_claims(&self, assertion: &str, now: i64) -> Result<Claims> {
         ensure!(assertion.len() <= MAX_ASSERTION_BYTES, refuse());
         let mut parts = assertion.split('.');

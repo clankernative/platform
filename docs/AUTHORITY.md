@@ -170,6 +170,11 @@ endpoint's actor also writes, through the commands it runs. A paused binding
 keeps its actor's grants, so resuming it needs no new activation. The rendered
 policy has no delegations and the platform's usual text constraints.
 
+An operator may bind a `service_queries` entry to an exact query operation without
+observations. The account and its immutable Google IAM ID are rendered as one named
+reader and one operation actor. It receives no write membership or owner authority.
+See [service-query transport](EDGE-IDENTITY.md#service-queries).
+
 A requested public command keeps its own audience, and the child runs as
 whoever reached its parent, so a request its target's audience does not cover
 (an `Employees` command requesting an `Owners` one, or a schedule reaching a
