@@ -20,5 +20,9 @@ data "kubernetes_config_map_v1" "security_shell_contract" {
 locals {
   oauth_shell_contract = var.security_shell_contract == null ? {} : data.kubernetes_config_map_v1.security_shell_contract[0].data
   oauth_shell_account  = trimspace(lookup(local.oauth_shell_contract, "OAUTH_SHELL_SERVICE_ACCOUNT", ""))
-  app_iap_members      = sort(distinct(concat(tolist(var.iap_members), var.security_shell_contract == null ? [] : ["serviceAccount:${local.oauth_shell_account}"])))
+  app_iap_members = sort(distinct(concat(
+    tolist(var.iap_members),
+    [for email in var.iap_service_accounts : "serviceAccount:${email}"],
+    var.security_shell_contract == null ? [] : ["serviceAccount:${local.oauth_shell_account}"],
+  )))
 }

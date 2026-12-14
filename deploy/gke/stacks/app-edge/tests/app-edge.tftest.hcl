@@ -235,6 +235,10 @@ variables {
 run "publishes_the_contract_day2_app_reads" {
   command = plan
 
+  variables {
+    iap_service_accounts = ["comp@example-tools.iam.gserviceaccount.com"]
+  }
+
   # A real 19-digit backend ID: the audience must render it exactly.
   override_data {
     target = data.google_compute_backend_service.app
@@ -277,7 +281,10 @@ run "publishes_the_contract_day2_app_reads" {
       length(google_iap_web_backend_service_iam_binding.app_access) == 1 &&
       google_iap_web_backend_service_iam_binding.app_access[0].web_backend_service == "k8s1-0000000-app-example-app-8080-00000000" &&
       google_iap_web_backend_service_iam_binding.app_access[0].role == "roles/iap.httpsResourceAccessor" &&
-      toset(google_iap_web_backend_service_iam_binding.app_access[0].members) == toset(["domain:example.com", "user:owner@example.com"])
+      toset(google_iap_web_backend_service_iam_binding.app_access[0].members) == toset([
+        "domain:example.com", "user:owner@example.com",
+        "serviceAccount:comp@example-tools.iam.gserviceaccount.com",
+      ])
     )
     error_message = "IAP access must be one authoritative httpsResourceAccessor binding on the app's backend service."
   }
@@ -371,6 +378,16 @@ run "refuses_public_iap_access" {
   }
 
   expect_failures = [var.iap_members]
+}
+
+run "rejects_non_service_account_iap_callers" {
+  command = plan
+
+  variables {
+    iap_service_accounts = ["employee@example.com"]
+  }
+
+  expect_failures = [var.iap_service_accounts]
 }
 
 run "offsite_backups_are_write_only_and_retained" {
