@@ -147,6 +147,17 @@ variable "iap_members" {
   }
 }
 
+variable "iap_service_accounts" {
+  description = "Service account email addresses granted IAP access to this app's backend. The app's runtime policy authorizes individual operations."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for email in var.iap_service_accounts : can(regex("^[a-z0-9_-]+@[a-z][a-z0-9-]{4,28}[a-z0-9]\\.iam\\.gserviceaccount\\.com$", email))])
+    error_message = "iap_service_accounts must be Google service account email addresses."
+  }
+}
+
 variable "deployer_subjects" {
   description = "Identities that deploy the app's workload (day2-app): app-deployer RBAC in the namespace, object admin on the state bucket, and (serviceAccount: only) writer on the Artifact Registry repository."
   type        = list(string)
