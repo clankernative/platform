@@ -221,6 +221,41 @@ fn a_service_account_is_sent_to_the_delegation_protocol() {
 }
 
 #[test]
+fn service_queries_keep_workload_identity_separate_from_browser_identity() {
+    let (signer, _, verifier) = setup();
+    let service = with(json!({
+        "email": "accounts.google.com:comp@exampleco-tools.iam.gserviceaccount.com",
+        "sub": "accounts.google.com:123456789012345678901",
+        "hd": null,
+    }));
+    let assertion = signer.sign(service.clone());
+    assert_eq!(
+        verifier.verify_service_query(&assertion, NOW).unwrap(),
+        "svc:comp@exampleco-tools.iam.gserviceaccount.com:123456789012345678901"
+    );
+    assert!(verifier.verify(&assertion, NOW).is_err());
+    assert!(
+        verifier
+            .verify_service_query(&signer.sign(claims()), NOW)
+            .is_err()
+    );
+    let mut wrong = service.clone();
+    wrong["aud"] = json!("another-backend");
+    assert!(
+        verifier
+            .verify_service_query(&signer.sign(wrong), NOW)
+            .is_err()
+    );
+    let mut expired = service;
+    expired["exp"] = json!(NOW - CLOCK_SKEW - 1);
+    assert!(
+        verifier
+            .verify_service_query(&signer.sign(expired), NOW)
+            .is_err()
+    );
+}
+
+#[test]
 fn the_signature_must_come_from_a_published_key() {
     let (signer, _, verifier) = setup();
     // Same key id, different key: exactly what a forger can produce.

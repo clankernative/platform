@@ -593,6 +593,67 @@ fn public_downloads_are_anonymous_pinned_and_do_not_open_other_edge_routes() -> 
 }
 
 #[test]
+fn an_iap_workload_can_run_only_its_selected_service_query() -> Result<()> {
+    const EMAIL: &str = "comp@peer.iam.gserviceaccount.com";
+    const ACTOR: &str = "svc:comp@peer.iam.gserviceaccount.com:123";
+    const SERVICE: &str = "/_platform/service-query/delegation.who";
+    let server = Server::start_with(|artifact| {
+        let mut instance = instance(artifact);
+        let app = instance["apps"]["go"].as_object_mut().unwrap();
+        app.remove("authority");
+        app.insert("readers".into(), json!([]));
+        app.insert("writers".into(), json!([]));
+        app.insert(
+            "rendered_authority".into(),
+            json!({
+                "admins": [READER],
+                "service_queries": {"delegation.who": {"email": EMAIL, "unique_id": "123"}}
+            }),
+        );
+        instance
+    })?;
+    let run = |path: &str, assertion: &str| {
+        server
+            .client
+            .post(format!("{}{path}", server.origin))
+            .header(HOST, AUTHORITY)
+            .header("x-goog-iap-jwt-assertion", assertion)
+            .json(&json!({}))
+            .send()
+    };
+    let trusted = server
+        .signer
+        .assertion(claims(EMAIL, "accounts.google.com:123"));
+    let response = run(SERVICE, &trusted)?;
+    assert!(response.headers().get(SET_COOKIE).is_none());
+    assert_eq!(response.headers().get("cache-control").unwrap(), "no-store");
+    assert_eq!(value(response, StatusCode::OK)?["actor"], ACTOR);
+    let other = server
+        .signer
+        .assertion(claims(EMAIL, "accounts.google.com:456"));
+    assert_eq!(run(SERVICE, &other)?.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        run(SERVICE, &server.signer.person(READER))?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for operation in ["delegation.forward", "delegation.record"] {
+        let path = format!("/_platform/service-query/{operation}");
+        assert_eq!(run(&path, &trusted)?.status(), StatusCode::NOT_FOUND);
+    }
+    let browser = server
+        .get("/api/delegation.who")
+        .header("x-goog-iap-jwt-assertion", trusted)
+        .send()?;
+    refused(
+        browser,
+        StatusCode::FORBIDDEN,
+        "machine_caller_requires_delegation",
+    )?;
+    assert_eq!(server.sessions()?, 0);
+    Ok(())
+}
+
+#[test]
 fn a_person_is_whoever_their_verified_assertion_says() -> Result<()> {
     let server = Server::start()?;
 

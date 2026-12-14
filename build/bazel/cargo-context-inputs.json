@@ -1,9 +1,9 @@
 {
   "format": 1,
   "inputs": {
-    "Cargo.lock": "sha256:9a9d183fb3f3ad01210e68b1329f971f97604f47fd6fdb3e6746c2a0a5e8e6df",
+    "Cargo.lock": "sha256:62b6d21375d5581f317720ebe85a0cab89317f45ea95be8ee88d80e3f5bb1ea2",
     "Cargo.toml": "sha256:6cac73869ae7f8e75fb662fefe30151b2fd986f9ce0dde770c6964ac8bf12f71",
-    "cli/checks/Cargo.toml": "sha256:a5e5872d548a9c32bbfcc9867934b9a5d2d1b4fa4994363dcddc089606523b01",
+    "cli/checks/Cargo.toml": "sha256:b2b63e10ed6cbfc7790e37835e89d68b903bc89a4824fce87b058740cb3ed250",
     "crates/day2-assets/Cargo.toml": "sha256:9ef1888fc4a0ff3483c90fd36f0182a376a7c40f5a79725f60fcfef996b7e1ae",
     "crates/day2-capabilities/Cargo.toml": "sha256:0d9916493bcaacc484579530f33625184320b2e29d7a28781f9df895de11c01c",
     "crates/day2-completion-page/Cargo.toml": "sha256:7aaef812f6d2e35c82ad00d0d7bbc75f4c5b50e43db56894a2a140746f71bae6",
@@ -18,7 +18,7 @@
     "crates/xtask/Cargo.toml": "sha256:a039a7d170cee0b13cce334c790f03491bb2b977711fce591c53c3f775ce06a2"
   },
   "models": {
-    "build/bazel/cargo_contexts.bzl": "sha256:6116c60eb1c130285ae383a4c764f594fafdd9616acf459010476593759d18ef",
-    "build/bazel/cargo_production_contexts.bzl": "sha256:3607d368a3345f902eaa7d8e420acf573932625879e8af1b9aefd413a41171da"
+    "build/bazel/cargo_contexts.bzl": "sha256:b7f0cb94ba4a88f987e4f3316052618a3e7c25930c2ab7e7572b9acf0a6db750",
+    "build/bazel/cargo_production_contexts.bzl": "sha256:144a332a1e4bd60eac82cf99bb00bcc8ea4771202e3e04af814f8a619c644123"
   }
 }

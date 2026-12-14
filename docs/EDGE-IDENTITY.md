@@ -89,7 +89,7 @@ In order, before any route is chosen:
    declared, **expiry** with two minutes' skew, and a **subject**.
 5. **The address**, trimmed and lowercased. A `*.gserviceaccount.com` address is
    refused with `machine_caller_requires_delegation`, because a service account
-   has no person behind it. Machine callers use the delegation protocol.
+   has no person behind it. Workloads use the service-query or typed app-call routes.
 6. **The hosted domain**, as described above.
 7. **The subject binding** (see below).
 8. **The app's own policy.** The person must be allowed at least one thing by
@@ -182,12 +182,28 @@ refresh fails with no keys cached, every request is refused with
 
 Company-specific identity migrations belong in the private instance repository.
 
+## Service queries
+
+An instance operator can grant an external workload one public query that performs no
+observations. The app's `rendered_authority.service_queries` map binds an exact operation
+ID to one Google service-account email and its IAM `unique_id`. Give the same account
+IAP access to the app backend. This access alone confers no operation authority.
+
+The client sends a short-lived IAP credential targeting the exact URL and a JSON input
+with `POST /_platform/service-query/<operation-id>`. The host verifies the signed IAP
+assertion for the app's actual backend audience, matches the service account and its
+immutable identity, and checks the current operation grant in the runtime. A success
+returns the query's JSON result with `Cache-Control: no-store`. Requests never establish
+browser sessions. The operation audit identifies the workload as `svc:<email>:<unique_id>`.
+Owner and employee routes continue to use human sign-in.
+
+Remove the query grant and activate authority to revoke access. Remove the associated IAP
+member when it has no other approved use.
+
 ## Not yet built
 
-- **Machine callers.** The control plane's app-to-app delegation token
-  (`X-Internal-Tools-Delegation`) is the next layer. Until it lands, v1 apps and
-  the agent gateway cannot call a v2 app. They get
-  `machine_caller_requires_delegation`, not a silent pass.
+- **Delegation from the existing fleet.** Its `X-Internal-Tools-Delegation` tokens
+  have no admission path on the human API.
 - **The operator rebind command** for `principal_subject_changed`.
 - **Other schemes.** `scheme` is an enum so that a second provider would be a
   new variant, not a new set of per-app flags.

@@ -148,7 +148,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "deps": [
                     "@crates__equivalent-1.0.2//:equivalent",
                     "@crates__hashbrown-0.17.1//:hashbrown",
-                    "@crates__serde_core-1.0.229//:serde_core"
+                    "@crates__serde_core-1.0.230//:serde_core"
                 ],
                 "features": [
                     "default",
@@ -416,8 +416,8 @@ CARGO_PRODUCTION_CONTEXTS = {
                     "@crates__pin-project-lite-0.2.19//:pin_project_lite",
                     "@crates__rustls-0.23.46//:rustls",
                     "@crates__rustls-pki-types-1.15.1//:rustls_pki_types",
-                    "@crates__serde-1.0.229//:serde",
-                    "@crates__serde_json-1.0.151//:serde_json",
+                    "@crates__serde-1.0.230//:serde",
+                    "@crates__serde_json-1.0.157//:serde_json",
                     "@crates__serde_urlencoded-0.7.1//:serde_urlencoded",
                     "@crates__sync_wrapper-1.0.2//:sync_wrapper",
                     "@crates__tokio-1.53.3//:tokio",
@@ -493,7 +493,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "proc_macro_deps": []
             }
         },
-        "serde@1.0.229": {
+        "serde@1.0.230": {
             "host": {
                 "aliases": {},
                 "build_aliases": {},
@@ -501,7 +501,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "build_proc_macro_deps": [],
                 "deps": [
                     ":build_script_build",
-                    "@crates__serde_core-1.0.229//:serde_core"
+                    "@crates__serde_core-1.0.230//:serde_core"
                 ],
                 "features": [
                     "alloc"
@@ -515,7 +515,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "build_proc_macro_deps": [],
                 "deps": [
                     ":build_script_build",
-                    "@crates__serde_core-1.0.229//:serde_core"
+                    "@crates__serde_core-1.0.230//:serde_core"
                 ],
                 "features": [
                     "alloc",
@@ -525,11 +525,11 @@ CARGO_PRODUCTION_CONTEXTS = {
                     "std"
                 ],
                 "proc_macro_deps": [
-                    "@crates__serde_derive-1.0.229//:serde_derive"
+                    "@crates__serde_derive-1.0.230//:serde_derive"
                 ]
             }
         },
-        "serde_core@1.0.229": {
+        "serde_core@1.0.230": {
             "host": {
                 "aliases": {},
                 "build_aliases": {},
@@ -562,7 +562,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "proc_macro_deps": []
             }
         },
-        "serde_json@1.0.151": {
+        "serde_json@1.0.157": {
             "host": {
                 "aliases": {},
                 "build_aliases": {},
@@ -572,7 +572,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                     ":build_script_build",
                     "@crates__itoa-1.0.18//:itoa",
                     "@crates__memchr-2.8.3//:memchr",
-                    "@crates__serde_core-1.0.229//:serde_core",
+                    "@crates__serde_core-1.0.230//:serde_core",
                     "@crates__zmij-1.0.23//:zmij"
                 ],
                 "features": [
@@ -590,7 +590,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                     ":build_script_build",
                     "@crates__itoa-1.0.18//:itoa",
                     "@crates__memchr-2.8.3//:memchr",
-                    "@crates__serde_core-1.0.229//:serde_core",
+                    "@crates__serde_core-1.0.230//:serde_core",
                     "@crates__zmij-1.0.23//:zmij"
                 ],
                 "features": [
@@ -835,7 +835,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "deps": [
                     "@crates__equivalent-1.0.2//:equivalent",
                     "@crates__hashbrown-0.17.1//:hashbrown",
-                    "@crates__serde_core-1.0.229//:serde_core"
+                    "@crates__serde_core-1.0.230//:serde_core"
                 ],
                 "features": [
                     "default",
@@ -1103,8 +1103,8 @@ CARGO_PRODUCTION_CONTEXTS = {
                     "@crates__pin-project-lite-0.2.19//:pin_project_lite",
                     "@crates__rustls-0.23.46//:rustls",
                     "@crates__rustls-pki-types-1.15.1//:rustls_pki_types",
-                    "@crates__serde-1.0.229//:serde",
-                    "@crates__serde_json-1.0.151//:serde_json",
+                    "@crates__serde-1.0.230//:serde",
+                    "@crates__serde_json-1.0.157//:serde_json",
                     "@crates__serde_urlencoded-0.7.1//:serde_urlencoded",
                     "@crates__sync_wrapper-1.0.2//:sync_wrapper",
                     "@crates__tokio-1.53.3//:tokio",
@@ -1180,7 +1180,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "proc_macro_deps": []
             }
         },
-        "serde@1.0.229": {
+        "serde@1.0.230": {
             "host": {
                 "aliases": {},
                 "build_aliases": {},
@@ -1188,7 +1188,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "build_proc_macro_deps": [],
                 "deps": [
                     ":build_script_build",
-                    "@crates__serde_core-1.0.229//:serde_core"
+                    "@crates__serde_core-1.0.230//:serde_core"
                 ],
                 "features": [
                     "alloc"
@@ -1202,7 +1202,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "build_proc_macro_deps": [],
                 "deps": [
                     ":build_script_build",
-                    "@crates__serde_core-1.0.229//:serde_core"
+                    "@crates__serde_core-1.0.230//:serde_core"
                 ],
                 "features": [
                     "alloc",
@@ -1212,11 +1212,11 @@ CARGO_PRODUCTION_CONTEXTS = {
                     "std"
                 ],
                 "proc_macro_deps": [
-                    "@crates__serde_derive-1.0.229//:serde_derive"
+                    "@crates__serde_derive-1.0.230//:serde_derive"
                 ]
             }
         },
-        "serde_core@1.0.229": {
+        "serde_core@1.0.230": {
             "host": {
                 "aliases": {},
                 "build_aliases": {},
@@ -1249,7 +1249,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "proc_macro_deps": []
             }
         },
-        "serde_json@1.0.151": {
+        "serde_json@1.0.157": {
             "host": {
                 "aliases": {},
                 "build_aliases": {},
@@ -1259,7 +1259,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                     ":build_script_build",
                     "@crates__itoa-1.0.18//:itoa",
                     "@crates__memchr-2.8.3//:memchr",
-                    "@crates__serde_core-1.0.229//:serde_core",
+                    "@crates__serde_core-1.0.230//:serde_core",
                     "@crates__zmij-1.0.23//:zmij"
                 ],
                 "features": [
@@ -1277,7 +1277,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                     ":build_script_build",
                     "@crates__itoa-1.0.18//:itoa",
                     "@crates__memchr-2.8.3//:memchr",
-                    "@crates__serde_core-1.0.229//:serde_core",
+                    "@crates__serde_core-1.0.230//:serde_core",
                     "@crates__zmij-1.0.23//:zmij"
                 ],
                 "features": [
@@ -1535,7 +1535,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "deps": [
                     "@crates__equivalent-1.0.2//:equivalent",
                     "@crates__hashbrown-0.17.1//:hashbrown",
-                    "@crates__serde_core-1.0.229//:serde_core"
+                    "@crates__serde_core-1.0.230//:serde_core"
                 ],
                 "features": [
                     "default",
@@ -1764,8 +1764,8 @@ CARGO_PRODUCTION_CONTEXTS = {
                     "@crates__pin-project-lite-0.2.19//:pin_project_lite",
                     "@crates__rustls-0.23.46//:rustls",
                     "@crates__rustls-pki-types-1.15.1//:rustls_pki_types",
-                    "@crates__serde-1.0.229//:serde",
-                    "@crates__serde_json-1.0.151//:serde_json",
+                    "@crates__serde-1.0.230//:serde",
+                    "@crates__serde_json-1.0.157//:serde_json",
                     "@crates__serde_urlencoded-0.7.1//:serde_urlencoded",
                     "@crates__sync_wrapper-1.0.2//:sync_wrapper",
                     "@crates__tokio-1.53.3//:tokio",
@@ -1839,7 +1839,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "proc_macro_deps": []
             }
         },
-        "serde@1.0.229": {
+        "serde@1.0.230": {
             "host": {
                 "aliases": {},
                 "build_aliases": {},
@@ -1847,7 +1847,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "build_proc_macro_deps": [],
                 "deps": [
                     ":build_script_build",
-                    "@crates__serde_core-1.0.229//:serde_core"
+                    "@crates__serde_core-1.0.230//:serde_core"
                 ],
                 "features": [
                     "alloc"
@@ -1861,7 +1861,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "build_proc_macro_deps": [],
                 "deps": [
                     ":build_script_build",
-                    "@crates__serde_core-1.0.229//:serde_core"
+                    "@crates__serde_core-1.0.230//:serde_core"
                 ],
                 "features": [
                     "alloc",
@@ -1871,11 +1871,11 @@ CARGO_PRODUCTION_CONTEXTS = {
                     "std"
                 ],
                 "proc_macro_deps": [
-                    "@crates__serde_derive-1.0.229//:serde_derive"
+                    "@crates__serde_derive-1.0.230//:serde_derive"
                 ]
             }
         },
-        "serde_core@1.0.229": {
+        "serde_core@1.0.230": {
             "host": {
                 "aliases": {},
                 "build_aliases": {},
@@ -1908,7 +1908,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                 "proc_macro_deps": []
             }
         },
-        "serde_json@1.0.151": {
+        "serde_json@1.0.157": {
             "host": {
                 "aliases": {},
                 "build_aliases": {},
@@ -1918,7 +1918,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                     ":build_script_build",
                     "@crates__itoa-1.0.18//:itoa",
                     "@crates__memchr-2.8.3//:memchr",
-                    "@crates__serde_core-1.0.229//:serde_core",
+                    "@crates__serde_core-1.0.230//:serde_core",
                     "@crates__zmij-1.0.23//:zmij"
                 ],
                 "features": [
@@ -1936,7 +1936,7 @@ CARGO_PRODUCTION_CONTEXTS = {
                     ":build_script_build",
                     "@crates__itoa-1.0.18//:itoa",
                     "@crates__memchr-2.8.3//:memchr",
-                    "@crates__serde_core-1.0.229//:serde_core",
+                    "@crates__serde_core-1.0.230//:serde_core",
                     "@crates__zmij-1.0.23//:zmij"
                 ],
                 "features": [

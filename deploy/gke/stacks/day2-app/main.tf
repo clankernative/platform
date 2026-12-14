@@ -52,6 +52,7 @@ locals {
   rendered_authority = merge(
     { admins = sort(distinct(var.admins)) },
     length(var.org_admins) == 0 ? {} : { org_admins = sort(distinct(var.org_admins)) },
+    length(var.service_queries) == 0 ? {} : { service_queries = var.service_queries },
   )
 
   # Shape: platform/crates/day2/src/artifact.rs (Instance, AppBinding, Edge,

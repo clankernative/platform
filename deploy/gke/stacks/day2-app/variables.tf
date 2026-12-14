@@ -221,6 +221,16 @@ variable "org_admins" {
   }
 }
 
+variable "service_queries" {
+  description = "Exact public query operation IDs and their allowed Google service-account identities. IAP access must be granted separately."
+  type = map(object({
+    email     = string
+    unique_id = string
+  }))
+  nullable = false
+  default  = {}
+}
+
 variable "security_requirements" {
   description = "Optional operator-reviewed native day2 security Requirements object for this exact artifact. Passed unchanged into app authority; native admission validates its evidence and executing runtime. Null preserves existing installations."
   type        = any

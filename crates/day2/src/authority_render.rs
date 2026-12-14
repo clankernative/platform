@@ -52,6 +52,43 @@ pub struct RenderedAuthority {
     pub admins: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub org_admins: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub service_queries: BTreeMap<String, ServiceQueryCaller>,
+}
+
+/// A Google workload identity granted one local query by the installation.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceQueryCaller {
+    pub email: String,
+    pub unique_id: String,
+}
+
+impl ServiceQueryCaller {
+    pub(crate) fn actor(&self) -> Result<String> {
+        let (name, domain) = self
+            .email
+            .split_once('@')
+            .context("invalid_service_query_email")?;
+        ensure!(
+            !name.is_empty()
+                && name.len() <= 63
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                && crate::artifact::dns_name(domain)
+                && domain.ends_with(".iam.gserviceaccount.com"),
+            "invalid_service_query_email"
+        );
+        ensure!(
+            (1..=24).contains(&self.unique_id.len())
+                && self.unique_id.bytes().all(|c| c.is_ascii_digit()),
+            "invalid_service_query_unique_id"
+        );
+        let actor = format!("svc:{}:{}", self.email, self.unique_id);
+        valid_actor(&actor)?;
+        Ok(actor)
+    }
 }
 
 impl RenderedAuthority {
@@ -61,6 +98,17 @@ impl RenderedAuthority {
     /// account may join them, as an administrator only.
     pub fn validate(&self, hosted_domain: &str) -> Result<()> {
         validate_org_admins(&self.org_admins, Some(hosted_domain))?;
+        ensure!(
+            self.service_queries.len() <= 32,
+            "service query grant budget"
+        );
+        for caller in self.service_queries.values() {
+            let actor = caller.actor()?;
+            ensure!(
+                !self.admins.contains(&actor),
+                "service query caller cannot be an admin"
+            );
+        }
         ensure!(
             self.admins.len() <= OWNER_BUDGET,
             "rendered authority admin budget"
@@ -250,6 +298,25 @@ pub fn render(contract: &Artifact, inputs: &Inputs<'_>) -> Result<Rendered> {
             },
         );
     }
+    let mut readers = BTreeSet::from([domain]);
+    let mut writers = readers.clone();
+    writers.extend(bound);
+    for (name, caller) in &inputs.authority.service_queries {
+        let actor = caller.actor()?;
+        let operation = operations.get_mut(name).context("unknown_service_query")?;
+        ensure!(
+            matches!(operation.mode, Mode::Read)
+                && operation.observations.is_empty()
+                && declared(name)?.audience.is_some(),
+            "service query must be a public query without observations: {name}"
+        );
+        ensure!(
+            !writers.contains(&actor),
+            "service query caller cannot be a writer"
+        );
+        operation.actors.insert(actor.clone());
+        readers.insert(actor);
+    }
     let policy = Policy {
         row_owners: contract.schema.owners.clone(),
         version: 1,
@@ -261,9 +328,6 @@ pub fn render(contract: &Artifact, inputs: &Inputs<'_>) -> Result<Rendered> {
     };
     policy.validate(&contract.operations, &contract.schema)?;
     policy.validate_domains(Some(inputs.hosted_domain))?;
-    let readers = BTreeSet::from([domain]);
-    let mut writers = readers.clone();
-    writers.extend(bound);
     Ok(Rendered {
         readers,
         writers,
@@ -314,6 +378,7 @@ pub(crate) fn check(contract: &Artifact) -> Result<()> {
             authority: &RenderedAuthority {
                 admins: BTreeSet::from([format!("owner@{DOMAIN}")]),
                 org_admins: BTreeSet::new(),
+                service_queries: BTreeMap::new(),
             },
             schedules: &schedules,
             ingress: &ingress,
