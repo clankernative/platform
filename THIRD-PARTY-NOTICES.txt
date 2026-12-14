@@ -53676,10 +53676,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-===== serde 1.0.229 =====
+===== serde 1.0.230 =====
 License: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
-Unmodified source: https://crates.io/api/v1/crates/serde/1.0.229/download
+Unmodified source: https://crates.io/api/v1/crates/serde/1.0.230/download
 
 --- LICENSE-APACHE ---
                               Apache License
@@ -53886,10 +53886,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-===== serde_core 1.0.229 =====
+===== serde_core 1.0.230 =====
 License: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
-Unmodified source: https://crates.io/api/v1/crates/serde_core/1.0.229/download
+Unmodified source: https://crates.io/api/v1/crates/serde_core/1.0.230/download
 
 --- LICENSE-APACHE ---
                               Apache License
@@ -54096,10 +54096,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-===== serde_derive 1.0.229 =====
+===== serde_derive 1.0.230 =====
 License: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
-Unmodified source: https://crates.io/api/v1/crates/serde_derive/1.0.229/download
+Unmodified source: https://crates.io/api/v1/crates/serde_derive/1.0.230/download
 
 --- LICENSE-APACHE ---
                               Apache License
@@ -54306,10 +54306,10 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-===== serde_json 1.0.151 =====
+===== serde_json 1.0.157 =====
 License: MIT OR Apache-2.0
 Source: registry+https://github.com/rust-lang/crates.io-index
-Unmodified source: https://crates.io/api/v1/crates/serde_json/1.0.151/download
+Unmodified source: https://crates.io/api/v1/crates/serde_json/1.0.157/download
 
 --- LICENSE-APACHE ---
                               Apache License
