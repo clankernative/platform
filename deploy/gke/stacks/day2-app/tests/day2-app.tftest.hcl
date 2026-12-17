@@ -2,6 +2,50 @@
 # override, so this never contacts a cluster.
 mock_provider "kubernetes" {}
 
+run "private_image_pack_is_read_only_on_the_exclusive_host" {
+  command = plan
+  variables { private_images_pvc = "private-images-0123456789abcdef0123456789abcdef" }
+  assert {
+    condition = (
+      one([for item in kubernetes_stateful_set_v1.day2[0].spec[0].template[0].spec[0].volume : item.persistent_volume_claim[0].claim_name if item.name == "private-images"]) == var.private_images_pvc &&
+      one([for item in kubernetes_stateful_set_v1.day2[0].spec[0].template[0].spec[0].volume : item.persistent_volume_claim[0].read_only if item.name == "private-images"]) &&
+      one([for item in kubernetes_stateful_set_v1.day2[0].spec[0].template[0].spec[0].container[0].volume_mount : item.mount_path if item.name == "private-images" && item.read_only]) == "/srv/day2/private-images" &&
+      !contains([for item in kubernetes_cron_job_v1.backup.spec[0].job_template[0].spec[0].template[0].spec[0].volume : item.name], "private-images")
+    )
+    error_message = "The exclusive host must receive the selected pack beside the instance file through a read-only PVC and mount."
+  }
+}
+
+run "private_image_pack_is_read_only_on_the_rolling_host" {
+  command = plan
+  variables {
+    private_images_pvc = "private-images-0123456789abcdef0123456789abcdef"
+    rolling_deploys    = true
+  }
+  override_data {
+    target = data.kubernetes_resources.workload
+    values = { objects = [] }
+  }
+  override_data {
+    target = data.kubernetes_resources.exclusive_workload
+    values = { objects = [] }
+  }
+  assert {
+    condition = (
+      one([for item in kubernetes_deployment_v1.rolling[0].spec[0].template[0].spec[0].volume : item.persistent_volume_claim[0].claim_name if item.name == "private-images"]) == var.private_images_pvc &&
+      one([for item in kubernetes_deployment_v1.rolling[0].spec[0].template[0].spec[0].volume : item.persistent_volume_claim[0].read_only if item.name == "private-images"]) &&
+      one([for item in kubernetes_deployment_v1.rolling[0].spec[0].template[0].spec[0].container[0].volume_mount : item.mount_path if item.name == "private-images" && item.read_only]) == "/srv/day2/private-images"
+    )
+    error_message = "The rolling host must receive the selected pack beside the instance file through a read-only PVC and mount."
+  }
+}
+
+run "private_image_pack_refuses_the_writable_state_claim" {
+  command = plan
+  variables { private_images_pvc = "data" }
+  expect_failures = [var.private_images_pvc]
+}
+
 run "managed_secret_material_is_absent_without_selection" {
   command = plan
   assert {

@@ -1094,6 +1094,16 @@ Pod and container settings:
 `day2-serve` prints `{"mode":"edge",...}` once it is serving. It exits with
 `day2-serve refused or stopped: …` when a guard fails.
 
+For an app that declares a [private image pack](../../docs/WEB.md#asset-owners), stage
+the verified pack on a separate existing PVC in the app namespace. Name the
+claim `private-images-` followed by the first 32 hexadecimal characters of the
+manifest digest. The volume root must contain `<app-id>/<full-manifest-digest>/`
+with the manifest and PNGs readable by UID 10001. Set `private_images_pvc` on
+the app root to mount that claim read-only beside the instance file. The app
+host verifies the full manifest digest and every image before serving. Stage a
+new claim with both the incumbent's pack and the new pack before selecting it.
+This keeps both versions available during release and rollback.
+
 
 ## Infrastructure checks
 

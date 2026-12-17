@@ -713,6 +713,15 @@ resource "kubernetes_stateful_set_v1" "day2" {
           }
 
           dynamic "volume_mount" {
+            for_each = var.private_images_pvc == null ? [] : [var.private_images_pvc]
+            content {
+              name       = "private-images"
+              mount_path = "${dirname(local.instance_path)}/private-images"
+              read_only  = true
+            }
+          }
+
+          dynamic "volume_mount" {
             for_each = var.managed_secrets == null ? [] : [true]
             content {
               name       = "managed-secret-token"
@@ -861,6 +870,17 @@ resource "kubernetes_stateful_set_v1" "day2" {
 
           persistent_volume_claim {
             claim_name = local.pvc_name
+          }
+        }
+
+        dynamic "volume" {
+          for_each = var.private_images_pvc == null ? [] : [var.private_images_pvc]
+          content {
+            name = "private-images"
+            persistent_volume_claim {
+              claim_name = volume.value
+              read_only  = true
+            }
           }
         }
 

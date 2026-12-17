@@ -85,6 +85,17 @@ variable "artifact_id" {
   }
 }
 
+variable "private_images_pvc" {
+  description = "Existing claim in the app namespace containing the private image pack. Its root contains <app-id>/<manifest-digest>/private-images.json and the matching PNGs."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.private_images_pvc == null ? true : can(regex("^private-images-[0-9a-f]{32}$", var.private_images_pvc))
+    error_message = "private_images_pvc must be private-images- followed by 32 lowercase hexadecimal characters."
+  }
+}
+
 variable "installation" {
   description = "instance.json installation identifier. Day2 records it on first start and refuses a later change."
   type        = string

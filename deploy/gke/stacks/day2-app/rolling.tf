@@ -526,6 +526,15 @@ resource "kubernetes_deployment_v1" "rolling" {
             mount_path = local.state_dir
           }
 
+          dynamic "volume_mount" {
+            for_each = var.private_images_pvc == null ? [] : [var.private_images_pvc]
+            content {
+              name       = "private-images"
+              mount_path = "${dirname(local.instance_path)}/private-images"
+              read_only  = true
+            }
+          }
+
           volume_mount {
             name       = "tmp"
             mount_path = "/tmp"
@@ -692,6 +701,17 @@ resource "kubernetes_deployment_v1" "rolling" {
 
           persistent_volume_claim {
             claim_name = local.pvc_name
+          }
+        }
+
+        dynamic "volume" {
+          for_each = var.private_images_pvc == null ? [] : [var.private_images_pvc]
+          content {
+            name = "private-images"
+            persistent_volume_claim {
+              claim_name = volume.value
+              read_only  = true
+            }
           }
         }
 
