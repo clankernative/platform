@@ -538,6 +538,14 @@ pub(crate) fn inherit(
     Ok(())
 }
 
+// Keep the bounded ancestry as SQLite's outer loop so each hop is an indexed
+// lookup. An inner join can instead scan the entire invocation history.
+const CREDENTIAL_ANCESTRY: &str = "WITH RECURSIVE ancestry(id, depth) AS (
+    SELECT ?1, 0 UNION ALL SELECT r.parent, a.depth+1
+    FROM day2_command_requests r JOIN ancestry a ON r.id=a.id WHERE a.depth<16
+) SELECT EXISTS(SELECT 1 FROM ancestry a CROSS JOIN day2_invocations i
+    WHERE i.id=a.id AND i.trigger='credential')";
+
 pub(crate) fn require(
     db: &Connection,
     runtime: &Runtime,
@@ -549,15 +557,7 @@ pub(crate) fn require(
     let Some(origin) = load(db, id)? else {
         // Missing evidence must never turn a credential invocation or any of
         // its local descendants into an unrestricted ordinary invocation.
-        let required: bool = db.query_row(
-            "WITH RECURSIVE ancestry(id, depth) AS (
-            SELECT ?1, 0 UNION ALL SELECT r.parent, a.depth+1
-            FROM day2_command_requests r JOIN ancestry a ON r.id=a.id WHERE a.depth<16
-        ) SELECT EXISTS(SELECT 1 FROM ancestry a JOIN day2_invocations i ON i.id=a.id
-            WHERE i.trigger='credential')",
-            [id],
-            |row| row.get(0),
-        )?;
+        let required: bool = db.query_row(CREDENTIAL_ANCESTRY, [id], |row| row.get(0))?;
         ensure!(!required, Failure::CredentialAuthorityChanged);
         return Ok(());
     };
@@ -665,4 +665,44 @@ pub(crate) fn require(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus;
+
+    #[test]
+    fn credential_ancestry_cost_is_independent_of_invocation_history() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE day2_invocations(id TEXT PRIMARY KEY, trigger TEXT NOT NULL) STRICT;
+             CREATE TABLE day2_command_requests(id TEXT PRIMARY KEY, parent TEXT NOT NULL) STRICT;
+             INSERT INTO day2_invocations VALUES
+                ('ordinary', 'request'), ('ordinary-child', 'command_request'),
+                ('credential', 'credential'), ('credential-child', 'command_request');
+             INSERT INTO day2_command_requests VALUES
+                ('ordinary-child', 'ordinary'), ('credential-child', 'credential');",
+        )?;
+
+        let lookup = |id: &str| -> Result<(bool, i32)> {
+            let mut statement = db.prepare(CREDENTIAL_ANCESTRY)?;
+            let required = statement.query_row([id], |row| row.get(0))?;
+            Ok((required, statement.get_status(StatementStatus::VmStep)))
+        };
+        let before = lookup("ordinary-child")?;
+        assert!(!before.0);
+        assert!(lookup("credential")?.0);
+        assert!(lookup("credential-child")?.0);
+
+        db.execute_batch(
+            "WITH RECURSIVE history(n) AS (
+                VALUES (1) UNION ALL SELECT n+1 FROM history WHERE n<8192
+             ) INSERT INTO day2_invocations SELECT printf('historical-%d', n), 'request' FROM history;",
+        )?;
+
+        assert_eq!(lookup("ordinary-child")?, before);
+        assert!(lookup("credential-child")?.0);
+        Ok(())
+    }
 }
