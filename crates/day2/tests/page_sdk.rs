@@ -224,6 +224,10 @@ expect empty.register().metadata().defaults == "{{}}"
 expect full.register().metadata().defaults == "{{\"after\":\"\",\"limit\":20}}"
 expect partial.register().metadata().defaults == "{{\"limit\":20}}"
 expect unconstrained.register().metadata().defaults == "{{\"limit\":20.0}}"
+aliases = [{{ name: "pageSize", field: "limit" }}]
+expect empty.register().metadata().query_aliases == []
+expect full.with_query_aliases(aliases).register().metadata().query_aliases == aliases
+expect full.with_query_aliases(aliases).with_query_defaults({{ limit: 20.I64 }}).register().metadata().query_aliases == aliases
 expect empty.register().metadata().live == Bool.False
 expect empty.register().metadata().live_refresh_ms == 0
 prepared = empty.before_read(refresh)
@@ -302,7 +306,7 @@ step = |_| full.register().metadata().defaults
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        report.contains("All (26) tests passed"),
+        report.contains("All (29) tests passed"),
         "all defaults and registered-query dispatch expectations must execute: {report}"
     );
     Ok(())

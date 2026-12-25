@@ -6,12 +6,15 @@ import Template
 PageBinding :: { metadata : Metadata }.{
 	Config : { name : Str, title : Str, path : Str, template : Template }
 
+	QueryAlias : { name : Str, field : Str }
+
 	Metadata : {
 		name : Str,
 		title : Str,
 		path : Str,
 		operation : Str,
 		defaults : Str,
+		query_aliases : List(QueryAlias),
 		template : Str,
 		input_type : Str,
 		output_type : Str,
@@ -34,6 +37,7 @@ PageBinding :: { metadata : Metadata }.{
 				path: config.path,
 				operation: operation.name,
 				defaults: "{}",
+				query_aliases: [],
 				template: config.template.path(),
 				input_type: operation.input_type,
 				output_type: operation.output_type,
@@ -66,6 +70,10 @@ PageBinding :: { metadata : Metadata }.{
 	with_query_defaults : PageBinding, _ -> PageBinding
 	with_query_defaults =
 		|binding, defaults| { ..binding, metadata: { ..binding.metadata, defaults: Json.to_str(defaults) } }
+
+	with_query_aliases : PageBinding, List(QueryAlias) -> PageBinding
+	with_query_aliases =
+		|binding, aliases| { ..binding, metadata: { ..binding.metadata, query_aliases: aliases } }
 
 	live : PageBinding -> PageBinding
 	live = |binding| { ..binding, metadata: { ..binding.metadata, live: Bool.True } }

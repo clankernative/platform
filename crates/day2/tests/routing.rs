@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use day2::{
-    artifact::{Operation, Page},
+    artifact::{Operation, Page, PageQueryAlias},
     routing::Catalog,
     schema::{Kind, Record, Schema},
 };
@@ -16,6 +16,7 @@ struct Spec {
     path: &'static str,
     fields: Vec<(&'static str, Kind)>,
     defaults: Value,
+    query_aliases: Vec<PageQueryAlias>,
 }
 
 fn spec(
@@ -29,6 +30,7 @@ fn spec(
         path,
         fields,
         defaults,
+        query_aliases: Vec::new(),
     }
 }
 
@@ -48,7 +50,7 @@ fn exact(specs: Vec<Spec>) -> Result<Catalog> {
             "name":spec.name, "path":spec.path, "title":spec.name,
             "operation":operation, "template":format!("pages/{}.html", spec.name),
             "defaults":spec.defaults.to_string(), "input_type":spec.name, "output_type":"view",
-            "preparation":[], "prepare_failure_operation":""
+            "preparation":[], "prepare_failure_operation":"", "query_aliases":spec.query_aliases
         }))?);
         operations.push(serde_json::from_value::<Operation>(json!({
             "name":operation,"kind":"query","input_type":spec.name,"output_type":"view"
@@ -94,6 +96,87 @@ fn decode(catalog: &Catalog, url: &str) -> Result<(String, Value)> {
     Ok(catalog
         .resolve(path, query)?
         .expect("generated route exists"))
+}
+
+#[test]
+fn query_aliases_decode_only_into_the_pages_existing_input() -> Result<()> {
+    let routes = catalog(vec![Spec {
+        query_aliases: vec![
+            PageQueryAlias {
+                name: "teamMode".into(),
+                field: "team_mode".into(),
+            },
+            PageQueryAlias {
+                name: "mode".into(),
+                field: "team_mode".into(),
+            },
+            PageQueryAlias {
+                name: "pageSize".into(),
+                field: "limit".into(),
+            },
+        ],
+        ..spec(
+            "walk",
+            "/flows/{flow_id}",
+            vec![
+                ("flow_id", Kind::Text),
+                ("team_mode", Kind::Text),
+                ("limit", Kind::Integer),
+            ],
+            json!({"team_mode":"with-scheduler","limit":20}),
+        )
+    }])?;
+    let (page, input) = decode(&routes, "/flows/start?teamMode=without-scheduler&pageSize=5")?;
+    assert_eq!(page, "walk");
+    assert_eq!(
+        input,
+        json!({"flow_id":"start","team_mode":"without-scheduler","limit":5})
+    );
+    assert_eq!(
+        routes.build_url(&page, &input)?,
+        "/flows/start?limit=5&team_mode=without-scheduler"
+    );
+    for query in [
+        "teamMode=with-scheduler&team_mode=without-scheduler",
+        "teamMode=with-scheduler&mode=without-scheduler",
+        "teamMode=with-scheduler&%74eamMode=without-scheduler",
+        "pageSize=not-a-number",
+        "flow_id=other",
+        "other=value",
+    ] {
+        assert!(routes.resolve("/flows/start", query).is_err(), "{query}");
+    }
+    assert!(routes.resolve("/", "teamMode=without-scheduler").is_err());
+    Ok(())
+}
+
+#[test]
+fn query_aliases_cannot_name_path_fields_or_conflict_with_the_input() {
+    for fields in [
+        vec![("mode", "flow_id")],
+        vec![("mode", "unknown")],
+        vec![("team_mode", "team_mode")],
+        vec![("flow_id", "team_mode")],
+        vec![("mode", "team_mode"), ("mode", "team_mode")],
+        vec![("mode=", "team_mode")],
+    ] {
+        let route = Spec {
+            query_aliases: fields
+                .into_iter()
+                .map(|(name, field)| PageQueryAlias {
+                    name: name.into(),
+                    field: field.into(),
+                })
+                .collect(),
+            ..spec(
+                "walk",
+                "/flows/{flow_id}",
+                vec![("flow_id", Kind::Text), ("team_mode", Kind::Text)],
+                json!({}),
+            )
+        };
+        assert!(catalog(vec![route]).is_err());
+    }
 }
 
 #[test]
