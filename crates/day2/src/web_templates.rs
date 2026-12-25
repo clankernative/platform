@@ -2796,6 +2796,7 @@ mod tests {
             preparation: vec![],
             prepare_failure_operation: String::new(),
             failure_page: String::new(),
+            query_aliases: Vec::new(),
         };
         let operations = vec![crate::artifact::Operation {
             name: "search".into(),
