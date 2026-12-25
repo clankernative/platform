@@ -126,7 +126,10 @@ fn query_aliases_decode_only_into_the_pages_existing_input() -> Result<()> {
             json!({"team_mode":"with-scheduler","limit":20}),
         )
     }])?;
-    let (page, input) = decode(&routes, "/flows/start?teamMode=without-scheduler&pageSize=5")?;
+    let (page, input) = decode(
+        &routes,
+        "/flows/start?teamMode=without-scheduler&pageSize=5",
+    )?;
     assert_eq!(page, "walk");
     assert_eq!(
         input,
