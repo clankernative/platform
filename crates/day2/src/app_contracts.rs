@@ -1158,6 +1158,7 @@ mod tests {
                     preparation: vec![],
                     prepare_failure_operation: String::new(),
                     failure_page: String::new(),
+                    query_aliases: Vec::new(),
                 },
                 Page {
                     name: "featured".into(),
@@ -1173,6 +1174,7 @@ mod tests {
                     preparation: vec![],
                     prepare_failure_operation: String::new(),
                     failure_page: String::new(),
+                    query_aliases: Vec::new(),
                 },
             ],
             schedules: vec![crate::artifact::Schedule {

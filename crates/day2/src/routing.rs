@@ -37,6 +37,7 @@ pub struct Route {
     pub input: Record,
     pub path_fields: BTreeSet<String>,
     pub defaults: Map<String, Value>,
+    query_aliases: BTreeMap<String, String>,
     /// The registered page rendered with the same input, under the failure's
     /// own server status, when this page cannot be served for a server reason.
     pub failure_page: Option<String>,
@@ -135,6 +136,36 @@ impl Catalog {
                     );
                 }
             }
+            ensure!(page.query_aliases.len() <= 32, "route query alias budget");
+            let mut query_aliases = BTreeMap::new();
+            for alias in &page.query_aliases {
+                ensure!(
+                    (1..=48).contains(&alias.name.len())
+                        && alias.name.as_bytes()[0].is_ascii_alphabetic()
+                        && alias.name.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+                        }),
+                    "invalid route query alias: {}",
+                    alias.name
+                );
+                ensure!(
+                    !input.fields.contains_key(&alias.name),
+                    "route query alias conflicts with an input: {}",
+                    alias.name
+                );
+                ensure!(
+                    input.fields.contains_key(&alias.field) && !path_fields.contains(&alias.field),
+                    "route query alias must target a query field: {}",
+                    alias.field
+                );
+                ensure!(
+                    query_aliases
+                        .insert(alias.name.clone(), alias.field.clone())
+                        .is_none(),
+                    "duplicate route query alias: {}",
+                    alias.name
+                );
+            }
             ensure!(
                 page.defaults.len() <= MAX_QUERY_BYTES,
                 "route defaults budget"
@@ -167,6 +198,7 @@ impl Catalog {
                 input,
                 path_fields,
                 defaults,
+                query_aliases,
                 failure_page: None,
                 segments,
             };
@@ -380,17 +412,23 @@ impl Catalog {
             ensure!(!structural_match, "invalid route path parameter");
             return Ok(None);
         };
-        for (name, raw) in query {
+        let mut supplied = BTreeSet::new();
+        for (name, raw) in &query {
+            let field = route.query_aliases.get(name).unwrap_or(name);
             ensure!(
-                !route.path_fields.contains(&name),
-                "path parameter cannot appear in query: {name}"
+                !route.path_fields.contains(field),
+                "path parameter cannot appear in query: {field}"
+            );
+            ensure!(
+                supplied.insert(field),
+                "duplicate route query field: {field}"
             );
             let kind = route
                 .input
                 .fields
-                .get(&name)
+                .get(field)
                 .with_context(|| format!("unknown route query field: {name}"))?;
-            input.insert(name, decode_field(kind, &raw)?);
+            input.insert(field.clone(), decode_field(kind, raw)?);
         }
         let input = Value::Object(input);
         route.input.validate_input(&input)?;

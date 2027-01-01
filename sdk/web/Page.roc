@@ -29,6 +29,11 @@ Page(a) :: { binding : PageBinding, complete : a -> PageBinding }.{
 	with_query_defaults : Page(a), _ -> Page(a)
 	with_query_defaults = |page, defaults| { ..page, binding: PageBinding.with_query_defaults(page.binding, defaults) }
 
+	# Accept alternate URL query names for this page's existing non-path inputs.
+	# Generated URLs and other transports use the canonical input names.
+	with_query_aliases : Page(a), List(PageBinding.QueryAlias) -> Page(a)
+	with_query_aliases = |page, aliases| { ..page, binding: PageBinding.with_query_aliases(page.binding, aliases) }
+
 	# Run a small, ordered set of fixed-empty-input commands before this page's read.
 	# The native page adapter invokes each command through its ordinary command authority.
 	before_read : Page(a), Write({}, b) -> Page(a)

@@ -27,6 +27,8 @@ pub struct Page {
     pub title: String,
     pub operation: String,
     pub defaults: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub query_aliases: Vec<PageQueryAlias>,
     #[serde(default)]
     pub path: String,
     #[serde(default)]
@@ -45,6 +47,13 @@ pub struct Page {
     /// fails on the server. See `crate::routing::Route::failure_page`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub failure_page: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageQueryAlias {
+    pub name: String,
+    pub field: String,
 }
 
 /// A declared schedule. The artifact records what the author wrote; the occurrence
@@ -1017,6 +1026,7 @@ impl LoadedArtifact {
                 ensure!(
                     page.path.is_empty()
                         && page.input_type.is_empty()
+                        && page.query_aliases.is_empty()
                         && page.failure_page.is_empty(),
                     "legacy page has route metadata"
                 );

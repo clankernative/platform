@@ -155,6 +155,7 @@ fn routes() -> Result<routing::Catalog> {
         preparation: vec![],
         prepare_failure_operation: String::new(),
         failure_page: String::new(),
+        query_aliases: Vec::new(),
     })
     .collect();
     routing::Catalog::compile(&pages, &operations, &schema)

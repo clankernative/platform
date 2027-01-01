@@ -470,6 +470,13 @@ and artifact load, not through Roc's type checker. No fabricated reference IDs
 are needed for path inputs. Defaults methods replace, rather than merge, a
 previous defaults record. Without either method the defaults record is empty.
 
+Use `.with_query_aliases([{ name: "pageSize", field: "limit" }])` to let
+existing URLs supply a page's query input under another name. The target must
+be a declared non-path input. Alias names must be distinct from each other and
+from declared input names. A request may supply each input once, either by
+its canonical name or an alias. Both spellings use the checked input codec.
+Generated links use canonical query names.
+
 Partial numeric literals need explicit types: unconstrained Roc numbers encode
 as decimals and are rejected by integer input codecs. The platform does not
 coerce decimal JSON to integers. Complete `.with_defaults(...)` values do not
